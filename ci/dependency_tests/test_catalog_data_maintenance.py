@@ -18,11 +18,13 @@ class CatalogDataMaintenanceTests(unittest.TestCase):
         for name in (pilot.RECEIPT,pilot.REGISTRY_RECEIPT,pilot.REGISTRY_PRIOR_RECEIPT):
             self.assertEqual(before[name],(pilot.ROOT/name).read_bytes().replace(b'\r\n',b'\n'))
         self.assertEqual(pilot.git('rev-parse',pilot.DATA_PREDECESSOR+'^').decode().strip(),pilot.DATA_ALLOCATION)
-        rows=pilot._diff(result['head'],pilot.DATA_BASE)
+        pilot.integrity_evidence(pilot.ROOT)
+        rows=pilot._diff(pilot.CORE_BASE,pilot.DATA_BASE)
         self.assertEqual({name for _,name in rows},pilot.DATA_MODIFIED|pilot.DATA_ADDED|{pilot.OWNER,pilot.DATA_RECEIPT})
         pilot._regular_diff(rows,pilot.DATA_MODIFIED|pilot.DATA_ADDED|{pilot.OWNER,pilot.DATA_RECEIPT},exact=True)
         for metadata,name in rows:
             self.assertEqual(metadata.split()[4],b'M' if name in pilot.DATA_MODIFIED|{pilot.OWNER} else b'A')
+        pilot._regular_diff(pilot._diff(result['head'],pilot.CORE_BASE),pilot.CORE_SCOPE,exact=True)
 
     def test_all_eight_mappings_sources_artwork_and_original_nine(self):
         from create_defaults.bulk.catalog import load_catalog
@@ -115,6 +117,174 @@ class CatalogDataMaintenanceTests(unittest.TestCase):
         self.assertEqual(report['protected_members'],190)
         self.assertEqual(report['adoption_sources'],299)
         self.assertEqual(report['unexplained_differences'],0)
+
+
+class IntegrityVerificationTests(unittest.TestCase):
+    """Independent core qualification; no historical consumer uses it yet."""
+
+    def setUp(self):
+        self.core=pilot.integrity_core()
+        self.name='ci/dependency_tests/test_catalog_data_maintenance.py'
+        self.target=pilot.ROOT/self.name
+
+    def test_exact_admission_and_unchanged_historical_ids(self):
+        value=pilot._decode_integrity((pilot.ROOT/pilot.CORE_RECEIPT).read_bytes())
+        head=pilot.git('rev-parse','HEAD').decode().strip()
+        rows=pilot._diff(head,pilot.CORE_BASE)
+        self.assertEqual({name for _,name in rows},pilot.CORE_SCOPE)
+        pilot._regular_diff(rows,pilot.CORE_SCOPE,exact=True)
+        evidence=pilot.integrity_evidence(pilot.ROOT)
+        before=dict(evidence[3])
+        for name in pilot.CORE_TESTS:
+            original=pilot._integrity_ids(name,before[name])
+            current=pilot._integrity_ids(name,(pilot.ROOT/name).read_bytes())
+            self.assertEqual(original,value['historical_test_ids'][name])
+            self.assertTrue(set(original)<=set(current))
+        for name,digest in value['historical_anchors'].items():
+            self.assertEqual(pilot.sha((pilot.ROOT/name).read_bytes()),digest)
+
+    def test_one_authentication_per_invocation_and_fresh_calls(self):
+        core=self.core;read=Path.read_bytes;reads=[]
+        def observed(path):
+            reads.append(path)
+            return read(path)
+        with patch.object(core,'_authenticate',wraps=core._authenticate) as authenticate,patch.object(Path,'read_bytes',observed):
+            for count in (1,2):
+                with core.qualify() as proof:
+                    with core.qualify() as nested:self.assertIs(nested,proof)
+                    for _ in range(3):
+                        raw=proof.check_many((self.name,))[self.name]
+                        self.assertEqual(raw,read(self.target))
+                    metadata=proof.expected_hashes((self.name,));metadata[self.name]='0'*64
+                    self.assertNotEqual(proof.expected_hashes((self.name,)),metadata)
+                    with self.assertRaises(AttributeError):proof.head='0'*40
+                    self.assertEqual(authenticate.call_count,count)
+            self.assertGreaterEqual(reads.count(self.target),10)
+
+    def test_rejects_tamper_rollback_and_missing_at_entry_and_use(self):
+        read=Path.read_bytes;raw=read(self.target)
+        before=dict(pilot.integrity_evidence(pilot.ROOT)[3])[self.name]
+        for bad in (raw+b'changed',before,None):
+            def changed(path):
+                if path==self.target:
+                    if bad is None:raise FileNotFoundError(path)
+                    return bad
+                return read(path)
+            with self.subTest(entry=True,bad=bad is None),patch.object(Path,'read_bytes',changed):
+                with self.assertRaises((ValueError,OSError)):
+                    with self.core.qualify():pass
+            with self.core.qualify() as proof:
+                with self.subTest(entry=False,bad=bad is None),patch.object(Path,'read_bytes',changed):
+                    with self.assertRaises((ValueError,OSError)):proof.check_many((self.name,))
+
+    def test_loader_rejects_core_bytes_before_execution(self):
+        read=Path.read_bytes;target=pilot.ROOT/pilot.CORE_SOURCE
+        with patch.object(Path,'read_bytes',lambda path:read(path)+b'changed' if path==target else read(path)):
+            with patch.object(pilot,'_integrity_module',side_effect=AssertionError('unverified execution')):
+                with self.assertRaises(ValueError):pilot.integrity_core()
+
+    def test_changed_manifest_and_owner_are_rejected(self):
+        read=Path.read_bytes
+        for name in (pilot.CORE_RECEIPT,pilot.OWNER):
+            target=pilot.ROOT/name
+            with self.core.qualify() as proof:
+                with self.subTest(name=name),patch.object(Path,'read_bytes',lambda path:read(path)+b'changed' if path==target else read(path)):
+                    with self.assertRaises(ValueError):proof.check_many((self.name,))
+
+    def test_modes_links_reparse_and_parents_are_rechecked(self):
+        from types import SimpleNamespace
+        import stat
+        original=Path.lstat
+        for path in (self.target,self.target.parent):
+            for mode in ('link','reparse','executable'):
+                if path!=self.target and mode=='executable':continue
+                def changed(target):
+                    info=original(target)
+                    if target!=path:return info
+                    return SimpleNamespace(st_mode=(stat.S_IFLNK if mode=='link' else info.st_mode|(0o111 if mode=='executable' else 0)),
+                        st_file_attributes=0x400 if mode=='reparse' else 0,st_dev=info.st_dev,st_ino=info.st_ino)
+                with self.core.qualify() as proof:
+                    with self.subTest(path=path,mode=mode),patch.object(Path,'lstat',changed):
+                        with self.assertRaises(ValueError):proof.check_many((self.name,))
+
+    def test_replacement_during_read_rejects_even_identical_bytes(self):
+        from types import SimpleNamespace
+        read,stat=Path.read_bytes,Path.lstat;replaced=[False]
+        def reading(path):
+            raw=read(path)
+            if path==self.target:replaced[0]=True
+            return raw
+        def identity(path):
+            info=stat(path)
+            if path!=self.target or not replaced[0]:return info
+            return SimpleNamespace(st_mode=info.st_mode,st_file_attributes=0,st_dev=info.st_dev,st_ino=info.st_ino+1)
+        with self.core.qualify() as proof:
+            with patch.object(Path,'read_bytes',reading),patch.object(Path,'lstat',identity):
+                with self.assertRaises(ValueError):proof.check_many((self.name,))
+
+    def test_head_movement_rejects_projection_and_closing(self):
+        for stage in ('use','closing'):
+            with self.subTest(stage=stage),patch.object(self.core,'_head',wraps=self.core._head) as head:
+                with self.assertRaises(ValueError):
+                    with self.core.qualify() as proof:
+                        head.return_value='0'*40
+                        if stage=='use':proof.check_many((self.name,))
+        self.assertIsNone(self.core._ACTIVE.get())
+
+    def test_stale_copied_and_foreign_thread_witnesses_reject(self):
+        from contextvars import copy_context
+        from concurrent.futures import ThreadPoolExecutor
+        with self.core.qualify() as proof:
+            snapshot=copy_context()
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                future=pool.submit(snapshot.run,proof.check_many,(self.name,))
+                with self.assertRaises(ValueError):future.result()
+        with self.assertRaises(ValueError):snapshot.run(proof.check_many,(self.name,))
+        with self.assertRaises(ValueError):proof.expected_hashes((self.name,))
+
+    def test_foreign_roots_scopes_and_unlisted_paths_reject(self):
+        for root,scope in ((pilot.ROOT/'foreign','core'),(pilot.ROOT,'widened')):
+            with self.subTest(root=root,scope=scope),self.assertRaises(ValueError):
+                with self.core.qualify(root,scope):pass
+        with self.core.qualify() as proof:
+            for names in (('unapproved.txt',),('../unapproved.txt',),(self.name,self.name)):
+                with self.subTest(names=names),self.assertRaises(ValueError):proof.check_many(names)
+            with self.assertRaises(ValueError):
+                with self.core.qualify(scope='widened'):pass
+
+    def test_closing_checks_unrelated_members_and_caller_exception(self):
+        read=Path.read_bytes;other=pilot.ROOT/'ci/people-publication-git-recovery-v1.json'
+        with patch.object(Path,'read_bytes',autospec=True,side_effect=read) as reading:
+            with self.assertRaisesRegex(RuntimeError,'caller'):
+                with self.core.qualify():raise RuntimeError('caller')
+            self.assertGreaterEqual(sum(call.args==(other,) for call in reading.call_args_list),2)
+        with patch.object(Path,'read_bytes',autospec=True,side_effect=read) as reading:
+            with self.assertRaises(ValueError):
+                with self.core.qualify() as proof:
+                    proof.check_many((self.name,))
+                    reading.side_effect=lambda path:read(path)+b'changed' if path==other else read(path)
+        self.assertIsNone(self.core._ACTIVE.get())
+
+    def test_historical_projection_requires_exact_fresh_input(self):
+        before=dict(pilot.integrity_evidence(pilot.ROOT)[3])[self.name]
+        with self.core.qualify() as proof:
+            raw=proof.check_many((self.name,))[self.name]
+            self.assertEqual(proof.project(self.name,raw),before)
+            for current,view in ((raw+b'changed','baseline'),(before,'baseline'),(raw,'other')):
+                with self.subTest(view=view),self.assertRaises(ValueError):proof.project(self.name,current,historical=view)
+            with self.assertRaises(ValueError):proof.project(pilot.CORE_SOURCE,(pilot.ROOT/pilot.CORE_SOURCE).read_bytes())
+
+    def test_manifest_cannot_reseal_or_widen_authority(self):
+        raw=(pilot.ROOT/pilot.CORE_RECEIPT).read_bytes()
+        for attack in ('member','mode','predecessor','anchor','scope','publication'):
+            value=json.loads(raw)
+            if attack=='member':value['files']['unapproved.txt']=next(iter(value['files'].values()))
+            elif attack=='mode':next(iter(value['files'].values()))['mode']='100755'
+            elif attack=='predecessor':value['baseline_commit']='0'*40
+            elif attack=='anchor':next(iter(value['historical_anchors'].keys()));value['historical_anchors'][pilot.RECEIPT]='0'*64
+            elif attack=='scope':value['scopes']['core'].append('unapproved.txt')
+            else:value['publication_authorized']=True
+            with self.subTest(attack=attack),self.assertRaises(ValueError):pilot._decode_integrity(json.dumps(value).encode())
 
 
 if __name__=='__main__':unittest.main()

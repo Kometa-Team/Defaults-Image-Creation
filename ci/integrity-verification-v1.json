@@ -1,0 +1,103 @@
+{
+  "added_test_ids": [
+    "ci.dependency_tests.test_catalog_data_maintenance.IntegrityVerificationTests.test_changed_manifest_and_owner_are_rejected",
+    "ci.dependency_tests.test_catalog_data_maintenance.IntegrityVerificationTests.test_closing_checks_unrelated_members_and_caller_exception",
+    "ci.dependency_tests.test_catalog_data_maintenance.IntegrityVerificationTests.test_exact_admission_and_unchanged_historical_ids",
+    "ci.dependency_tests.test_catalog_data_maintenance.IntegrityVerificationTests.test_foreign_roots_scopes_and_unlisted_paths_reject",
+    "ci.dependency_tests.test_catalog_data_maintenance.IntegrityVerificationTests.test_head_movement_rejects_projection_and_closing",
+    "ci.dependency_tests.test_catalog_data_maintenance.IntegrityVerificationTests.test_historical_projection_requires_exact_fresh_input",
+    "ci.dependency_tests.test_catalog_data_maintenance.IntegrityVerificationTests.test_loader_rejects_core_bytes_before_execution",
+    "ci.dependency_tests.test_catalog_data_maintenance.IntegrityVerificationTests.test_manifest_cannot_reseal_or_widen_authority",
+    "ci.dependency_tests.test_catalog_data_maintenance.IntegrityVerificationTests.test_modes_links_reparse_and_parents_are_rechecked",
+    "ci.dependency_tests.test_catalog_data_maintenance.IntegrityVerificationTests.test_one_authentication_per_invocation_and_fresh_calls",
+    "ci.dependency_tests.test_catalog_data_maintenance.IntegrityVerificationTests.test_rejects_tamper_rollback_and_missing_at_entry_and_use",
+    "ci.dependency_tests.test_catalog_data_maintenance.IntegrityVerificationTests.test_replacement_during_read_rejects_even_identical_bytes",
+    "ci.dependency_tests.test_catalog_data_maintenance.IntegrityVerificationTests.test_stale_copied_and_foreign_thread_witnesses_reject"
+  ],
+  "baseline_commit": "a89df404a554f648f7f83d119e4af0e34073a866",
+  "files": {
+    "ci/dependency_tests/test_catalog_data_maintenance.py": {
+      "before_sha256": "46a9143fa549f5fed9ba87790cdb9eb90855b445d6be47cff486b874fe956021",
+      "mode": "100644",
+      "sha256": "d5fd243f0caa4c86e186d8fefddd4426822697ddc12365737b2c10d73e1a5759",
+      "text_lf": true
+    },
+    "ci/dependency_tests/test_catalog_reservations_maintenance.py": {
+      "before_sha256": "36115811faa22a0e2215be99f9951d8d30b1eae4af27fcc9cf3be87f2039d22b",
+      "mode": "100644",
+      "sha256": "68fe382ee17de59a3f75f58fb82644e207d6ff4ec2663b7ebfda87eb3d0ac10b",
+      "text_lf": true
+    },
+    "ci/integrity_verification.py": {
+      "before_sha256": null,
+      "mode": "100644",
+      "sha256": "1ba666722db5baefd32dc2bbedcfa48292c5dcf1848a06c1f23bd89b6666f72b",
+      "text_lf": true
+    }
+  },
+  "historical_anchors": {
+    "ci/catalog-data-successor-v1.json": "b18f2965e038e5850cec0878f296c13861a88480884941389d1c6a6a11083032",
+    "ci/catalog-reservations-maintenance-v1.json": "188dd31b3bc1fa1902767608e16fea394649132b1f8c4ee2f056d32de593df3d",
+    "ci/catalog-reservations-maintenance-v2.json": "60bfb5b7ba2ba98a9771536ef99089abc3d52be0da987011ee193c0d942a29d5",
+    "ci/original-test-ids.json": "49c79ab682945453a2ff8dae47bf7c6c919a0856ee1ad9af52b7189e2128eb24",
+    "ci/people-publication-git-recovery-v1.json": "a46e09870cad285874104355e896c05c95523d89e9245622dac29956e97748a7",
+    "ci/people-publication-git-v2.json": "8c02551845d457cff872503f260f0353bbfe47e1814d834d7d51add286689824",
+    "ci/people-publication-reliability-v1.json": "3fd7eb91489a18c09d0e8520ab1ce6c434e348b992cd9cf8e9741ae190c306c5",
+    "ci/people-unicode-ci-v1.json": "45a393cb8ee6e635b9585c7384216d552562835923417c92c4aca8031bfd1b70",
+    "ci/people-unicode-source-v1.json": "9e31e373b20e7106bbad13974b1b56011ccbd4efca68b2c212a5725a6a325972",
+    "ci/phase5-m5-maintenance-v1.json": "d937fb032181cd26629f89fbd604e83529aeff39c8f35ef87c8fd89d87a3a3c7",
+    "ci/phase5-m6-maintenance-v1.json": "c9c4eb3c9d1e6772dced21314b8bbb964b17f6eaff09fb478a41a6aa03cad09c",
+    "ci/phase5-m7-maintenance-v1.json": "04cc0f30a1f54d08bf0d3e23cc545b8302088751c6b605b3588f4368bf4bbee2",
+    "ci/phase6-playlist-maintenance-v1.json": "3df0433dc24c27c5d00849815bfdd6abb7f8fcbe2fbb19f256608d2ce55ae64f"
+  },
+  "historical_test_ids": {
+    "ci/dependency_tests/test_catalog_data_maintenance.py": [
+      "ci.dependency_tests.test_catalog_data_maintenance.CatalogDataMaintenanceTests.test_all_eight_mappings_sources_artwork_and_original_nine",
+      "ci.dependency_tests.test_catalog_data_maintenance.CatalogDataMaintenanceTests.test_complete_lifecycle_preservation_with_original_pins",
+      "ci.dependency_tests.test_catalog_data_maintenance.CatalogDataMaintenanceTests.test_current_data_selectors_and_historical_views_recheck_leaves",
+      "ci.dependency_tests.test_catalog_data_maintenance.CatalogDataMaintenanceTests.test_exact_data_receipt_does_not_grant_future_successors_or_publication",
+      "ci.dependency_tests.test_catalog_data_maintenance.CatalogDataMaintenanceTests.test_exact_data_rejects_tamper_rollback_missing_and_unapproved_hash",
+      "ci.dependency_tests.test_catalog_data_maintenance.CatalogDataMaintenanceTests.test_exact_data_scope_and_preserved_history",
+      "ci.dependency_tests.test_catalog_data_maintenance.CatalogDataMaintenanceTests.test_historical_playlist_audit_keeps_exact_nine"
+    ],
+    "ci/dependency_tests/test_catalog_reservations_maintenance.py": [
+      "ci.dependency_tests.test_catalog_reservations_maintenance.CatalogReservationMaintenanceTests.test_actual_lifecycle_scope_including_registry",
+      "ci.dependency_tests.test_catalog_reservations_maintenance.CatalogReservationMaintenanceTests.test_additions_and_receipt_reject_tamper_and_missing_after_prior_proof",
+      "ci.dependency_tests.test_catalog_reservations_maintenance.CatalogReservationMaintenanceTests.test_empty_ledger_has_no_allocations_or_publication_authority",
+      "ci.dependency_tests.test_catalog_reservations_maintenance.CatalogReservationMaintenanceTests.test_exact_committed_additions_and_unchanged_historical_receipt",
+      "ci.dependency_tests.test_catalog_reservations_maintenance.CatalogReservationMaintenanceTests.test_hosted_matrix_is_read_only_and_uses_exact_source_head",
+      "ci.dependency_tests.test_catalog_reservations_maintenance.CatalogReservationMaintenanceTests.test_new_workflow_cannot_change_permissions_commands_or_budget",
+      "ci.dependency_tests.test_catalog_reservations_maintenance.CatalogReservationMaintenanceTests.test_original_unittest_inventory_and_registry_coverage_remain_exact",
+      "ci.dependency_tests.test_catalog_reservations_maintenance.CatalogReservationMaintenanceTests.test_prior_owner_rollback_is_rejected",
+      "ci.dependency_tests.test_catalog_reservations_maintenance.CatalogReservationMaintenanceTests.test_registration_is_add_only_and_rejects_unknown_modes_and_paths",
+      "ci.dependency_tests.test_catalog_reservations_maintenance.CatalogReservationMaintenanceTests.test_sealed_ci_successors_preserve_history_and_reject_rollback",
+      "ci.dependency_tests.test_catalog_reservations_maintenance.CatalogReservationMaintenanceTests.test_staging_evidence_matches_unchanged_implementation_and_approved_artwork"
+    ]
+  },
+  "predecessor_owner_sha256": "7b83c90cfc857e6ee864929b838cf0b51c984a0d5e8dae103c066df4213269eb",
+  "publication_authorized": false,
+  "runtime_changes": false,
+  "scopes": {
+    "core": [
+      "ci/catalog-data-successor-v1.json",
+      "ci/catalog-reservations-maintenance-v1.json",
+      "ci/catalog-reservations-maintenance-v2.json",
+      "ci/dependency_tests/test_catalog_data_maintenance.py",
+      "ci/dependency_tests/test_catalog_reservations_maintenance.py",
+      "ci/integrity-verification-v1.json",
+      "ci/integrity_verification.py",
+      "ci/original-test-ids.json",
+      "ci/people-publication-git-recovery-v1.json",
+      "ci/people-publication-git-v2.json",
+      "ci/people-publication-reliability-v1.json",
+      "ci/people-unicode-ci-v1.json",
+      "ci/people-unicode-source-v1.json",
+      "ci/phase5-m5-maintenance-v1.json",
+      "ci/phase5-m6-maintenance-v1.json",
+      "ci/phase5-m7-maintenance-v1.json",
+      "ci/phase6-playlist-maintenance-v1.json",
+      "ci/phase6_playlist_maintenance.py"
+    ]
+  },
+  "version": 1
+}

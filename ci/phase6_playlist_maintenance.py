@@ -73,7 +73,7 @@ DATA_PROTECTED = frozenset(('create_defaults/bulk/catalog/playlist.yml',
 
 
 def historical_members():
-    return MODIFIED | DATA_MODIFIED
+    return MODIFIED | DATA_MODIFIED | CORE_FILES
 
 
 # Generated explicitly by the review tooling; never a directory-prefix grant.
@@ -97,8 +97,154 @@ def member_sha(name, raw):
     return hashlib.sha256(raw if name in BINARY | DATA_BINARY else raw.replace(b'\r\n', b'\n')).hexdigest()
 
 
-def scope_members():
+CORE_BASE = 'a89df404a554f648f7f83d119e4af0e34073a866'
+CORE_SOURCE = 'ci/integrity_verification.py'
+CORE_RECEIPT = 'ci/integrity-verification-v1.json'
+CORE_PIN = '7cff71858a70dcfe3919b5983c10b1689913d9bcbd43cf8d964abe740875b63d'
+CORE_TESTS = frozenset(('ci/dependency_tests/test_catalog_data_maintenance.py',
+                        'ci/dependency_tests/test_catalog_reservations_maintenance.py'))
+CORE_FILES = CORE_TESTS | {CORE_SOURCE}
+CORE_ADDED = frozenset((CORE_SOURCE, CORE_RECEIPT))
+CORE_SCOPE = CORE_ADDED | CORE_TESTS | {OWNER}
+CORE_ANCHORS = frozenset((RECEIPT, REGISTRY_RECEIPT, REGISTRY_PRIOR_RECEIPT, DATA_RECEIPT,
+    'ci/phase5-m5-maintenance-v1.json', 'ci/phase5-m6-maintenance-v1.json',
+    'ci/phase5-m7-maintenance-v1.json', 'ci/people-unicode-source-v1.json',
+    'ci/people-unicode-ci-v1.json', 'ci/people-publication-reliability-v1.json',
+    'ci/people-publication-git-v2.json', 'ci/people-publication-git-recovery-v1.json',
+    'ci/original-test-ids.json'))
+
+
+def historical_scope():
     return MODIFIED | ADDED | {OWNER, RECEIPT, REGISTRY_RECEIPT, REGISTRY_PRIOR_RECEIPT} | REGISTRY_ADDED | DATA_MODIFIED | DATA_ADDED | {DATA_RECEIPT}
+
+
+@lru_cache(maxsize=8)
+def _decode_integrity(raw):
+    value = json.loads(raw)
+    if (fingerprint(value) != CORE_PIN or set(value) != {'version', 'baseline_commit',
+            'predecessor_owner_sha256', 'files', 'historical_anchors', 'scopes',
+            'historical_test_ids', 'added_test_ids', 'publication_authorized', 'runtime_changes'}
+            or value['version'] != 1 or value['baseline_commit'] != CORE_BASE
+            or value['publication_authorized'] is not False or value['runtime_changes'] is not False
+            or set(value['files']) != CORE_FILES or set(value['historical_anchors']) != CORE_ANCHORS
+            or value['scopes'] != {'core': sorted(CORE_FILES | CORE_ANCHORS | {OWNER, CORE_RECEIPT})}
+            or set(value['historical_test_ids']) != CORE_TESTS):
+        raise ValueError('Changed exact integrity successor receipt')
+    for name, row in value['files'].items():
+        if (set(row) != {'before_sha256', 'sha256', 'mode', 'text_lf'}
+                or row['mode'] != '100644' or row['text_lf'] is not True
+                or (row['before_sha256'] is None) != (name == CORE_SOURCE)):
+            raise ValueError('Changed integrity successor binding')
+    return value
+
+
+def _integrity_ids(name, raw):
+    import ast
+    tree = ast.parse(raw.decode('utf8'))
+    prefix = name[:-3].replace('/', '.')+'.'
+    return sorted(prefix+cls.name+'.'+method.name for cls in tree.body
+                  if isinstance(cls, ast.ClassDef) for method in cls.body
+                  if isinstance(method, ast.FunctionDef) and method.name.startswith('test_'))
+
+
+@lru_cache(maxsize=16)
+def _integrity_objects(head):
+    refs = tuple(CORE_BASE+':'+name for name in sorted(CORE_TESTS | {OWNER} | CORE_ANCHORS))
+    refs += tuple(head+':'+name for name in sorted(CORE_ANCHORS))
+    return _object_batch((head, BASE, REGISTRY_BASE, DATA_BASE), refs)
+
+
+@lru_cache(maxsize=16)
+def _integrity_immutable(head, raw):
+    value = _decode_integrity(raw)
+    _ancestry(head)
+    trees, objects = _integrity_objects(head)
+    current, objects = dict(trees[0]), dict(objects)
+    if set(current) != scope_members() or sha(current[CORE_RECEIPT]) != sha(raw):
+        raise ValueError('Changed committed integrity receipt or membership')
+    _regular_diff(_diff(head, CORE_BASE), CORE_SCOPE, exact=True)
+    for metadata, name in _diff(head, CORE_BASE):
+        if metadata.split()[4] != (b'A' if name in CORE_ADDED else b'M'):
+            raise ValueError('Changed integrity successor operation')
+    predecessors = {name: objects[CORE_BASE+':'+name] for name in CORE_TESTS | {OWNER}}
+    if sha(predecessors[OWNER]) != value['predecessor_owner_sha256']:
+        raise ValueError('Changed integrity predecessor owner')
+    for name, row in value['files'].items():
+        if (sha(current[name]) != row['sha256']
+                or (sha(predecessors[name]) if name in predecessors else None) != row['before_sha256']):
+            raise ValueError('Changed committed integrity successor: '+name)
+    for name, digest in value['historical_anchors'].items():
+        if any(sha(objects[commit+':'+name]) != digest for commit in (CORE_BASE, head)):
+            raise ValueError('Changed integrity historical anchor: '+name)
+    added = []
+    for name in CORE_TESTS:
+        old = _integrity_ids(name, predecessors[name]); new = _integrity_ids(name, current[name])
+        if old != value['historical_test_ids'][name] or not set(old) <= set(new):
+            raise ValueError('Changed historical integrity test IDs')
+        added.extend(set(new)-set(old))
+    if sorted(added) != value['added_test_ids'] or len(added) != len(set(added)):
+        raise ValueError('Changed approved integrity test additions')
+    expected = {name: row['sha256'] for name, row in value['files'].items()}
+    expected.update(value['historical_anchors'])
+    expected.update({CORE_RECEIPT: sha(current[CORE_RECEIPT]), OWNER: sha(current[OWNER])})
+    return (head, sha(raw), tuple((name, digest, True) for name, digest in sorted(expected.items())),
+            tuple(sorted(predecessors.items())))
+
+
+def integrity_evidence(root, scope='core'):
+    from ci.people_collection_maintenance import _head
+    if Path(root).absolute() != ROOT.absolute() or scope != 'core':
+        raise ValueError('Foreign integrity checkout or scope')
+    head = _head(root)
+    raw = regular(root, CORE_RECEIPT).read_bytes()
+    evidence = _integrity_immutable(head, raw)
+    expected = {name: digest for name, digest, _ in evidence[2]}
+    if (sha(regular(root, OWNER).read_bytes()) != expected[OWNER]
+            or regular(root, CORE_RECEIPT).read_bytes() != raw or _head(root) != head):
+        raise ValueError('Changed integrity owner, receipt or HEAD')
+    return evidence
+
+
+@lru_cache(maxsize=4)
+def _integrity_module(raw):
+    from types import ModuleType
+    module = ModuleType('verified_integrity_verification')
+    module.__file__ = str(ROOT / CORE_SOURCE)
+    exec(compile(raw, module.__file__, 'exec'), module.__dict__)
+    return module
+
+
+def integrity_core():
+    evidence = integrity_evidence(ROOT)
+    raw = regular(ROOT, CORE_SOURCE).read_bytes()
+    expected = next(row[1] for row in evidence[2] if row[0] == CORE_SOURCE)
+    if sha(raw) != expected:
+        raise ValueError('Changed independently pinned integrity core')
+    return _integrity_module(raw)
+
+
+def _integrity_live(root, head):
+    evidence = integrity_evidence(root)
+    if evidence[0] != head:
+        raise ValueError('Changed integrity HEAD')
+    for name, digest, _ in evidence[2]:
+        if sha(regular(root, name).read_bytes()) != digest:
+            raise ValueError('Changed physical integrity successor: '+name)
+    return evidence
+
+
+def _integrity_project(root, name, current):
+    if name not in CORE_TESTS:
+        return current
+    evidence = integrity_evidence(root)
+    expected = next(row[1] for row in evidence[2] if row[0] == name)
+    if sha(regular(root, name).read_bytes()) != expected:
+        raise ValueError('Changed integrity projection input: '+name)
+    return dict(evidence[3])[name] if sha(current) == expected else current
+
+
+def scope_members():
+    return historical_scope() | CORE_ADDED
 
 
 def git(*args, data=None):
@@ -202,31 +348,41 @@ def _tree(commit):
 
 
 @lru_cache(maxsize=16)
-def _batch_blobs(commits):
+def _object_batch(commits, refs=()):
     # Batch immutable objects across baselines. No checkout/HEAD proof is cached.
     trees = tuple((commit, _tree(commit)) for commit in commits)
     objects = dict.fromkeys(oid for _,tree in trees for _,oid in tree)
-    encoded = git('cat-file', '--batch', data=b''.join(oid.encode()+b'\n' for oid in objects))
+    requests = tuple(objects) + refs
+    encoded = git('cat-file', '--batch', data=b''.join(item.encode()+b'\n' for item in requests))
     offset, decoded = 0, {}
     limits = {oid:(4*1024*1024 if name == 'create_defaults/bulk/catalog/index-v1.json'
                    else 2*1024*1024) for _,tree in trees for name,oid in tree}
-    for oid in objects:
+    for item in requests:
         end = encoded.index(b'\n', offset)
         header = encoded[offset:end].split()
-        if len(header) != 3 or header[:2] != [oid.encode(), b'blob']:
+        if (len(header) != 3 or header[1] != b'blob'
+                or (item in objects and header[0] != item.encode())):
             raise ValueError('Missing offline Playlist immutable object')
         size = int(header[2])
-        if not 0 <= size <= limits[oid]:
+        if not 0 <= size <= limits.get(item, 4*1024*1024):
             raise ValueError('Offline Playlist immutable object bound')
         offset = end+1
         raw = encoded[offset:offset+size]
         if len(raw) != size or encoded[offset+size:offset+size+1] != b'\n':
             raise ValueError('Incomplete offline Playlist immutable object')
         offset += size+1
-        decoded[oid] = raw
+        if hashlib.sha1(b'blob '+str(size).encode()+b'\0'+raw).hexdigest().encode() != header[0]:
+            raise ValueError('Changed Git blob contents')
+        decoded[item] = raw
     if offset != len(encoded):
         raise ValueError('Extra offline Playlist immutable object bytes')
-    return tuple(tuple((name,decoded[oid]) for name,oid in tree) for _,tree in trees)
+    return (tuple(tuple((name, decoded[oid]) for name, oid in tree) for _, tree in trees),
+            tuple((ref, decoded[ref]) for ref in refs))
+
+
+@lru_cache(maxsize=16)
+def _batch_blobs(commits):
+    return _object_batch(commits)[0]
 
 
 @lru_cache(maxsize=16)
@@ -237,7 +393,8 @@ def _blobs(commit):
 @lru_cache(maxsize=16)
 def _ancestry(head):
     # This reviewed descendant includes the original sealed pilot baseline.
-    git('merge-base', '--is-ancestor', DATA_PREDECESSOR, head)
+    # The reviewed main checkpoint already retains the DATA predecessor.
+    git('merge-base', '--is-ancestor', CORE_BASE, head)
 
 
 @lru_cache(maxsize=16)
@@ -283,8 +440,13 @@ def _immutable_checked(head, raw, registry_raw, data_raw):
     rows = _decode(raw)
     predecessor_owner, registered = _decode_registry(registry_raw)
     data_owner, data_rows = _decode_data(data_raw)
-    current, before, registry_before, data_before = map(dict,
-        _batch_blobs((head, BASE, REGISTRY_BASE, DATA_BASE)))
+    trees, _ = _integrity_objects(head)
+    current, before, registry_before, data_before = map(dict, trees)
+    actual_owner = sha(current[OWNER])
+    evidence = _integrity_immutable(head, regular(ROOT, CORE_RECEIPT).read_bytes())
+    predecessors = dict(evidence[3])
+    current = {name: predecessors.get(name, content) for name, content in current.items()
+               if name not in CORE_ADDED}
     if sha(data_before[OWNER]) != data_owner:
         raise ValueError('Changed catalog data predecessor owner')
     for name, predecessor, successor in data_rows:
@@ -298,7 +460,7 @@ def _immutable_checked(head, raw, registry_raw, data_raw):
     if (sha(registry_before[OWNER]) != predecessor_owner
             or registry_before[RECEIPT] != current[RECEIPT]):
         raise ValueError('Changed catalog reservation predecessor owner or historical receipt')
-    if set(current) != scope_members():
+    if set(current) != historical_scope():
         raise ValueError('Missing/extra offline Playlist immutable member')
     if sha(current[REGISTRY_PRIOR_RECEIPT]) != REGISTRY_PRIOR_SHA256:
         raise ValueError('Changed immutable prior catalog reservation receipt')
@@ -331,7 +493,7 @@ def _immutable_checked(head, raw, registry_raw, data_raw):
         raise ValueError('Uncommitted catalog reservation receipt')
     if sha(data_raw) != sha(current[DATA_RECEIPT]):
         raise ValueError('Uncommitted catalog data successor receipt')
-    return sha(current[OWNER])
+    return actual_owner
 
 
 def proof(root, head, *, selected=None):
@@ -339,6 +501,7 @@ def proof(root, head, *, selected=None):
         raise ValueError('Foreign offline Playlist checkout')
     if not isinstance(head, str) or re.fullmatch('[0-9a-f]{40}', head) is None:
         raise ValueError('Offline Playlist immutable inputs require a full SHA')
+    integrity = _integrity_live(root, head)
     _ancestry(head)
     raw = regular(ROOT, RECEIPT).read_bytes()
     registry_raw = regular(ROOT, REGISTRY_RECEIPT).read_bytes()
@@ -353,7 +516,7 @@ def proof(root, head, *, selected=None):
     if not selected <= members:
         raise ValueError('Foreign offline Playlist proof selection')
     for name, _, successor in rows:
-        if name in selected and member_sha(name, regular(ROOT, name).read_bytes()) != successor:
+        if name in selected and member_sha(name, _integrity_project(root, name, regular(ROOT, name).read_bytes())) != successor:
             raise ValueError('Changed physical offline Playlist successor: '+name)
     owner = sha(regular(ROOT, OWNER).read_bytes())
     if owner != immutable_owner:
@@ -366,6 +529,9 @@ def proof(root, head, *, selected=None):
         raise ValueError('Prior catalog reservation receipt moved during verification')
     if regular(ROOT, DATA_RECEIPT).read_bytes() != data_raw:
         raise ValueError('Catalog data successor receipt moved during verification')
+    from ci.people_collection_maintenance import _head
+    if _head(root) != head or sha(regular(root, CORE_RECEIPT).read_bytes()) != integrity[1]:
+        raise ValueError('Changed closing integrity receipt or HEAD')
     return _Proof(head, raw, owner, rows, tuple(sorted(selected)), registry_raw, prior_registry_raw, data_raw)
 
 
@@ -374,12 +540,16 @@ def _project(root, name, current, witness, *, owned=False):
         raise ValueError('Foreign offline Playlist historical projection')
     if name not in historical_members():
         return current
+    current = _integrity_project(root, name, current)
+    if name not in MODIFIED | DATA_MODIFIED:
+        return current
     rows = current_rows(witness.receipt, witness.registry_receipt, witness.data_receipt)
     binding = next(row for row in rows if row[0] == name)
     _, predecessor, successor = binding
     # Each historical projection checks the leaf at the point of use. A caller
     # holding old bytes cannot substitute for current physical acceptance.
     physical = current if owned else regular(root, name).read_bytes()
+    physical = _integrity_project(root, name, physical)
     if member_sha(name, physical) != successor:
         raise ValueError('Changed physical offline Playlist successor: '+name)
     if name in MODIFIED:
