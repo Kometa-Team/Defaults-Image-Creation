@@ -75,12 +75,13 @@ DATA_PROTECTED = frozenset(('create_defaults/bulk/catalog/playlist.yml',
 # meaning of the three historical receipts above.
 V2_BASE = 'a89df404a554f648f7f83d119e4af0e34073a866'
 V2_RECEIPT = 'ci/phase6-playlist-v2-successor-v1.json'
-V2_PIN = '3d44c0ba1e5a94bb00cda24a6e6e5a665187cda485d5df3b67f771769d562bae'
+V2_PIN = '34095d5d2ae251991c17f46e705d6e86134ad4511744366d918866bbbe4efc16'
 V2_MODIFIED = frozenset((
     'ci/publication_tests/test_validation_timeouts.py',
     'create_defaults/phase3/tests/test_final_phase3_acceptance.py',
     'create_defaults/phase6/render_review.py',
     'create_defaults/phase6/staging_lifecycle.py',
+    'create_defaults/phase6/tests/test_playlist_pilot.py',
     'ci/dependency_tests/test_catalog_data_maintenance.py',
     'ci/dependency_tests/test_catalog_reservations_maintenance.py',
     'ci/dependency_tests/test_phase6_playlist_maintenance.py',

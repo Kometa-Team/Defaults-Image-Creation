@@ -9,6 +9,18 @@ from ci import phase6_playlist_maintenance as pilot
 
 
 class PlaylistV2MaintenanceTests(unittest.TestCase):
+    def test_pilot_unchanged_catalog_checks_original_current_and_collisions(self):
+        from create_defaults.bulk.catalog import load_catalog
+        from create_defaults.phase6.playlist import manifest
+        from create_defaults.phase6.tests.test_playlist_pilot import assert_unchanged_catalog
+        proposed = {row['proposed']['persistent_identity'] for row in manifest()['requests']}
+        assert_unchanged_catalog({'unchanged_jobs': 17}, proposed)
+        with self.assertRaises(AssertionError):
+            assert_unchanged_catalog({'unchanged_jobs': 9}, proposed)
+        existing = load_catalog(('Playlist',))[0].id
+        with self.assertRaises(AssertionError):
+            assert_unchanged_catalog({'unchanged_jobs': 17}, proposed | {existing})
+
     def test_review_uses_authenticated_historical_nine_and_current_seventeen(self):
         from create_defaults.bulk.catalog import load_catalog
         from create_defaults.bulk.catalog_history import resolve_historical

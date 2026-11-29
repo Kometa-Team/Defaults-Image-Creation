@@ -24,7 +24,7 @@
     },
     "ci/dependency_tests/test_playlist_v2_maintenance.py": {
       "before_sha256": null,
-      "sha256": "eae9fc59da70722f5b36f8b69e21837f5f921fe03b097043a5bc4bcfe1394e93",
+      "sha256": "d05c7f36acffb99e639b80aee70e1c6b534d6a36345a555e62e2d4e0aa22875a",
       "text_lf": true
     },
     "ci/phase4_review.py": {
@@ -155,6 +155,11 @@
     "create_defaults/phase6/tests/test_playlist_destination.py": {
       "before_sha256": null,
       "sha256": "d92800114c305ebf04628a633938b04fa9bd03e70525820034774ad4308f9afa",
+      "text_lf": true
+    },
+    "create_defaults/phase6/tests/test_playlist_pilot.py": {
+      "before_sha256": "138ed280335be6831b8540450fc8479b093f14b97e088eadf6734ca2ed353e54",
+      "sha256": "99256aa1db237df5b167da512112b378702ae289aa47e94b64e586a82cd874b0",
       "text_lf": true
     },
     "create_defaults/phase6/tests/test_playlist_v2_authority_boundary.py": {
