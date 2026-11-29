@@ -24,7 +24,7 @@
     },
     "ci/dependency_tests/test_playlist_v2_maintenance.py": {
       "before_sha256": null,
-      "sha256": "08f8a4ebcf2b955288c417928556a1053b093e5ce6f8831b4ec101370f7b5241",
+      "sha256": "eae9fc59da70722f5b36f8b69e21837f5f921fe03b097043a5bc4bcfe1394e93",
       "text_lf": true
     },
     "ci/phase4_review.py": {
@@ -35,6 +35,11 @@
     "ci/phase4_transactions.py": {
       "before_sha256": "98af1e52727f2a8726ed9acb9e1f9957716ac3f62e6f35dbc3b8cf91527a1c56",
       "sha256": "9b4f68be1ff084d0d1402f23767c6de5e23f1925b5e5317032ff1697ca56dbde",
+      "text_lf": true
+    },
+    "ci/publication_tests/test_validation_timeouts.py": {
+      "before_sha256": "6c4ea87adfb30fbeae8e2888528bcfa67e3cd3bc460fa5a6951244da9b3862f9",
+      "sha256": "06ef323be844c68c3fc1e555b90462d07e2acf9b2484e782dd49a1cbeb80f38f",
       "text_lf": true
     },
     "create_defaults/bulk/catalog_reservations.py": {
@@ -122,6 +127,11 @@
       "sha256": "c502fe95442bc6e553baba6328d2f3b845ef3c312b3d9ea9143e6e11a1701260",
       "text_lf": true
     },
+    "create_defaults/phase3/tests/test_final_phase3_acceptance.py": {
+      "before_sha256": "65996d3671aefdc839eba3917f2c48c3b92f54f51293ee6d269248a7c0c0d64c",
+      "sha256": "ef23acbfdcaee181aa3fa35a8f7e6592f3737de6e7e064ef80e04d1f17085d8d",
+      "text_lf": true
+    },
     "create_defaults/phase6/PLAYLIST_V2_FIXTURE.json": {
       "before_sha256": null,
       "sha256": "b61b737e92459d648f1758fe6a1c5895a8858f57dcd2c885c299bf36dba26190",
@@ -130,6 +140,16 @@
     "create_defaults/phase6/playlist_v2_fixture.py": {
       "before_sha256": null,
       "sha256": "1039e08ef6d66b540c97fd41282e1702680573456b56cd7d6e64d03111ba82c4",
+      "text_lf": true
+    },
+    "create_defaults/phase6/render_review.py": {
+      "before_sha256": "68443877ccc7f6c8188cacff53b1556a5cc141c4ea025453eaa0edb812337454",
+      "sha256": "a11845f50b775e0c2d9390be76bdd5a46c55aa59dc901911a49096085996103a",
+      "text_lf": true
+    },
+    "create_defaults/phase6/staging_lifecycle.py": {
+      "before_sha256": "ef23580f196e3bed23bcd9f64d74f20537655dfa3ddc9a640313035f64624adb",
+      "sha256": "be320b747043fcc0e638b460b5f664e326219713915eb09668d511aacce88aa0",
       "text_lf": true
     },
     "create_defaults/phase6/tests/test_playlist_destination.py": {

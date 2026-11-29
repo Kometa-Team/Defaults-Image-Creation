@@ -21,7 +21,8 @@ class ValidationTimeoutTests(unittest.TestCase):
             m6.TIMEOUT_BASE,'.github/workflows').decode().splitlines() if name.endswith('.yml')}
         current={path.relative_to(ROOT).as_posix() for path in (ROOT/'.github/workflows').glob('*.yml')}
         addition={'.github/workflows/phase6-playlist-validation.yml',
-                  '.github/workflows/catalog-reservations-validation.yml'}
+                  '.github/workflows/catalog-reservations-validation.yml',
+                  '.github/workflows/playlist-v2-validation.yml'}
         self.assertEqual(current,historical|addition)
         from ci.phase6_playlist_maintenance import verify_scope
         verify_scope(ROOT,addition)

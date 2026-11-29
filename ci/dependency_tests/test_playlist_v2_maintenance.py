@@ -9,6 +9,16 @@ from ci import phase6_playlist_maintenance as pilot
 
 
 class PlaylistV2MaintenanceTests(unittest.TestCase):
+    def test_review_uses_authenticated_historical_nine_and_current_seventeen(self):
+        from create_defaults.bulk.catalog import load_catalog
+        from create_defaults.bulk.catalog_history import resolve_historical
+        from create_defaults.phase6.render_review import historical_review_definitions
+        historical = historical_review_definitions()
+        expected = resolve_historical(categories=('Playlist',))
+        self.assertEqual(len(historical), 9)
+        self.assertEqual({d.id: d.for_language('en').data for d in historical}, expected.data()['expanded'])
+        self.assertEqual(len(load_catalog(('Playlist',))), 17)
+
     def test_successor_binds_exact_predecessor_and_disallows_publication(self):
         result = pilot.verify_checkout()
         value, rows = pilot._decode_v2((pilot.ROOT / pilot.V2_RECEIPT).read_bytes())

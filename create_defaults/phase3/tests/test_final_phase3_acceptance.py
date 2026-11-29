@@ -209,12 +209,22 @@ def test_all_existing_phase3_ids_and_production_interfaces_are_unchanged():
         'create_defaults/bulk/contracts/translation_preflight/adapters.py',
         'create_defaults/bulk/contracts/logos/wash.py',
         'create_defaults/bulk/contracts/playlist/validation.py',
+        'create_defaults/bulk/contracts/categories/release.py',
         'create_defaults/bulk/contracts/adoption/inventory.py',
         'create_defaults/bulk/contracts/categories/evidence.py',
         'create_defaults/bulk/contracts/expanded/historical.py'}
     for path in sorted(successors & set(changed)):
         original=subprocess.check_output(['git','show',base+':'+path],cwd=ROOT)
         assert pilot_bytes(ROOT,path,(ROOT/path).read_bytes()).replace(b'\r\n',b'\n')==original.replace(b'\r\n',b'\n')
+        changed.remove(path)
+    # Admit only the exact v2 contract additions after authenticating the
+    # complete successor cohort, retaining the original assertion below.
+    v2_additions={'create_defaults/bulk/contracts/categories/data/rules/playlist-v2.json',
+        'create_defaults/bulk/contracts/playlist/contract-v2.json',
+        'create_defaults/bulk/contracts/playlist/v2_candidate.py'}
+    from ci.phase6_playlist_maintenance import verify_scope
+    verify_scope(ROOT,v2_additions)
+    for path in v2_additions & set(changed):
         changed.remove(path)
     assert not any(p.startswith('create_defaults/bulk/contracts/') and p not in MAINTAINED|{'create_defaults/bulk/contracts/evidence_consumption/engine.py'} for p in changed)
     # The exact authorized bridge/CI/pin maintenance is independently hash-bound.

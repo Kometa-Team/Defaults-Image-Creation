@@ -18,6 +18,7 @@ from PIL import Image
 
 from create_defaults import create_poster as renderer
 from create_defaults.bulk.definitions import load_definitions
+from create_defaults.bulk.catalog_history import load_historical_catalog
 from .staging_app import Rejected, Staging, regular, sha
 
 
@@ -29,7 +30,7 @@ class BrowserStaging(Staging):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         catalog = renderer.ROOT/'bulk/catalog'
-        historical = load_definitions([catalog/'playlist.yml'], profiles_path=catalog/'profiles.yml')
+        historical = load_historical_catalog(('Playlist',))
         self.catalog = {d.id: dict(identity=d.id, display_name=d.data['display_name'], destination=d.data['output']['remote_paths']['en'],
             status='active', sha256=self.baseline[d.data['output']['remote_paths']['en']],
             revision=1, references=[], render_request=dict(composition_style='playlist-legacy',
