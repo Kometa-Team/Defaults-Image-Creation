@@ -100,7 +100,7 @@ def member_sha(name, raw):
 CORE_BASE = 'a89df404a554f648f7f83d119e4af0e34073a866'
 CORE_SOURCE = 'ci/integrity_verification.py'
 CORE_RECEIPT = 'ci/integrity-verification-v1.json'
-CORE_PIN = '9fd20cee4da228cacfff5e17875af67eadb9457b4f0050978a7b8fcf7d545089'
+CORE_PIN = '7cff71858a70dcfe3919b5983c10b1689913d9bcbd43cf8d964abe740875b63d'
 CORE_TESTS = frozenset(('ci/dependency_tests/test_catalog_data_maintenance.py',
                         'ci/dependency_tests/test_catalog_reservations_maintenance.py'))
 CORE_FILES = CORE_TESTS | {CORE_SOURCE}

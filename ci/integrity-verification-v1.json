@@ -19,7 +19,7 @@
     "ci/dependency_tests/test_catalog_data_maintenance.py": {
       "before_sha256": "46a9143fa549f5fed9ba87790cdb9eb90855b445d6be47cff486b874fe956021",
       "mode": "100644",
-      "sha256": "63f6cd69a69ef4ba1352d39872e0687ac84537d039ea91e3d5dc7c0f8f7b7385",
+      "sha256": "d5fd243f0caa4c86e186d8fefddd4426822697ddc12365737b2c10d73e1a5759",
       "text_lf": true
     },
     "ci/dependency_tests/test_catalog_reservations_maintenance.py": {
