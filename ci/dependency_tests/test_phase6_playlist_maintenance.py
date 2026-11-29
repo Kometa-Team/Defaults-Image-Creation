@@ -66,6 +66,9 @@ class Phase6PlaylistMaintenanceTests(unittest.TestCase):
         with m7._invocation(pilot.ROOT),m7._cohort_invocation(pilot.ROOT):
             for name in pilot.PROTECTED_SUCCESSORS:
                 before,after=rows[name]
+                if name in pilot.V2_MODIFIED:
+                    _,previous,after=next(row for row in pilot._decode_v2((pilot.ROOT/pilot.V2_RECEIPT).read_bytes())[1] if row[0]==name)
+                    self.assertEqual(previous,rows[name][1])
                 original=APPROVED[name][0] if name in APPROVED else before
                 self.assertEqual(selected_hash(name,original),after)
                 self.assertEqual(pilot.selected_hash(name,'0'*64),'0'*64)
@@ -289,7 +292,9 @@ class Phase6PlaylistMaintenanceTests(unittest.TestCase):
         with patch.object(pilot, 'git', observed):
             pilot.verify_checkout()
             first = len(calls)
-            self.assertLessEqual(first, 8)
+            # The v2 layer adds one immutable tree and one ancestry/diff
+            # check; physical leaves and closing HEAD remain freshly read.
+            self.assertLessEqual(first, 10)
             pilot.verify_checkout()
             self.assertEqual(len(calls), first)
         target = pilot.ROOT/'create_defaults/phase6/PLAYLIST_PILOT_MANIFEST.json'

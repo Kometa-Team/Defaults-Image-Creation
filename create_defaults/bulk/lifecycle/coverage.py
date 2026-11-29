@@ -56,5 +56,9 @@ def matrix():
 
 
 def require_variant(category, variant):
+    if category == 'Playlist' and variant == 'proper-viewing-order':
+        from ..contracts.playlist.v2_candidate import candidate_package
+        package = candidate_package()
+        return package, package.data()[0][variant]
     basis=historical_basis()
     return basis.package(category),basis.rule(category,variant)

@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import tempfile
 import os
+import weakref
 
 from ..common import atomic_bytes, canonical, confined, fingerprint, path_key, relative_path
 from ..library_publication import batch_plan, validate_paths
@@ -16,6 +17,8 @@ from .identities import IdentityRegistry
 from .operations import DefinitionSnapshot, payload
 from .preparation_models import Preparation, HEADER, MAX_FILES, MAX_BYTES, fail
 from .previews import CompositionTrial, CompositionArchive
+
+_V2_DESTINATIONS = weakref.WeakKeyDictionary()
 
 
 def tree(repo,commit):
@@ -30,12 +33,15 @@ def tree(repo,commit):
 
 
 class OfflineDestination:
-    def __init__(self,trial,existing=None,*,offline_playlist_pilot=None):
+    def __init__(self,trial,existing=None,*,offline_playlist_pilot=None,offline_playlist_v2_capability=None):
         if type(trial) is not CompositionTrial or trial._closed:fail('owned_trial_required')
-        self.pilot=offline_playlist_pilot
+        if offline_playlist_pilot is not None and offline_playlist_v2_capability is not None:fail('destination_ownership')
+        self.pilot=offline_playlist_pilot if offline_playlist_pilot is not None else offline_playlist_v2_capability
         if self.pilot is not None:
             from create_defaults.phase6.playlist import OfflinePlaylistPilot
-            if type(self.pilot) is not OfflinePlaylistPilot:fail('destination_ownership')
+            from create_defaults.phase6.playlist_v2_fixture import FixtureAddCapability
+            if type(self.pilot) not in {OfflinePlaylistPilot,FixtureAddCapability}:fail('destination_ownership')
+            if type(self.pilot) is FixtureAddCapability and existing:fail('destination_scope')
             self.pilot.require_trial(trial)
         self.trial=trial
         self.root=Path(tempfile.mkdtemp(prefix='m5-base-',dir=trial.root)).resolve()
@@ -54,16 +60,34 @@ class OfflineDestination:
             atomic_bytes(confined(self.root,name),raw)
         git(self.root,'add','--','keep.txt','.gitattributes',*(existing or {}))
         git(self.root,'commit','-m','Owned offline destination base')
-        self.base=self.observe()
+        self.base=self._observe(initial=True)
+        from create_defaults.phase6.playlist_v2_fixture import FixtureAddCapability
+        if type(self.pilot) is FixtureAddCapability:
+            _V2_DESTINATIONS[self]=(self.pilot,self.root,self.base['head'],self.base['tree'])
 
     def observe(self):
+        try:
+            return self._observe()
+        except Exception:
+            _V2_DESTINATIONS.pop(self,None)
+            raise
+
+    def _observe(self, *, initial=False):
         if self.pilot is not None:self.pilot.require_trial(self.trial)
         if type(self.trial) is not CompositionTrial or self.trial._closed or not self.root.is_relative_to(self.trial.root):fail('destination_ownership')
         if git(self.root,'remote').strip() or git(self.root,'status','--porcelain').strip():fail('destination_ownership')
         if Path(git(self.root,'rev-parse','--absolute-git-dir').decode().strip()).resolve()!=self.root/'.git':fail('destination_ownership')
-        head=git(self.root,'rev-parse','HEAD').decode().strip();tree(self.root,head)
-        return dict(repository='Kometa-Team/Default-Images',branch='master',head=head,
-            tree=git(self.root,'rev-parse',head+'^{tree}').decode().strip())
+        head=git(self.root,'rev-parse','HEAD').decode().strip();inventory=tree(self.root,head)
+        tree_id=git(self.root,'rev-parse',head+'^{tree}').decode().strip()
+        from create_defaults.phase6.playlist_v2_fixture import FixtureAddCapability
+        if type(self.pilot) is FixtureAddCapability:
+            if (set(inventory)!={'keep.txt','.gitattributes'}
+                    or git(self.root,'show',head+':keep.txt')!=b'Unrelated baseline bytes\n'
+                    or git(self.root,'show',head+':.gitattributes')!=b'* -text\n'):
+                _V2_DESTINATIONS.pop(self,None);fail('destination_changed')
+            if not initial and _V2_DESTINATIONS.get(self)!=(self.pilot,self.root,head,tree_id):
+                _V2_DESTINATIONS.pop(self,None);fail('destination_changed')
+        return dict(repository='Kometa-Team/Default-Images',branch='master',head=head,tree=tree_id)
 
 
 @dataclass(frozen=True)
@@ -86,14 +110,19 @@ class NativeSelection:
         if self.snapshot_sha256 not in state['snapshots']:fail('uncommitted_snapshot')
         snapshot=DefinitionSnapshot.from_bytes(store.read_object(self.snapshot_sha256));s=snapshot.to_dict()
         from create_defaults.phase6.playlist import for_candidate
-        pilot=for_candidate(ctx.candidate)
+        pilot=ctx.playlist_v2_capability or for_candidate(ctx.candidate)
+        if ctx.playlist_v2_capability is not None:
+            from create_defaults.phase6.playlist_v2_fixture import verify_add
+            verify_add(pilot, registry=ctx.registry, candidate=ctx.candidate, operation='ADD',
+                operation_id=ctx.impact.to_dict()['operation']['id'])
         if pilot is not None and s['operation_type']!='ADD':fail('playlist_pilot_add_only')
         if snapshot.sha256!=self.snapshot_sha256 or s['composition_sha256']!=self.inputs.composition_sha256:fail('snapshot_binding')
         if s['operation_type'] not in {'ADD','UPDATE'} or ctx.candidate.data()['effective_definitions']!={i:definitions[i] for i in s['members']}:fail('current_definition')
         if set(s['members'])!=set(ctx.candidate.graph.index().outputs):fail('native_membership')
         from .basis import historical_basis
         for identity in s['members']:
-            e=entries[identity];rule=historical_basis().rule(e['category'],e['variant'])
+            from .coverage import require_variant
+            e=entries[identity];_,rule=require_variant(e['category'],e['variant'])
             category_ok=e['category']=='Genre' or (e['category']=='Playlist' and pilot is not None)
             if (e!=s['entries'][identity] or e['origin']!='assigned' or not category_ok
                     or e['semantic']['language']!='en' or e['tombstone_sha256'] is not None
@@ -144,7 +173,7 @@ def plan_operation(selection,patch,target,*,max_files=MAX_FILES,max_bytes=MAX_BY
     if type(max_files) is not int or type(max_bytes) is not int or not 1<=max_files<=MAX_FILES or not 1<=max_bytes<=MAX_BYTES:fail('batch_limits')
     snapshot,context=selection.verify();catalog=patch.verify(context['definitions'])
     from create_defaults.phase6.playlist import for_candidate
-    pilot=for_candidate(selection.inputs.composition.candidate)
+    pilot=selection.inputs.composition.playlist_v2_capability or for_candidate(selection.inputs.composition.candidate)
     if patch.source.pilot is not pilot or target.pilot is not pilot:fail('foreign_preparation')
     if patch.source.trial is not target.trial or selection.registry.operations.root!=target.trial.config.cache_dir:fail('foreign_preparation')
     if catalog['members']!=snapshot['members'] or catalog['definitions_sha256']!=fingerprint(context['definitions']):fail('catalog_membership')
@@ -183,7 +212,8 @@ def plan_operation(selection,patch,target,*,max_files=MAX_FILES,max_bytes=MAX_BY
         catalog_sha256=patch.sha256,source=catalog['source'],required_members=snapshot['members'],
         members=members,destination=baseline,manifest=manifest,plan=plan))
     CompositionArchive(selection.registry.operations.root).put_json(result.to_dict())
-    if pilot is not None:
+    from create_defaults.phase6.playlist import OfflinePlaylistPilot
+    if type(pilot) is OfflinePlaylistPilot:
         from create_defaults.phase6.playlist import register_operator_preparation
         register_operator_preparation(pilot,result,selection,patch,target)
     return result

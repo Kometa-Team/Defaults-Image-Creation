@@ -92,7 +92,11 @@ class PosterRequest:
         if self.offline_playlist_pilot is not None:
             # Explicit owned-fixture consumption of the already validated M3
             # prospective fixed layout. The historical adapter stays unchanged.
-            from create_defaults.phase6.playlist import require_phase3
+            from create_defaults.phase6.playlist_v2_fixture import FixtureAddCapability
+            if type(self.offline_playlist_pilot) is FixtureAddCapability:
+                from create_defaults.phase6.playlist_v2_fixture import require_phase3
+            else:
+                from create_defaults.phase6.playlist import require_phase3
             pilot_pin = require_phase3(self.offline_playlist_pilot, self, definition)
             caption_allowed = any(caption == read_canonical(t["definition_json"]) for t in types.values())
         parent = next((p for p, children in current["families"].items() if self.identity in children), self.identity)
