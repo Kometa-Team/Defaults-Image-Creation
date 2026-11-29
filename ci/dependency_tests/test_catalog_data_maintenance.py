@@ -254,11 +254,11 @@ class IntegrityVerificationTests(unittest.TestCase):
 
     def test_closing_checks_unrelated_members_and_caller_exception(self):
         read=Path.read_bytes;other=pilot.ROOT/'ci/people-publication-git-recovery-v1.json'
-        with patch.object(Path,'read_bytes',wraps=read) as reading:
+        with patch.object(Path,'read_bytes',autospec=True,side_effect=read) as reading:
             with self.assertRaisesRegex(RuntimeError,'caller'):
                 with self.core.qualify():raise RuntimeError('caller')
             self.assertGreaterEqual(sum(call.args==(other,) for call in reading.call_args_list),2)
-        with patch.object(Path,'read_bytes',wraps=read) as reading:
+        with patch.object(Path,'read_bytes',autospec=True,side_effect=read) as reading:
             with self.assertRaises(ValueError):
                 with self.core.qualify() as proof:
                     proof.check_many((self.name,))
