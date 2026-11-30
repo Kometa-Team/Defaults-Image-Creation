@@ -127,7 +127,10 @@ def _assignment(entry, definition, job, package, rule, content, resolution):
         exemplar=next((i for i,m in members.items() if m["variant"]==variant),None)
         base=historical_basis().resolution.definition(exemplar)
         background=base["composer"]["base_color"]
-    if entry["origin"]=="assigned":
+    if entry["origin"]=="assigned" and (entry['category'],variant)==('Playlist','proper-viewing-order'):
+        from ..catalog_reservations import check_variant_mapping
+        check_variant_mapping(entry, definition)
+    elif entry["origin"]=="assigned":
         from pathlib import PurePosixPath
         _,members=package.data()
         peers=[historical_basis().row(i)["identity"] for i,m in members.items() if m["variant"]==variant]
@@ -240,7 +243,11 @@ def poster_candidate(registry,*,expected,paths,profiles_path,posters,content,con
         identity=job["poster_id"];entry=_member(view,identity)
         package,rule=require_variant(entry["category"],entry["variant"])
         definition=resolution.definition(identity);check_renderer(package.contract)
-        if entry["category"]=="Playlist":
+        if entry["category"]=="Playlist" and entry['variant']=='proper-viewing-order':
+            playlist_mapping(entry,definition,job,content[identity])
+            assignment=_assignment(entry,definition,job,package,rule,content[identity],resolution)
+            results.append(check_job(package,definition,job,assignment))
+        elif entry["category"]=="Playlist":
             playlist_mapping(entry,definition,job,content[identity])
             # The accepted M3 prospective Playlist contract has fixed layout;
             # the M6 historical fitting cohort must not replace that interface.

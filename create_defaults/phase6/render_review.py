@@ -10,6 +10,23 @@ from unittest.mock import patch
 import requests
 
 
+def historical_review_definitions():
+    """Resolve the pinned original catalog and check it against today's catalog."""
+    from create_defaults.bulk.catalog import load_catalog
+    from create_defaults.bulk.catalog_history import load_historical_catalog, resolve_historical
+
+    resolution = resolve_historical(categories=('Playlist',))
+    historical = load_historical_catalog(('Playlist',))
+    expanded = {item.id: item.for_language('en').data for item in historical}
+    assert len(historical) == 9
+    assert expanded == resolution.data()['expanded']
+    current = {item.id: item.for_language('en').data for item in load_catalog(('Playlist',))}
+    assert len(current) == 17
+    assert {key: current[key] for key in expanded} == expanded
+    resolution.verify_current()
+    return historical
+
+
 def main(argv=None):
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output-dir',type=Path,required=True)
@@ -21,7 +38,7 @@ def main(argv=None):
         from create_defaults.poster_styles import PLAYLIST
         from create_defaults.bulk.common import fingerprint
         from create_defaults.bulk.config import Config
-        from create_defaults.bulk.definitions import Definition,load_definitions
+        from create_defaults.bulk.definitions import Definition
         from create_defaults.bulk.planner import Planner
         from create_defaults.bulk.workers import tasks_from_manifest,compose
         from create_defaults.bulk.contracts.expanded.validation import approved_english
@@ -48,7 +65,7 @@ def main(argv=None):
         manifest=json.loads((current.ROOT/'phase6/PLAYLIST_PILOT_MANIFEST.json').read_text())
         rows=manifest['requests']
         catalog=current.ROOT/'bulk/catalog'
-        historical=load_definitions([catalog/'playlist.yml'],profiles_path=catalog/'profiles.yml')
+        historical=historical_review_definitions()
         assert len(historical)==9
         boundary=PlaylistBoundary.load(contract_sha256=CONTRACT_SHA256,registry_sha256=REGISTRY_SHA256,adoption_sha256=M2_SHA256)
         definitions=[]

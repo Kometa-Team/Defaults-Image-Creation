@@ -30,6 +30,8 @@ LEDGER = CATALOG+'reservations-v1.json'
 PLAYLIST = CATALOG+'playlist.yml'
 INDEX = CATALOG+'index-v1.json'
 PROFILES = CATALOG+'profiles.yml'
+VIEWING_ORDERS = {'timeline-order': ('Timeline Order', 'TIMELINE ORDER'),
+                  'proper-viewing-order': ('Proper Viewing Order', 'PROPER VIEWING ORDER')}
 
 
 def fail(code):
@@ -56,6 +58,34 @@ class Entries:
         return dict(entries=list(self.values))
 
 
+def validate_playlist_namespace(entries, external):
+    """Fail closed until a versioned Playlist successor is selected."""
+    validate_namespace(Entries(tuple(entries)), external)
+
+
+def check_variant_mapping(entry, definition):
+    variant = entry['variant']
+    if variant not in VIEWING_ORDERS:
+        fail('scope')
+    label, caption = VIEWING_ORDERS[variant]
+    names = entry['names']
+    name = names['display_name']+' ('+label+').jpg'
+    if (names['public_path'] != 'playlist/'+name
+            or names['local_path'] != 'defaults-en/playlist/'+name
+            or names['rendered_caption'] != caption
+            or definition['output']['filename'] != name
+            or definition['composer']['out_name']+'.jpg' != name):
+        fail('variant_mapping')
+    if variant == 'proper-viewing-order':
+        expected = dict(mode='shared', key=None, template_key=None, text=label,
+                        case='upper', direction='auto', fallback=None)
+    else:
+        expected = dict(mode='translation', key='key_names.TIMELINE_ORDER', template_key=None,
+                        text='', case='upper', direction='auto', fallback=None)
+    if definition['caption'] != expected or definition['overrides']:
+        fail('variant_caption')
+
+
 class _Allocator:
     """Storage bridge for the unchanged M2 allocator; no synthetic record minted."""
     def __init__(self, reserve):
@@ -65,16 +95,18 @@ class _Allocator:
 
 
 class CatalogReservations:
-    def __init__(self, root, *, ref, owner, destination_root, destination_head):
+    def __init__(self, root, *, ref, owner, destination_root, destination_head, current_destination_head=None):
         self.root = reject_links(root).resolve()
         self.destination_root = reject_links(destination_root).resolve()
         self.ref, self.owner = ref, deepcopy(owner)
         self.destination_head = destination_head
+        self.current_destination_head = current_destination_head
         if (set(owner) != {'repository', 'branch', 'environment'}
                 or owner['repository'] != REPOSITORY or owner['branch'] != 'main'
                 or owner['environment'] not in {'staging', 'production'}
                 or re.fullmatch(r'refs/heads/[a-zA-Z0-9/_-]+', ref) is None
-                or re.fullmatch('[0-9a-f]{40}', destination_head) is None):
+                or re.fullmatch('[0-9a-f]{40}', destination_head) is None
+                or (current_destination_head is not None and re.fullmatch('[0-9a-f]{40}', current_destination_head) is None)):
             fail('owner')
         if owner['environment'] == 'production':
             origin = git(self.root, 'remote', 'get-url', 'origin').decode().strip()
@@ -102,6 +134,13 @@ class CatalogReservations:
         if not entry.startswith(b'100644 blob ') or not entry.rstrip(b'\n').endswith(b'\t'+path.encode()):
             fail('missing_or_nonregular_catalog')
         return git(self.root, 'show', head+':'+path)
+
+    def current_destination(self, entries, requests, pending):
+        from .playlist_destination import inspect_current
+        if self.current_destination_head is None:
+            fail('current_destination_head_required')
+        return inspect_current(self.destination_root, expected_head=self.current_destination_head,
+            environment=self.owner['environment'], entries=entries, requests=requests, pending=pending)
 
     def _commit(self, head, files, message):
         # A private index avoids touching the contributor's worktree or index.
@@ -168,6 +207,19 @@ class CatalogReservations:
                     or any(current_entries.get(i)!=e for i,e in old_entries.items())
                     or any(current_requests.get(t)!=r for t,r in old_requests.items())):
                 fail('reservation_history_erasure')
+            new_ids = set(current_entries) - set(old_entries)
+            if len(new_ids) != 1:
+                fail('reservation_history_erasure')
+            added = current_entries[next(iter(new_ids))]
+            if added['variant'] == 'proper-viewing-order':
+                source = added['names']['source']
+                path = 'create_defaults/'+source['path']
+                if git(self.root, 'ls-tree', value['parent'], '--', path).strip():
+                    owned = [e for e in old_entries.values()
+                             if e['names']['display_name'] == added['names']['display_name']
+                             and e['names']['source'] == source and e['tombstone_sha256'] is None]
+                    if not owned or self.read(value['parent'], path) != self.read(head, path):
+                        fail('source_ownership')
         elif value['entries'] or value['requests'] or value['base_commit'] != value['parent']:
             fail('bootstrap_history')
         entries = {e['id']:e for e in value['entries']}
@@ -184,6 +236,7 @@ class CatalogReservations:
                 or set(index) != set(old_index)|set(entries)
                 or self.read(head, PROFILES) != self.read(value['base_commit'], PROFILES)):
             fail('historical_catalog_change')
+        sources = {}
         for row in value['requests']:
             if (set(row) != {'token','request','request_sha256','identity','definition_sha256','approved_jpeg_sha256'}
                     or row['request_sha256'] != fingerprint(row['request']) or row['identity'] not in entries):
@@ -192,11 +245,17 @@ class CatalogReservations:
             if next(validator('entry').iter_errors(entry), None):
                 fail('entry_schema')
             entry_check(entry)
+            source = entry['names']['source']
+            source_key = path_key(source['path'])
+            owner = (entry['names']['display_name'], source['path'], source['sha256'])
+            if source_key in sources and sources[source_key] != owner:
+                fail('source_ownership')
+            sources[source_key] = owner
             definition = definitions[entry['id']]
             request=row['request']
             if (any(entry[k] != request[k] for k in ('category','semantic','variant','names'))
                     or entry['origin'] != 'assigned' or entry['historical_sha256'] is not None
-                    or entry['category'] != 'Playlist' or entry['variant'] != 'timeline-order'
+                    or entry['category'] != 'Playlist' or entry['variant'] not in VIEWING_ORDERS
                     or entry['semantic']['role'] != 'single' or entry['semantic']['language'] != 'en'
                     or entry['original_names'] != entry['names'] or entry['aliases'] or entry['revision'] != 1
                     or row['approved_jpeg_sha256'] != request['approved_jpeg_sha256']
@@ -207,13 +266,15 @@ class CatalogReservations:
                     or index.get(entry['id']) != dict(definition=entry['id'],category='Playlist',dependencies=[])
                     or sha(self.read(head, 'create_defaults/'+entry['names']['source']['path'])) != entry['names']['source']['sha256']):
                 fail('mapping_binding')
-        validate_namespace(Entries(tuple(value['entries'])), self.external)
+            if entry['variant'] == 'proper-viewing-order':
+                check_variant_mapping(entry, definition)
+        validate_playlist_namespace(value['entries'], self.external)
         return head, value
 
     def reserve(self, *, category, semantic, variant, names, token, expected,
                 definition, logo, approved_jpeg_sha256):
         semantic,names,definition=deepcopy(semantic),deepcopy(names),deepcopy(definition)
-        if (category != 'Playlist' or variant != 'timeline-order'
+        if (category != 'Playlist' or variant not in VIEWING_ORDERS
                 or semantic['role'] != 'single' or semantic['language'] != 'en'
                 or not isinstance(token, str) or not 1 <= len(token) <= 200
                 or re.fullmatch('[0-9a-f]{64}', approved_jpeg_sha256) is None):
@@ -224,9 +285,10 @@ class CatalogReservations:
             if image.format != 'PNG' or image.width*image.height > 25_000_000:
                 fail('logo')
             image.verify()
-        name = names['display_name']+' (Timeline Order).jpg'
+        label, caption = VIEWING_ORDERS[variant]
+        name = names['display_name']+' ('+label+').jpg'
         if (names['public_path'] != 'playlist/'+name or names['local_path'] != 'defaults-en/playlist/'+name
-                or names['rendered_caption'] != 'TIMELINE ORDER'
+                or names['rendered_caption'] != caption
                 or not names['source']['path'].startswith('logos_playlist/')
                 or not names['source']['path'].endswith('.png')):
             fail('names')
@@ -242,16 +304,28 @@ class CatalogReservations:
                     return dict(entry=deepcopy(next(e for e in value['entries'] if e['id']==row['identity'])), commit=head, reused=True)
             if head != expected:
                 raise Conflict('Registry head changed')
+            if self.owner['environment'] == 'production' or self.current_destination_head is not None:
+                candidate_id = 'candidate-pending'
+                probe_entry = dict(id=candidate_id, names=names)
+                probe_request = dict(identity=candidate_id, approved_jpeg_sha256=approved_jpeg_sha256)
+                self.current_destination(value['entries']+[probe_entry], value['requests']+[probe_request], {candidate_id})
             entry = action(deepcopy(value['entries']), None)
             if next(validator('entry').iter_errors(entry), None):
                 fail('entry_schema')
             entry_check(entry)
             source = 'create_defaults/'+names['source']['path']
             paths = [p.decode('utf8') for p in git(self.root,'ls-tree','-r','--name-only','-z',head).split(b'\0') if p]
-            if any(path_key(p)==path_key(source) for p in paths):
-                raise Conflict('Source path is already owned; this API only adds new sources')
+            matching = [p for p in paths if path_key(p)==path_key(source)]
+            if matching:
+                # Reuse only an exact, regular source already owned by a
+                # reservation for the same display name and matching bytes.
+                owners = [e for e in value['entries'] if e['names']['source'] == names['source']
+                          and e['names']['display_name'] == names['display_name']
+                          and e['tombstone_sha256'] is None]
+                if matching != [source] or not owners or self.read(head, source) != logo:
+                    raise Conflict('Source path is already owned by a different asset')
             value['entries'].append(entry)
-            validate_namespace(Entries(tuple(value['entries'])), self.external)
+            validate_playlist_namespace(value['entries'], self.external)
             candidate = deepcopy(definition)
             candidate['id'] = entry['id']
             candidate['color_assignment']['id'] = entry['id']+'.background'
@@ -261,8 +335,11 @@ class CatalogReservations:
                     or candidate['output']['filename'] != name or candidate['composer']['out_name']+'.jpg' != name
                     or candidate['dependencies'] != []):
                 fail('definition_mapping')
+            check_variant_mapping(entry, candidate)
             files = {PLAYLIST:patch_yaml(self.read(head,PLAYLIST),{entry['id']:candidate}),
-                     INDEX:patch_index(self.read(head,INDEX),{entry['id']:candidate},category='Playlist'), source:logo}
+                     INDEX:patch_index(self.read(head,INDEX),{entry['id']:candidate},category='Playlist')}
+            if not matching:
+                files[source] = logo
             # Resolve profiles/defaults with the normal loader before the CAS.
             with tempfile.TemporaryDirectory(prefix='catalog-reservation-proposal-') as folder:
                 folder=Path(folder)
@@ -275,6 +352,8 @@ class CatalogReservations:
             value['entries'].sort(key=lambda e:e['id']);value['requests'].sort(key=lambda r:r['token'])
             value=sealed({k:v for k,v in value.items() if k!='sha256'})
             files[LEDGER]=canonical(value)+b'\n'
+            if self.owner['environment'] == 'production' or self.current_destination_head is not None:
+                self.current_destination(value['entries'], value['requests'], {entry['id']})
             commit=self._commit(head,files,'Reserve Playlist identity and mapping: '+token)
             return dict(entry=deepcopy(entry),commit=commit,reused=False)
         return _Allocator(mutate).allocate(category=category,semantic=semantic,variant=variant,
@@ -290,13 +369,23 @@ class CatalogReservations:
             if not remote or remote[0] != head:
                 fail('reservation_commit_not_published_on_catalog_main')
         entries={e['id']:e for e in value['entries']}
-        if set(approved_files) != set(entries):
+        selected = set(approved_files)
+        if not selected or not selected <= set(entries):
             fail('publication_membership')
-        baseline=dict(repository='Kometa-Team/Default-Images',branch='master',head=self.destination_head,
-            tree=git(self.destination_root,'rev-parse',self.destination_head+'^{tree}').decode().strip())
+        if self.owner['environment'] == 'production' or self.current_destination_head is not None:
+            proof = self.current_destination(value['entries'], value['requests'], selected)
+            baseline = {k:proof[k] for k in ('repository','branch','head','tree')}
+        else:
+            if selected != set(entries):
+                fail('current_destination_head_required')
+            baseline=dict(repository='Kometa-Team/Default-Images',branch='master',head=self.destination_head,
+                tree=git(self.destination_root,'rev-parse',self.destination_head+'^{tree}').decode().strip())
         rows=[]
         for row in value['requests']:
-            identity=row['identity'];entry=entries[identity];path=reject_links(approved_files[identity])
+            identity=row['identity']
+            if identity not in selected:
+                continue
+            entry=entries[identity];path=reject_links(approved_files[identity])
             raw=path.read_bytes()
             if sha(raw)!=row['approved_jpeg_sha256']:
                 fail('approved_jpeg_drift')
@@ -329,8 +418,11 @@ class CatalogReservations:
         if self.owner['environment'] != 'production':
             fail('staging_cannot_write_network')
         inventory=check_seal(load_json(root/'inventory.json'))
-        files={r['identity']:Path(next(row['candidate_path'] for row in inventory['rows']
-            if row['destination']==r['request']['names']['public_path'])) for r in self.state()[1]['requests']}
+        candidates = {row['destination']: Path(row['candidate_path']) for row in inventory['rows']}
+        files={r['identity']: candidates[r['request']['names']['public_path']]
+               for r in self.state()[1]['requests'] if r['request']['names']['public_path'] in candidates}
+        if len(files) != len(candidates):
+            fail('publication_membership')
         def guard(**_):
             if self.publication_inventory(files,expected=expected) != inventory:
                 fail('stale_publication_inventory')

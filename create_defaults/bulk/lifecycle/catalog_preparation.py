@@ -40,14 +40,16 @@ class OwnedCatalog:
     No path/URL/repository selector and no constructor adopting an existing root.
     Actual checked-in catalog bytes seed it; ownership is explicitly simulated.
     """
-    def __init__(self,trial,*,offline_playlist_pilot=None):
+    def __init__(self,trial,*,offline_playlist_pilot=None,offline_playlist_v2_capability=None):
         if type(trial) is not CompositionTrial or trial._closed:fail('owned_trial_required')
-        self.pilot=offline_playlist_pilot
+        if offline_playlist_pilot is not None and offline_playlist_v2_capability is not None:fail('source_ownership')
+        self.pilot=offline_playlist_pilot if offline_playlist_pilot is not None else offline_playlist_v2_capability
         self.category='Genre'
         self.files=FILES
         if self.pilot is not None:
             from create_defaults.phase6.playlist import OfflinePlaylistPilot
-            if type(self.pilot) is not OfflinePlaylistPilot:fail('source_ownership')
+            from create_defaults.phase6.playlist_v2_fixture import FixtureAddCapability
+            if type(self.pilot) not in {OfflinePlaylistPilot,FixtureAddCapability}:fail('source_ownership')
             self.pilot.require_trial(trial)
             self.category='Playlist'
             self.files=(*FILES,'playlist.yml')

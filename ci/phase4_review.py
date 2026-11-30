@@ -92,7 +92,7 @@ def baseline():
         raw=subprocess.check_output(['git','show',BASE+':'+path],cwd=ROOT).replace(b'\r\n',b'\n')
         import hashlib
         current=(ROOT/path).read_bytes()
-        if name=='composition.py':
+        if name in ('composition.py','previews.py'):
             from ci.phase5_m7_maintenance import historical_bytes
             current=historical_bytes(ROOT,path,current)
         require(hashlib.sha256(raw).hexdigest()==hashlib.sha256(current.replace(b'\r\n',b'\n')).hexdigest(),

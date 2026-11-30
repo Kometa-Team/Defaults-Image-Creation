@@ -51,7 +51,9 @@ class Preparation(Document):
             if set(value['source']['files'])!={'genre.yml','profiles.yml','index-v1.json'}:fail('cohort')
         else:
             from create_defaults.phase6.playlist import preparation_membership
-            if not preparation_membership(value):fail('cohort')
+            if not preparation_membership(value):
+                from create_defaults.phase6.playlist_v2_fixture import preparation_membership as v2_membership
+                if not v2_membership(value):fail('cohort')
         from .models import HeadRef
         for head in value['native_heads']:HeadRef.from_dict(head)
         paths=[]

@@ -57,9 +57,17 @@ class CompositionContext:
     candidate: object
     impact: object
     impact_sha256: str
+    playlist_v2_capability: object = None
 
     def verify(self):
         if type(self.registry) is not IdentityRegistry or type(self.candidate) not in {PosterCandidate,OverlayCandidate}:fail('unsupported_candidate_adapter')
+        entries=[self.registry.view().entry(i) for i in self.candidate.graph.index().outputs]
+        if self.playlist_v2_capability is not None or any(
+                (e['category'],e['variant']) == ('Playlist','proper-viewing-order') for e in entries):
+            from .operations import require_adapter
+            if self.before is not None:fail('playlist_pilot_add_only')
+            require_adapter(self.candidate, capability=self.playlist_v2_capability,
+                registry=self.registry, operation='ADD', identity=self.impact.to_dict()['operation']['id'])
         # HistoricalBasis is an immutable process cache, not proof that its
         # selected on-disk contracts stayed unchanged during a long review.
         from ..contracts.categories.release import ROOT as contracts_root,RELEASE_SHA256
@@ -146,11 +154,12 @@ def definitions_for(candidate,appearance,spec):
     return values
 
 
-def validate_native(manifest,config,view,spec):
+def validate_native(manifest,config,view,spec,*,capability=None):
     """Existing PNG and exact native glyph geometry; no fitting/repair/waiver."""
     validate_manifest(manifest);reports={}
     for job in manifest['jobs']:
-        e=view.entry(job['poster_id']);p=historical_basis().package(e['category']);rule=historical_basis().rule(e['category'],e['variant'])
+        from .coverage import require_variant
+        e=view.entry(job['poster_id']);p,rule=require_variant(e['category'],e['variant'])
         if job['language']!='en':fail('unsupported_language')
         parameters=job['parameters'];sources=[]
         if job['kind']=='poster':
@@ -172,6 +181,9 @@ def validate_native(manifest,config,view,spec):
                 if report['default_transparency_blockers'] or report['diagnostics']:
                     from create_defaults.phase6.playlist import source_quality_fixture
                     fixture=source_quality_fixture(config,view,e,report)
+                    if fixture is None and capability is not None:
+                        from create_defaults.phase6.playlist_v2_fixture import source_quality_fixture as v2_quality
+                        fixture=v2_quality(capability,config,view,e,report)
                     if fixture is None:fail('source_transparency_or_quality_review_required')
                     report['offline_fixture_quality']=fixture
                 if rule['treatment']=='BOTH_REQUIRED' and e['semantic']['role']=='white' and not parameters.get('white_wash',False):
@@ -209,7 +221,7 @@ def image_properties(raw,job):
     except (OSError,ValueError):fail('invalid_encoded_output')
 
 
-def render_view(candidate,view,config,appearance,spec,store,*,cancel=None):
+def render_view(candidate,view,config,appearance,spec,store,*,cancel=None,capability=None):
     definitions=definitions_for(candidate,appearance,spec);artifacts={};final=None;layout={};metrics=[]
     if type(candidate) is OverlayCandidate:
         manifests=[native_overlay_manifest(candidate,view)]
@@ -227,7 +239,7 @@ def render_view(candidate,view,config,appearance,spec,store,*,cancel=None):
         for stage in manifests:
             manifest=stage if type(candidate) is OverlayCandidate else Planner(config,scope='M3 isolated expanded stable identities').plan(
                 tuple(catalog.values()),approved_english(),posters=sorted(i for i in catalog if depths[i]==stage),languages=['en'],dependency_artifacts=artifacts)
-            layout.update(validate_native(manifest,config,view,spec))
+            layout.update(validate_native(manifest,config,view,spec,capability=capability))
             # Parent inputs are independently checked against owned current
             # receipts before the scheduler can consume them.
             by_id={j['id']:j for j in manifest['jobs']}
@@ -259,6 +271,8 @@ def render_parent_inputs(candidate,trial):
     from .previews import CompositionTrial
     if type(trial) is not CompositionTrial or type(candidate) is not PosterCandidate:fail('unsupported_parent_adapter')
     trial.require(candidate);candidate.verify();view=candidate.registry.view()
+    if any((view.entry(i)['category'],view.entry(i)['variant']) == ('Playlist','proper-viewing-order')
+            for i in candidate.graph.index().outputs):fail('playlist_capability_required')
     if any(view.entry(i)['origin']!='assigned' for i in candidate.graph.index().outputs):fail('historical_render_forbidden')
     store=SidecarStore(candidate.registry.operations.root).backend
     manifest,_,_,_=render_view(candidate,view,candidate.config,'default',request_spec(candidate),store)
@@ -268,12 +282,17 @@ def render_parent_inputs(candidate,trial):
 def compose(context,trial,*,exceptions=(),cancel=None):
     from .previews import CompositionTrial,CompositionArchive
     if type(context) is not CompositionContext or type(trial) is not CompositionTrial:fail('typed_composition_context_required')
+    if context.playlist_v2_capability is not None:
+        from create_defaults.phase6.playlist_v2_fixture import verify_add
+        verify_add(context.playlist_v2_capability, registry=context.registry, candidate=context.candidate,
+            operation='ADD', operation_id=context.impact.to_dict()['operation']['id'], trial=trial)
     candidate,view,required,impact=context.verify();trial.require(candidate)
     spec=request_spec(candidate,exceptions);store=SidecarStore(context.registry.operations.root).backend
     archive=CompositionArchive(context.registry.operations.root);views=[];index=candidate.graph.index()
     for appearance in ('default','requested'):
         config=trial.view_config(appearance)
-        manifest,definitions,layout,metrics=render_view(candidate,view,config,appearance,spec,store,cancel=cancel)
+        manifest,definitions,layout,metrics=render_view(candidate,view,config,appearance,spec,store,
+            cancel=cancel,capability=context.playlist_v2_capability)
         members=[];sources={}
         for job in manifest['jobs']:
             i=job['poster_id'];e=view.entry(i);receipt,raw=owned_receipt(store,config,job)

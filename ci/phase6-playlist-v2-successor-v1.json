@@ -1,0 +1,201 @@
+{
+  "baseline_commit": "a89df404a554f648f7f83d119e4af0e34073a866",
+  "catalog_changes_authorized": false,
+  "members": {
+    ".github/workflows/playlist-v2-validation.yml": {
+      "before_sha256": null,
+      "sha256": "e5a8e40db0314d40de20811ee4751a85474d3fb7ca89ee249d180a59d304d199",
+      "text_lf": true
+    },
+    "ci/dependency_tests/test_catalog_data_maintenance.py": {
+      "before_sha256": "46a9143fa549f5fed9ba87790cdb9eb90855b445d6be47cff486b874fe956021",
+      "sha256": "adb016dee69e5fc2f86deb567184e2120ef4d5b41783ce0f689b8f60dc4c1dc3",
+      "text_lf": true
+    },
+    "ci/dependency_tests/test_catalog_reservations_maintenance.py": {
+      "before_sha256": "36115811faa22a0e2215be99f9951d8d30b1eae4af27fcc9cf3be87f2039d22b",
+      "sha256": "e0d1e96502b75f7cd734672cbe4274241d1ee5af7915d5f8b907dfe962a59780",
+      "text_lf": true
+    },
+    "ci/dependency_tests/test_phase6_playlist_maintenance.py": {
+      "before_sha256": "857233fd074aab916ecf800f1d0aaf4519edc8d2511e7f65119eae83c03459f3",
+      "sha256": "85c8beff9c4cff1b87aa6ad9133d2b7c5f84d85958b49a67fc68a1ed73d5e58e",
+      "text_lf": true
+    },
+    "ci/dependency_tests/test_playlist_v2_maintenance.py": {
+      "before_sha256": null,
+      "sha256": "d05c7f36acffb99e639b80aee70e1c6b534d6a36345a555e62e2d4e0aa22875a",
+      "text_lf": true
+    },
+    "ci/phase4_review.py": {
+      "before_sha256": "c00e31ee10b5e57415de3d51b10622d88b903d5ae915463e394f03b5a44a22b5",
+      "sha256": "449c1897c43f2b04756fe0441b539afd907f0593d54646dfb5e34677f87cac34",
+      "text_lf": true
+    },
+    "ci/phase4_transactions.py": {
+      "before_sha256": "98af1e52727f2a8726ed9acb9e1f9957716ac3f62e6f35dbc3b8cf91527a1c56",
+      "sha256": "9b4f68be1ff084d0d1402f23767c6de5e23f1925b5e5317032ff1697ca56dbde",
+      "text_lf": true
+    },
+    "ci/publication_tests/test_validation_timeouts.py": {
+      "before_sha256": "6c4ea87adfb30fbeae8e2888528bcfa67e3cd3bc460fa5a6951244da9b3862f9",
+      "sha256": "06ef323be844c68c3fc1e555b90462d07e2acf9b2484e782dd49a1cbeb80f38f",
+      "text_lf": true
+    },
+    "create_defaults/bulk/catalog_reservations.py": {
+      "before_sha256": "cf982ecd8269ba750ca03e0c0117d65550276113bf023b7f1eb9de61ec505a94",
+      "sha256": "7885776fbe91936a63fd580a629ea121c9425ccac878d035c0d80751fa0bdbf0",
+      "text_lf": true
+    },
+    "create_defaults/bulk/contracts/categories/data/rules/playlist-v2.json": {
+      "before_sha256": null,
+      "sha256": "6d12ebd801f23265ecf3306b492b7ef80b5843e3802de3db5c8a498bbe528bcc",
+      "text_lf": true
+    },
+    "create_defaults/bulk/contracts/categories/release.py": {
+      "before_sha256": "80ef4c6d3063fbac5c1837cfc99e6e81d4d97ac946d615180ec03d11dfcc40c5",
+      "sha256": "45cc2e374831f9126d31015cdb05c476d51470b29b7767ee6acabfc97026242c",
+      "text_lf": true
+    },
+    "create_defaults/bulk/contracts/playlist/contract-v2.json": {
+      "before_sha256": null,
+      "sha256": "c23499edd7fe5e84afe4ddf06d751810452a368d1a1fe8fc3461a9ae66f17819",
+      "text_lf": true
+    },
+    "create_defaults/bulk/contracts/playlist/v2_candidate.py": {
+      "before_sha256": null,
+      "sha256": "90dec8557e4587b2c41d59447d25a0fbeb4a13956323c8c4533c9fcd13ce4c85",
+      "text_lf": true
+    },
+    "create_defaults/bulk/contracts/translation_preflight/adapters.py": {
+      "before_sha256": "1600c184575afad943e65ac4a0deb2398580528073ab11a44957e86da83a4d53",
+      "sha256": "4419aa64019c1e97a6c01a0bd5959965ed2e55b772feec3ec9bde060af922dd8",
+      "text_lf": true
+    },
+    "create_defaults/bulk/lifecycle/candidates.py": {
+      "before_sha256": "d4a919eea89471ed198293fb58c6ae681c7bfdf5ed13e9a2089a7e0cc1cd5dcd",
+      "sha256": "45c7018494ce7864cc2db452259fcf45c0aaf6e34ec99ba8588f247c9ea7704d",
+      "text_lf": true
+    },
+    "create_defaults/bulk/lifecycle/catalog_preparation.py": {
+      "before_sha256": "04d022f4be9adb58b5da51f1677950cb48ff252eae69d01587b135e6890e0246",
+      "sha256": "a59c8c6bc1e3caf5effe828f03e1621f1acd15e24323eb67211abdef91c65819",
+      "text_lf": true
+    },
+    "create_defaults/bulk/lifecycle/composition.py": {
+      "before_sha256": "8fb6b43eb355e71cfd43b95a8ac9f0e429d93673831108f0d029e3cb46114dbf",
+      "sha256": "5cd9f440efc75c8c19ad896f2183032c1ea127d10b49a3cf152eb8f8901fda99",
+      "text_lf": true
+    },
+    "create_defaults/bulk/lifecycle/coverage.py": {
+      "before_sha256": "79a7fe385ac874d9e72ef56225e763958f0e9251ffd67df640dc1bb011cf5c4e",
+      "sha256": "1393697d76d9d1ebd608087b29979ea8a9a9494f158b26db1b70b4ffae62f410",
+      "text_lf": true
+    },
+    "create_defaults/bulk/lifecycle/evidence.py": {
+      "before_sha256": "0e1648777dcee5fb078775e1a7d76c45469ce39b7b7699d8a1f41fcc9eb525eb",
+      "sha256": "715cdb5152ecc4f8325b8018709cf12d678bb09319a784f0d15c3c61fdf2636d",
+      "text_lf": true
+    },
+    "create_defaults/bulk/lifecycle/identities.py": {
+      "before_sha256": "307998a85aa522ca7549618870454ae2cf3eeeef79241ffca3aafcd602b55ebd",
+      "sha256": "0a7611dc8e1a1d6fdec3539ede5cf3b740a7214c12fb8cbb192ec4aea4901519",
+      "text_lf": true
+    },
+    "create_defaults/bulk/lifecycle/operations.py": {
+      "before_sha256": "b51eabea1eb3e2414e617cd1758fcb837d6466238bf0b248f5baf99c96ca8e01",
+      "sha256": "1891514befcba8163ca772f913ea9cfd14cd48eab487b52ebe1e73e987b93a3c",
+      "text_lf": true
+    },
+    "create_defaults/bulk/lifecycle/preparation_models.py": {
+      "before_sha256": "4cdc63386a1da938463ceca9656024b38d81d28feef5cfdb4bf81db006d9517a",
+      "sha256": "8da3c6865b83ee5bed8778b614f41c4fd5d115985684e99b9e967ae8e3212252",
+      "text_lf": true
+    },
+    "create_defaults/bulk/lifecycle/previews.py": {
+      "before_sha256": "b15196275be7bd1e5e8f74f73655719dd8298665cc35c4e5c9368e2cb0b75de7",
+      "sha256": "4715248c63b3cd89946a25b2abd8a554402b538ea5c60876b5c2ad34d5e02ab5",
+      "text_lf": true
+    },
+    "create_defaults/bulk/lifecycle/publication_preparation.py": {
+      "before_sha256": "81035cfee1795bab5b060dc639f6412f774f36648dab6ede542243564321dc79",
+      "sha256": "b900e69d31690a665d1347523d9d0f6b1e68c93b4d6f6cd9ffbb0a61c0be37a2",
+      "text_lf": true
+    },
+    "create_defaults/bulk/playlist_destination.py": {
+      "before_sha256": null,
+      "sha256": "c502fe95442bc6e553baba6328d2f3b845ef3c312b3d9ea9143e6e11a1701260",
+      "text_lf": true
+    },
+    "create_defaults/phase3/tests/test_final_phase3_acceptance.py": {
+      "before_sha256": "65996d3671aefdc839eba3917f2c48c3b92f54f51293ee6d269248a7c0c0d64c",
+      "sha256": "ef23acbfdcaee181aa3fa35a8f7e6592f3737de6e7e064ef80e04d1f17085d8d",
+      "text_lf": true
+    },
+    "create_defaults/phase6/PLAYLIST_V2_FIXTURE.json": {
+      "before_sha256": null,
+      "sha256": "b61b737e92459d648f1758fe6a1c5895a8858f57dcd2c885c299bf36dba26190",
+      "text_lf": true
+    },
+    "create_defaults/phase6/playlist_v2_fixture.py": {
+      "before_sha256": null,
+      "sha256": "1039e08ef6d66b540c97fd41282e1702680573456b56cd7d6e64d03111ba82c4",
+      "text_lf": true
+    },
+    "create_defaults/phase6/render_review.py": {
+      "before_sha256": "68443877ccc7f6c8188cacff53b1556a5cc141c4ea025453eaa0edb812337454",
+      "sha256": "a11845f50b775e0c2d9390be76bdd5a46c55aa59dc901911a49096085996103a",
+      "text_lf": true
+    },
+    "create_defaults/phase6/staging_lifecycle.py": {
+      "before_sha256": "ef23580f196e3bed23bcd9f64d74f20537655dfa3ddc9a640313035f64624adb",
+      "sha256": "be320b747043fcc0e638b460b5f664e326219713915eb09668d511aacce88aa0",
+      "text_lf": true
+    },
+    "create_defaults/phase6/tests/test_playlist_destination.py": {
+      "before_sha256": null,
+      "sha256": "d92800114c305ebf04628a633938b04fa9bd03e70525820034774ad4308f9afa",
+      "text_lf": true
+    },
+    "create_defaults/phase6/tests/test_playlist_pilot.py": {
+      "before_sha256": "138ed280335be6831b8540450fc8479b093f14b97e088eadf6734ca2ed353e54",
+      "sha256": "99256aa1db237df5b167da512112b378702ae289aa47e94b64e586a82cd874b0",
+      "text_lf": true
+    },
+    "create_defaults/phase6/tests/test_playlist_v2_authority_boundary.py": {
+      "before_sha256": null,
+      "sha256": "a0851ff2fffa04d2cac159c26e697c59fd45c17a44c9c011a95439fe9af45079",
+      "text_lf": true
+    },
+    "create_defaults/phase6/tests/test_playlist_v2_end_to_end.py": {
+      "before_sha256": null,
+      "sha256": "ac391f29022086faf0aa26ab567cf8cf7d73edba05989911a7b13deb23c5f04f",
+      "text_lf": true
+    },
+    "create_defaults/phase6/tests/test_playlist_v2_fixture_authority.py": {
+      "before_sha256": null,
+      "sha256": "d2947684604aa229751e8763bdf7d01c09b62773108efbfa423741c61dc26a28",
+      "text_lf": true
+    },
+    "create_defaults/phase6/tests/test_playlist_v2_fixture_integration.py": {
+      "before_sha256": null,
+      "sha256": "f2e63ec90b8f1f5e173e9a738b22a485c40ae55850df62a07f439c125bfdcd6e",
+      "text_lf": true
+    },
+    "create_defaults/phase6/tests/test_playlist_v2_lifecycle.py": {
+      "before_sha256": null,
+      "sha256": "cb1ef6c1baf88018ea7febde526d7838e59c86689a593b69d9ae2aa9ab889368",
+      "text_lf": true
+    },
+    "create_defaults/phase6/tests/test_playlist_variants.py": {
+      "before_sha256": null,
+      "sha256": "aa0746fcd27a2a0c02118682eb9d8f19acefe5959874d984c88a25aa0df2d637",
+      "text_lf": true
+    }
+  },
+  "predecessor_data_receipt_sha256": "b18f2965e038e5850cec0878f296c13861a88480884941389d1c6a6a11083032",
+  "predecessor_owner_sha256": "7b83c90cfc857e6ee864929b838cf0b51c984a0d5e8dae103c066df4213269eb",
+  "production_allocations_authorized": false,
+  "publication_authorized": false,
+  "version": 1
+}
