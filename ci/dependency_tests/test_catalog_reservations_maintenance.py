@@ -18,7 +18,7 @@ class CatalogReservationMaintenanceTests(unittest.TestCase):
         self.assertTrue(pilot.REGISTRY_ADDED.isdisjoint(before))
         source=pilot.source_adapter();source.verify()
         self.assertEqual(set(pilot.legacy_scope_members()),set(pilot.MODIFIED|pilot.ADDED|pilot.REGISTRY_ADDED|{pilot.OWNER,pilot.RECEIPT,pilot.REGISTRY_RECEIPT,pilot.REGISTRY_PRIOR_RECEIPT,pilot.DATA_RECEIPT}|pilot.DATA_MODIFIED|pilot.DATA_ADDED))
-        self.assertEqual(pilot.scope_members(),pilot.legacy_scope_members()|pilot.V2_MODIFIED|pilot.V2_ADDED|{pilot.V2_RECEIPT}|source.scope_members())
+        self.assertEqual(pilot.scope_members(),pilot.legacy_scope_members()|pilot.V2_MODIFIED|pilot.V2_ADDED|{pilot.V2_RECEIPT,pilot.BSG_RECEIPT}|source.scope_members())
 
     def test_actual_lifecycle_scope_including_registry(self):
         from ci.phase4_m7 import changed_scope

@@ -79,11 +79,12 @@ V2_PIN = '34095d5d2ae251991c17f46e705d6e86134ad4511744366d918866bbbe4efc16'
 BSG_BASE = 'd09e0170a73f473ba66d57c49c45590a242ba4ed'
 BSG_ALLOCATION = '48fba1517265592c765741c93258ad2e42e8b238'
 BSG_RECEIPT = 'ci/catalog-bsg-proper-successor-v1.json'
-BSG_PIN = '32fbc549c7c985c35506f0eb279262d0810c7cb43959930e751921b63bba071a'
+BSG_PIN = '22d86becd4559484f78f13c8b18f435dd6bbeee4b328df5d046f63de2fcc4418'
 BSG_MEMBERS = frozenset(('create_defaults/bulk/catalog/index-v1.json',
     'create_defaults/bulk/catalog/playlist.yml',
     'create_defaults/bulk/catalog/reservations-v1.json'))
-BSG_SUPPORT = frozenset(('ci/dependency_tests/test_catalog_data_maintenance.py',
+BSG_SUPPORT = frozenset(('ci/dependency_tests/test_catalog_reservations_maintenance.py',
+    'ci/dependency_tests/test_catalog_data_maintenance.py',
     'ci/dependency_tests/test_playlist_v2_maintenance.py',
     'ci/dependency_tests/test_phase6_playlist_maintenance.py',
     'create_defaults/phase6/render_review.py',
@@ -166,7 +167,7 @@ def _pilot_members():
     return legacy_scope_members() | V2_MODIFIED | V2_ADDED | {V2_RECEIPT, BSG_RECEIPT}
 
 
-SOURCE_ADAPTER_SHA256 = 'b003e1a04b95c545e4015b27e81f78fabd1b3c98e207c213397f51af192a63a5'
+SOURCE_ADAPTER_SHA256 = '82cbef0367929ead70ff3db0c48595131e0a6d801e9196415a4008037650ad68'
 
 
 @lru_cache(maxsize=4)
@@ -512,7 +513,7 @@ def _immutable_checked(head, raw, registry_raw, data_raw, v2_raw):
             or sha(actual[V2_RECEIPT]) != bsg['predecessor_receipt_sha256']):
         raise ValueError('Changed BSG predecessor authority')
     _regular_diff(_diff(BSG_ALLOCATION, BSG_BASE), BSG_MEMBERS, exact=True)
-    _regular_diff(_diff('cf73292bcb1db568ff7db150ba83b43371704356', BSG_ALLOCATION), BSG_SUPPORT | {OWNER, BSG_RECEIPT}, exact=True)
+    _regular_diff(_diff('cf73292bcb1db568ff7db150ba83b43371704356', BSG_ALLOCATION), (BSG_SUPPORT - {'ci/dependency_tests/test_catalog_reservations_maintenance.py'}) | {OWNER, BSG_RECEIPT}, exact=True)
     final, allocated = map(dict, (final_tree, allocation_tree))
     if set(final) != _pilot_members() or sha(final[BSG_RECEIPT]) != sha(bsg_raw):
         raise ValueError('Changed committed BSG receipt or scope')

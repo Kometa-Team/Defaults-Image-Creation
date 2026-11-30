@@ -9,6 +9,11 @@
       "sha256": "5d1ca624a521eb3d3f1cbf11498796102b3041b98e29ae975a81a04b89d3630d",
       "text_lf": true
     },
+    "ci/dependency_tests/test_catalog_reservations_maintenance.py": {
+      "before_sha256": "e0d1e96502b75f7cd734672cbe4274241d1ee5af7915d5f8b907dfe962a59780",
+      "sha256": "818387255e03af9530bfcd01aff1be4789a51039c3bb782285e5dc38acb25274",
+      "text_lf": true
+    },
     "ci/dependency_tests/test_phase6_playlist_maintenance.py": {
       "before_sha256": "85c8beff9c4cff1b87aa6ad9133d2b7c5f84d85958b49a67fc68a1ed73d5e58e",
       "sha256": "9ca13f5cff7e8352101fe456773f6b84ce23e4fbf616accbf969e895dccfb96e",

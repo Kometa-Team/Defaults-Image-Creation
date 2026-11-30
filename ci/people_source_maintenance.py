@@ -17,9 +17,10 @@ RECEIPT='ci/people-source-only-v1.json'
 PIN='0a82e18749bdc6007663cb7d68c0a321b8de2beda78ef24359ca708829271118'
 PEOPLE_HEAD='10133c0a8bdc840390b10a23abe479be4c88b633'
 BSG_RECEIPT='ci/catalog-bsg-proper-successor-v1.json'
-BSG_PIN='32fbc549c7c985c35506f0eb279262d0810c7cb43959930e751921b63bba071a'
+BSG_PIN='22d86becd4559484f78f13c8b18f435dd6bbeee4b328df5d046f63de2fcc4418'
 BSG_MEMBERS=frozenset(('create_defaults/bulk/catalog/index-v1.json',
     'create_defaults/bulk/catalog/playlist.yml','create_defaults/bulk/catalog/reservations-v1.json',
+    'ci/dependency_tests/test_catalog_reservations_maintenance.py',
     'ci/dependency_tests/test_catalog_data_maintenance.py','ci/dependency_tests/test_playlist_v2_maintenance.py',
     'ci/dependency_tests/test_phase6_playlist_maintenance.py','create_defaults/phase6/render_review.py',
     'create_defaults/phase6/tests/test_historical_catalog.py','create_defaults/phase6/tests/test_playlist_pilot.py'))
