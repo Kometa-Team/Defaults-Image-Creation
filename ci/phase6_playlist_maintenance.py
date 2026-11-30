@@ -71,15 +71,63 @@ DATA_BINARY = frozenset(name for name in DATA_ADDED if name.endswith('.png'))
 DATA_PROTECTED = frozenset(('create_defaults/bulk/catalog/playlist.yml',
     'create_defaults/bulk/catalog/index-v1.json'))
 
+# The v2 receipt is a separate fixture-only successor.  It never changes the
+# meaning of the three historical receipts above.
+V2_BASE = 'a89df404a554f648f7f83d119e4af0e34073a866'
+V2_RECEIPT = 'ci/phase6-playlist-v2-successor-v1.json'
+V2_PIN = '34095d5d2ae251991c17f46e705d6e86134ad4511744366d918866bbbe4efc16'
+V2_MODIFIED = frozenset((
+    'ci/publication_tests/test_validation_timeouts.py',
+    'create_defaults/phase3/tests/test_final_phase3_acceptance.py',
+    'create_defaults/phase6/render_review.py',
+    'create_defaults/phase6/staging_lifecycle.py',
+    'create_defaults/phase6/tests/test_playlist_pilot.py',
+    'ci/dependency_tests/test_catalog_data_maintenance.py',
+    'ci/dependency_tests/test_catalog_reservations_maintenance.py',
+    'ci/dependency_tests/test_phase6_playlist_maintenance.py',
+    'ci/phase4_review.py',
+    'ci/phase4_transactions.py',
+    'create_defaults/bulk/catalog_reservations.py',
+    'create_defaults/bulk/contracts/categories/release.py',
+    'create_defaults/bulk/contracts/translation_preflight/adapters.py',
+    'create_defaults/bulk/lifecycle/candidates.py',
+    'create_defaults/bulk/lifecycle/catalog_preparation.py',
+    'create_defaults/bulk/lifecycle/composition.py',
+    'create_defaults/bulk/lifecycle/coverage.py',
+    'create_defaults/bulk/lifecycle/evidence.py',
+    'create_defaults/bulk/lifecycle/identities.py',
+    'create_defaults/bulk/lifecycle/operations.py',
+    'create_defaults/bulk/lifecycle/preparation_models.py',
+    'create_defaults/bulk/lifecycle/previews.py',
+    'create_defaults/bulk/lifecycle/publication_preparation.py',
+))
+V2_ADDED = frozenset((
+    '.github/workflows/playlist-v2-validation.yml',
+    'ci/dependency_tests/test_playlist_v2_maintenance.py',
+    'create_defaults/bulk/contracts/categories/data/rules/playlist-v2.json',
+    'create_defaults/bulk/contracts/playlist/contract-v2.json',
+    'create_defaults/bulk/contracts/playlist/v2_candidate.py',
+    'create_defaults/bulk/playlist_destination.py',
+    'create_defaults/phase6/PLAYLIST_V2_FIXTURE.json',
+    'create_defaults/phase6/playlist_v2_fixture.py',
+    'create_defaults/phase6/tests/test_playlist_destination.py',
+    'create_defaults/phase6/tests/test_playlist_v2_authority_boundary.py',
+    'create_defaults/phase6/tests/test_playlist_v2_end_to_end.py',
+    'create_defaults/phase6/tests/test_playlist_v2_fixture_authority.py',
+    'create_defaults/phase6/tests/test_playlist_v2_fixture_integration.py',
+    'create_defaults/phase6/tests/test_playlist_v2_lifecycle.py',
+    'create_defaults/phase6/tests/test_playlist_variants.py',
+))
+
 
 def historical_members():
-    return MODIFIED | DATA_MODIFIED | source_adapter().MEMBERS
+    return MODIFIED | DATA_MODIFIED | (V2_MODIFIED - {OWNER}) | source_adapter().MEMBERS
 
 
 # Generated explicitly by the review tooling; never a directory-prefix grant.
 MODIFIED = frozenset(('ci/dependabot_maintenance.py', 'ci/people_unicode_maintenance.py', 'ci/phase4.py', 'ci/phase4_review.py', 'ci/phase4_transactions.py', 'ci/phase5_m5_maintenance.py', 'ci/phase5_m6_maintenance.py', 'ci/phase5_m7_maintenance.py', 'ci/publication_tests/test_validation_timeouts.py', 'create_defaults/bulk/contracts/expanded/validation.py', 'create_defaults/bulk/contracts/logos/wash.py', 'create_defaults/bulk/contracts/playlist/validation.py', 'create_defaults/bulk/contracts/translation_preflight/adapters.py', 'create_defaults/bulk/lifecycle/candidates.py', 'create_defaults/bulk/lifecycle/catalog_preparation.py', 'create_defaults/bulk/lifecycle/composition.py', 'create_defaults/bulk/lifecycle/operations.py', 'create_defaults/bulk/lifecycle/preparation_models.py', 'create_defaults/bulk/lifecycle/publication_preparation.py', 'create_defaults/bulk/lifecycle/schemas/preparation-v1.schema.json', 'create_defaults/bulk/operator_publication.py', 'create_defaults/bulk/planner.py', 'create_defaults/bulk/schemas/manifest-v1.json', 'create_defaults/bulk/tests/test_logo_workflow.py', 'create_defaults/bulk/workers.py', 'create_defaults/create_poster.py', 'create_defaults/lifecycle/ROADMAP.md', 'create_defaults/phase2/tests/test_package_a.py', 'create_defaults/phase3/tests/test_destination_isolation.py', 'create_defaults/phase3/tests/test_evidence_consumption.py', 'create_defaults/phase3/tests/test_final_phase3_acceptance.py', 'create_defaults/phase3/tests/test_translation_boundaries.py', 'create_defaults/phase4/tests/test_composition.py', 'create_defaults/validation_manifest.py'))
-ADDED = frozenset(('.github/workflows/phase6-playlist-validation.yml', 'ci/dependency_tests/test_phase6_playlist_maintenance.py', 'create_defaults/image_layout.py', 'create_defaults/lifecycle/PHASE6_PLAYLIST_PILOT.md', 'create_defaults/phase6/PHASE6_CLOSEOUT_CHECKLIST.md', 'create_defaults/phase6/PLAYLIST_PILOT_MANIFEST.json', 'create_defaults/phase6/STAGING_APP.md', 'create_defaults/phase6/__init__.py', 'create_defaults/phase6/assets/avp.png', 'create_defaults/phase6/assets/babylon.png', 'create_defaults/phase6/assets/bsg.png', 'create_defaults/phase6/assets/gundam.png', 'create_defaults/phase6/assets/jrrt.png', 'create_defaults/phase6/assets/sao.png', 'create_defaults/phase6/assets/stargate.png', 'create_defaults/phase6/assets/wdu.png', 'create_defaults/phase6/canonical/destination-preflight-v1.json', 'create_defaults/phase6/canonical/evidence-consumption-v1.json', 'create_defaults/phase6/canonical/logo-calibration-pillow13.json', 'create_defaults/phase6/canonical/phase3-final-acceptance-v1.json', 'create_defaults/phase6/canonical/translation-preflight-v1.json', 'create_defaults/phase6/canonical_fixtures.py', 'create_defaults/phase6/fixtures.py', 'create_defaults/phase6/playlist.py', 'create_defaults/phase6/render_review.py', 'create_defaults/phase6/review/EVIDENCE_INDEX.md', 'create_defaults/phase6/review/action-forms/blocked-removal.png', 'create_defaults/phase6/review/action-forms/browser-result.json', 'create_defaults/phase6/review/action-forms/browser-run.json', 'create_defaults/phase6/review/action-forms/catalog.json', 'create_defaults/phase6/review/action-forms/first-two-result.json', 'create_defaults/phase6/review/action-forms/focused-checks.json', 'create_defaults/phase6/review/action-forms/replacement-side-by-side.png', 'create_defaults/phase6/review/action-forms/second-style.png', 'create_defaults/phase6/review/action-forms/staging-receipts.json', 'create_defaults/phase6/review/action-forms/ten-generated-staging.png', 'create_defaults/phase6/review/action-forms/unmapped-ellipse.png', 'create_defaults/phase6/review/action-forms/unmapped-rectangle.png', 'create_defaults/phase6/review/approved-transport-native-proof.json', 'create_defaults/phase6/review/approved-transport-result.json', 'create_defaults/phase6/review/browser/backend-and-source-checks.json', 'create_defaults/phase6/review/browser/browser-result.json', 'create_defaults/phase6/review/browser/browser-run.json', 'create_defaults/phase6/review/browser/first-two-result.json', 'create_defaults/phase6/review/browser/one-create-one-replacement.png', 'create_defaults/phase6/review/browser/rollout-review.json', 'create_defaults/phase6/review/browser/staging-receipts.json', 'create_defaults/phase6/review/browser/ten-item-staging.png', 'create_defaults/phase6/review/browser/ui-source-integrity.json', 'create_defaults/phase6/review/candidate-integrity-result.json', 'create_defaults/phase6/review/colour-review.json', 'create_defaults/phase6/review/eight-poster-colour-proposals.png', 'create_defaults/phase6/review/generated-browser/blocked-removal.png', 'create_defaults/phase6/review/generated-browser/browser-result.json', 'create_defaults/phase6/review/generated-browser/browser-run.json', 'create_defaults/phase6/review/generated-browser/catalog.json', 'create_defaults/phase6/review/generated-browser/first-two-result.json', 'create_defaults/phase6/review/generated-browser/focused-checks.json', 'create_defaults/phase6/review/generated-browser/second-style.png', 'create_defaults/phase6/review/generated-browser/staging-receipts.json', 'create_defaults/phase6/review/generated-browser/ten-generated-staging.png', 'create_defaults/phase6/review/historical-comparison.json', 'create_defaults/phase6/review/nine-poster-historical-comparison.png', 'create_defaults/phase6/review/replacements/README.md', 'create_defaults/phase6/review/replacements/patch-validation.json', 'create_defaults/phase6/review/replacements/replacement-plan.json', 'create_defaults/phase6/review/replacements/two-playlist-replacements.patch', 'create_defaults/phase6/review/visual-approval.json', 'create_defaults/phase6/staging_app.html', 'create_defaults/phase6/staging_app.js', 'create_defaults/phase6/staging_app.py', 'create_defaults/phase6/staging_fixtures/approved/playlist/Alien & Predator (Timeline Order).jpg', 'create_defaults/phase6/staging_fixtures/approved/playlist/Babylon 5 (Timeline Order).jpg', 'create_defaults/phase6/staging_fixtures/approved/playlist/Battlestar Galactica (Timeline Order).jpg', 'create_defaults/phase6/staging_fixtures/approved/playlist/Middle-earth (Timeline Order).jpg', 'create_defaults/phase6/staging_fixtures/approved/playlist/Mobile Suit Gundam (Timeline Order).jpg', 'create_defaults/phase6/staging_fixtures/approved/playlist/Star Wars The Clone Wars (Timeline Order).jpg', 'create_defaults/phase6/staging_fixtures/approved/playlist/Stargate (Timeline Order).jpg', 'create_defaults/phase6/staging_fixtures/approved/playlist/Sword Art Online (Timeline Order).jpg', 'create_defaults/phase6/staging_fixtures/approved/playlist/The Walking Dead Universe (Timeline Order).jpg', 'create_defaults/phase6/staging_fixtures/approved/playlist/X-Men (Timeline Order).jpg', 'create_defaults/phase6/staging_fixtures/eight-create-visual-approval.json', 'create_defaults/phase6/staging_fixtures/staging-baseline/playlist/Arrowverse (Timeline Order).jpg', 'create_defaults/phase6/staging_fixtures/staging-baseline/playlist/DC Animated Universe (Timeline Order).jpg', 'create_defaults/phase6/staging_fixtures/staging-baseline/playlist/Dragon Ball (Timeline Order).jpg', 'create_defaults/phase6/staging_fixtures/staging-baseline/playlist/Marvel Cinematic Universe (Timeline Order).jpg', 'create_defaults/phase6/staging_fixtures/staging-baseline/playlist/Pokémon (Timeline Order).jpg', 'create_defaults/phase6/staging_fixtures/staging-baseline/playlist/Star Trek (Timeline Order).jpg', 'create_defaults/phase6/staging_fixtures/staging-baseline/playlist/Star Wars (Timeline Order).jpg', 'create_defaults/phase6/staging_fixtures/staging-baseline/playlist/Star Wars The Clone Wars (Timeline Order).jpg', 'create_defaults/phase6/staging_fixtures/staging-baseline/playlist/X-Men (Timeline Order).jpg', 'create_defaults/phase6/staging_fixtures/ten-item-fixtures.json', 'create_defaults/phase6/staging_fixtures/two-replacement-visual-approval.json', 'create_defaults/phase6/staging_lifecycle.py', 'create_defaults/phase6/tests/conftest.py', 'create_defaults/phase6/tests/staging_browser.cjs', 'create_defaults/phase6/tests/staging_lifecycle_browser.cjs', 'create_defaults/phase6/tests/test_playlist_pilot.py', 'create_defaults/phase6/tests/test_staging_app.py', 'create_defaults/phase6/tests/test_staging_lifecycle.py', 'create_defaults/phase6/verify_approved_transport.py', 'create_defaults/poster_styles.py', 'create_defaults/tests/test_playlist_layout.py'))
-BINARY = frozenset(('create_defaults/phase6/assets/avp.png', 'create_defaults/phase6/assets/babylon.png', 'create_defaults/phase6/assets/bsg.png', 'create_defaults/phase6/assets/gundam.png', 'create_defaults/phase6/assets/jrrt.png', 'create_defaults/phase6/assets/sao.png', 'create_defaults/phase6/assets/stargate.png', 'create_defaults/phase6/assets/wdu.png', 'create_defaults/phase6/review/action-forms/blocked-removal.png', 'create_defaults/phase6/review/action-forms/replacement-side-by-side.png', 'create_defaults/phase6/review/action-forms/second-style.png', 'create_defaults/phase6/review/action-forms/ten-generated-staging.png', 'create_defaults/phase6/review/action-forms/unmapped-ellipse.png', 'create_defaults/phase6/review/action-forms/unmapped-rectangle.png', 'create_defaults/phase6/review/browser/one-create-one-replacement.png', 'create_defaults/phase6/review/browser/ten-item-staging.png', 'create_defaults/phase6/review/eight-poster-colour-proposals.png', 'create_defaults/phase6/review/generated-browser/blocked-removal.png', 'create_defaults/phase6/review/generated-browser/second-style.png', 'create_defaults/phase6/review/generated-browser/ten-generated-staging.png', 'create_defaults/phase6/review/nine-poster-historical-comparison.png', 'create_defaults/phase6/staging_fixtures/approved/playlist/Alien & Predator (Timeline Order).jpg', 'create_defaults/phase6/staging_fixtures/approved/playlist/Babylon 5 (Timeline Order).jpg', 'create_defaults/phase6/staging_fixtures/approved/playlist/Battlestar Galactica (Timeline Order).jpg', 'create_defaults/phase6/staging_fixtures/approved/playlist/Middle-earth (Timeline Order).jpg', 'create_defaults/phase6/staging_fixtures/approved/playlist/Mobile Suit Gundam (Timeline Order).jpg', 'create_defaults/phase6/staging_fixtures/approved/playlist/Star Wars The Clone Wars (Timeline Order).jpg', 'create_defaults/phase6/staging_fixtures/approved/playlist/Stargate (Timeline Order).jpg', 'create_defaults/phase6/staging_fixtures/approved/playlist/Sword Art Online (Timeline Order).jpg', 'create_defaults/phase6/staging_fixtures/approved/playlist/The Walking Dead Universe (Timeline Order).jpg', 'create_defaults/phase6/staging_fixtures/approved/playlist/X-Men (Timeline Order).jpg', 'create_defaults/phase6/staging_fixtures/staging-baseline/playlist/Arrowverse (Timeline Order).jpg', 'create_defaults/phase6/staging_fixtures/staging-baseline/playlist/DC Animated Universe (Timeline Order).jpg', 'create_defaults/phase6/staging_fixtures/staging-baseline/playlist/Dragon Ball (Timeline Order).jpg', 'create_defaults/phase6/staging_fixtures/staging-baseline/playlist/Marvel Cinematic Universe (Timeline Order).jpg', 'create_defaults/phase6/staging_fixtures/staging-baseline/playlist/Pokémon (Timeline Order).jpg', 'create_defaults/phase6/staging_fixtures/staging-baseline/playlist/Star Trek (Timeline Order).jpg', 'create_defaults/phase6/staging_fixtures/staging-baseline/playlist/Star Wars (Timeline Order).jpg', 'create_defaults/phase6/staging_fixtures/staging-baseline/playlist/Star Wars The Clone Wars (Timeline Order).jpg', 'create_defaults/phase6/staging_fixtures/staging-baseline/playlist/X-Men (Timeline Order).jpg'))
+ADDED = frozenset(('.github/workflows/phase6-playlist-validation.yml', 'ci/dependency_tests/test_phase6_playlist_maintenance.py', 'create_defaults/image_layout.py', 'create_defaults/lifecycle/PHASE6_PLAYLIST_PILOT.md', 'create_defaults/phase6/PHASE6_CLOSEOUT_CHECKLIST.md', 'create_defaults/phase6/PLAYLIST_PILOT_MANIFEST.json', 'create_defaults/phase6/STAGING_APP.md', 'create_defaults/phase6/__init__.py', 'create_defaults/phase6/assets/avp.png', 'create_defaults/phase6/assets/babylon.png', 'create_defaults/phase6/assets/bsg.png', 'create_defaults/phase6/assets/gundam.png', 'create_defaults/phase6/assets/jrrt.png', 'create_defaults/phase6/assets/sao.png', 'create_defaults/phase6/assets/stargate.png', 'create_defaults/phase6/assets/wdu.png', 'create_defaults/phase6/canonical/destination-preflight-v1.json', 'create_defaults/phase6/canonical/evidence-consumption-v1.json', 'create_defaults/phase6/canonical/logo-calibration-pillow13.json', 'create_defaults/phase6/canonical/phase3-final-acceptance-v1.json', 'create_defaults/phase6/canonical/translation-preflight-v1.json', 'create_defaults/phase6/canonical_fixtures.py', 'create_defaults/phase6/fixtures.py', 'create_defaults/phase6/playlist.py', 'create_defaults/phase6/render_review.py', 'create_defaults/phase6/review/EVIDENCE_INDEX.md', 'create_defaults/phase6/review/action-forms/blocked-removal.png', 'create_defaults/phase6/review/action-forms/browser-result.json', 'create_defaults/phase6/review/action-forms/browser-run.json', 'create_defaults/phase6/review/action-forms/catalog.json', 'create_defaults/phase6/review/action-forms/first-two-result.json', 'create_defaults/phase6/review/action-forms/focused-checks.json', 'create_defaults/phase6/review/action-forms/replacement-side-by-side.png', 'create_defaults/phase6/review/action-forms/second-style.png', 'create_defaults/phase6/review/action-forms/staging-receipts.json', 'create_defaults/phase6/review/action-forms/ten-generated-staging.png', 'create_defaults/phase6/review/action-forms/unmapped-ellipse.png', 'create_defaults/phase6/review/action-forms/unmapped-rectangle.png', 'create_defaults/phase6/review/approved-transport-native-proof.json', 'create_defaults/phase6/review/approved-transport-result.json', 'create_defaults/phase6/review/browser/backend-and-source-checks.json', 'create_defaults/phase6/review/browser/browser-result.json', 'create_defaults/phase6/review/browser/browser-run.json', 'create_defaults/phase6/review/browser/first-two-result.json', 'create_defaults/phase6/review/browser/one-create-one-replacement.png', 'create_defaults/phase6/review/browser/rollout-review.json', 'create_defaults/phase6/review/browser/staging-receipts.json', 'create_defaults/phase6/review/browser/ten-item-staging.png', 'create_defaults/phase6/review/browser/ui-source-integrity.json', 'create_defaults/phase6/review/candidate-integrity-result.json', 'create_defaults/phase6/review/colour-review.json', 'create_defaults/phase6/review/eight-poster-colour-proposals.png', 'create_defaults/phase6/review/generated-browser/blocked-removal.png', 'create_defaults/phase6/review/generated-browser/browser-result.json', 'create_defaults/phase6/review/generated-browser/browser-run.json', 'create_defaults/phase6/review/generated-browser/catalog.json', 'create_defaults/phase6/review/generated-browser/first-two-result.json', 'create_defaults/phase6/review/generated-browser/focused-checks.json', 'create_defaults/phase6/review/generated-browser/second-style.png', 'create_defaults/phase6/review/generated-browser/staging-receipts.json', 'create_defaults/phase6/review/generated-browser/ten-generated-staging.png', 'create_defaults/phase6/review/historical-comparison.json', 'create_defaults/phase6/review/nine-poster-historical-comparison.png', 'create_defaults/phase6/review/replacements/README.md', 'create_defaults/phase6/review/replacements/patch-validation.json', 'create_defaults/phase6/review/replacements/replacement-plan.json', 'create_defaults/phase6/review/replacements/two-playlist-replacements.patch', 'create_defaults/phase6/review/visual-approval.json', 'create_defaults/phase6/staging_app.html', 'create_defaults/phase6/staging_app.js', 'create_defaults/phase6/staging_app.py', 'create_defaults/phase6/staging_fixtures/approved/playlist/Alien & Predator (Timeline Order).jpg', 'create_defaults/phase6/staging_fixtures/approved/playlist/Babylon 5 (Timeline Order).jpg', 'create_defaults/phase6/staging_fixtures/approved/playlist/Battlestar Galactica (Timeline Order).jpg', 'create_defaults/phase6/staging_fixtures/approved/playlist/Middle-earth (Timeline Order).jpg', 'create_defaults/phase6/staging_fixtures/approved/playlist/Mobile Suit Gundam (Timeline Order).jpg', 'create_defaults/phase6/staging_fixtures/approved/playlist/Star Wars The Clone Wars (Timeline Order).jpg', 'create_defaults/phase6/staging_fixtures/approved/playlist/Stargate (Timeline Order).jpg', 'create_defaults/phase6/staging_fixtures/approved/playlist/Sword Art Online (Timeline Order).jpg', 'create_defaults/phase6/staging_fixtures/approved/playlist/The Walking Dead Universe (Timeline Order).jpg', 'create_defaults/phase6/staging_fixtures/approved/playlist/X-Men (Timeline Order).jpg', 'create_defaults/phase6/staging_fixtures/eight-create-visual-approval.json', 'create_defaults/phase6/staging_fixtures/staging-baseline/playlist/Arrowverse (Timeline Order).jpg', 'create_defaults/phase6/staging_fixtures/staging-baseline/playlist/DC Animated Universe (Timeline Order).jpg', 'create_defaults/phase6/staging_fixtures/staging-baseline/playlist/Dragon Ball (Timeline Order).jpg', 'create_defaults/phase6/staging_fixtures/staging-baseline/playlist/Marvel Cinematic Universe (Timeline Order).jpg', 'create_defaults/phase6/staging_fixtures/staging-baseline/playlist/PokÃ©mon (Timeline Order).jpg', 'create_defaults/phase6/staging_fixtures/staging-baseline/playlist/Star Trek (Timeline Order).jpg', 'create_defaults/phase6/staging_fixtures/staging-baseline/playlist/Star Wars (Timeline Order).jpg', 'create_defaults/phase6/staging_fixtures/staging-baseline/playlist/Star Wars The Clone Wars (Timeline Order).jpg', 'create_defaults/phase6/staging_fixtures/staging-baseline/playlist/X-Men (Timeline Order).jpg', 'create_defaults/phase6/staging_fixtures/ten-item-fixtures.json', 'create_defaults/phase6/staging_fixtures/two-replacement-visual-approval.json', 'create_defaults/phase6/staging_lifecycle.py', 'create_defaults/phase6/tests/conftest.py', 'create_defaults/phase6/tests/staging_browser.cjs', 'create_defaults/phase6/tests/staging_lifecycle_browser.cjs', 'create_defaults/phase6/tests/test_playlist_pilot.py', 'create_defaults/phase6/tests/test_staging_app.py', 'create_defaults/phase6/tests/test_staging_lifecycle.py', 'create_defaults/phase6/verify_approved_transport.py', 'create_defaults/poster_styles.py', 'create_defaults/tests/test_playlist_layout.py'))
+BINARY = frozenset(('create_defaults/phase6/assets/avp.png', 'create_defaults/phase6/assets/babylon.png', 'create_defaults/phase6/assets/bsg.png', 'create_defaults/phase6/assets/gundam.png', 'create_defaults/phase6/assets/jrrt.png', 'create_defaults/phase6/assets/sao.png', 'create_defaults/phase6/assets/stargate.png', 'create_defaults/phase6/assets/wdu.png', 'create_defaults/phase6/review/action-forms/blocked-removal.png', 'create_defaults/phase6/review/action-forms/replacement-side-by-side.png', 'create_defaults/phase6/review/action-forms/second-style.png', 'create_defaults/phase6/review/action-forms/ten-generated-staging.png', 'create_defaults/phase6/review/action-forms/unmapped-ellipse.png', 'create_defaults/phase6/review/action-forms/unmapped-rectangle.png', 'create_defaults/phase6/review/browser/one-create-one-replacement.png', 'create_defaults/phase6/review/browser/ten-item-staging.png', 'create_defaults/phase6/review/eight-poster-colour-proposals.png', 'create_defaults/phase6/review/generated-browser/blocked-removal.png', 'create_defaults/phase6/review/generated-browser/second-style.png', 'create_defaults/phase6/review/generated-browser/ten-generated-staging.png', 'create_defaults/phase6/review/nine-poster-historical-comparison.png', 'create_defaults/phase6/staging_fixtures/approved/playlist/Alien & Predator (Timeline Order).jpg', 'create_defaults/phase6/staging_fixtures/approved/playlist/Babylon 5 (Timeline Order).jpg', 'create_defaults/phase6/staging_fixtures/approved/playlist/Battlestar Galactica (Timeline Order).jpg', 'create_defaults/phase6/staging_fixtures/approved/playlist/Middle-earth (Timeline Order).jpg', 'create_defaults/phase6/staging_fixtures/approved/playlist/Mobile Suit Gundam (Timeline Order).jpg', 'create_defaults/phase6/staging_fixtures/approved/playlist/Star Wars The Clone Wars (Timeline Order).jpg', 'create_defaults/phase6/staging_fixtures/approved/playlist/Stargate (Timeline Order).jpg', 'create_defaults/phase6/staging_fixtures/approved/playlist/Sword Art Online (Timeline Order).jpg', 'create_defaults/phase6/staging_fixtures/approved/playlist/The Walking Dead Universe (Timeline Order).jpg', 'create_defaults/phase6/staging_fixtures/approved/playlist/X-Men (Timeline Order).jpg', 'create_defaults/phase6/staging_fixtures/staging-baseline/playlist/Arrowverse (Timeline Order).jpg', 'create_defaults/phase6/staging_fixtures/staging-baseline/playlist/DC Animated Universe (Timeline Order).jpg', 'create_defaults/phase6/staging_fixtures/staging-baseline/playlist/Dragon Ball (Timeline Order).jpg', 'create_defaults/phase6/staging_fixtures/staging-baseline/playlist/Marvel Cinematic Universe (Timeline Order).jpg', 'create_defaults/phase6/staging_fixtures/staging-baseline/playlist/PokÃ©mon (Timeline Order).jpg', 'create_defaults/phase6/staging_fixtures/staging-baseline/playlist/Star Trek (Timeline Order).jpg', 'create_defaults/phase6/staging_fixtures/staging-baseline/playlist/Star Wars (Timeline Order).jpg', 'create_defaults/phase6/staging_fixtures/staging-baseline/playlist/Star Wars The Clone Wars (Timeline Order).jpg', 'create_defaults/phase6/staging_fixtures/staging-baseline/playlist/X-Men (Timeline Order).jpg'))
 
 
 @lru_cache(maxsize=256)
@@ -97,11 +145,15 @@ def member_sha(name, raw):
     return hashlib.sha256(raw if name in BINARY | DATA_BINARY else raw.replace(b'\r\n', b'\n')).hexdigest()
 
 
-def _pilot_members():
+def legacy_scope_members():
     return MODIFIED | ADDED | {OWNER, RECEIPT, REGISTRY_RECEIPT, REGISTRY_PRIOR_RECEIPT} | REGISTRY_ADDED | DATA_MODIFIED | DATA_ADDED | {DATA_RECEIPT}
 
 
-SOURCE_ADAPTER_SHA256 = '8158b19b0bfc1c8de6e7dfe2d9356ffd623efc13bb0c73501ec1e8761e8c6032'
+def _pilot_members():
+    return legacy_scope_members() | V2_MODIFIED | V2_ADDED | {V2_RECEIPT}
+
+
+SOURCE_ADAPTER_SHA256 = '52d472fe69978cd8ace18b47433ff27f44284edd8ed35832b8977bc68b2e5ee9'
 
 
 @lru_cache(maxsize=4)
@@ -197,7 +249,31 @@ def _decode_data(raw):
     return value['predecessor_owner_sha256'], tuple(rows)
 
 
-def current_rows(raw, registry_raw, data_raw=None):
+@lru_cache(maxsize=8)
+def _decode_v2(raw):
+    value = json.loads(raw)
+    if (fingerprint(value) != V2_PIN or set(value) != {
+            'version', 'baseline_commit', 'predecessor_owner_sha256',
+            'predecessor_data_receipt_sha256', 'members',
+            'production_allocations_authorized', 'catalog_changes_authorized',
+            'publication_authorized'} or value['version'] != 1
+            or value['baseline_commit'] != V2_BASE
+            or value['production_allocations_authorized'] is not False
+            or value['catalog_changes_authorized'] is not False
+            or value['publication_authorized'] is not False
+            or set(value['members']) != V2_MODIFIED | V2_ADDED):
+        raise ValueError('Changed exact Playlist v2 successor receipt')
+    rows = []
+    for name, binding in sorted(value['members'].items()):
+        if (set(binding) != {'before_sha256', 'sha256', 'text_lf'}
+                or binding['text_lf'] is not True
+                or (binding['before_sha256'] is None) != (name in V2_ADDED)):
+            raise ValueError('Changed Playlist v2 successor membership')
+        rows.append((name, binding['before_sha256'], binding['sha256']))
+    return value, tuple(rows)
+
+
+def current_rows(raw, registry_raw, data_raw=None, v2_raw=None):
     """Current bindings; original receipt rows keep their historical meaning."""
     if data_raw is None:
         data_raw = regular(ROOT, DATA_RECEIPT).read_bytes()
@@ -205,6 +281,10 @@ def current_rows(raw, registry_raw, data_raw=None):
     _, data = _decode_data(data_raw)
     current = {name:(before, after) for name,before,after in _decode(raw)}
     for name,before,after in registered + data:
+        current[name] = (current[name][0] if name in current else before, after)
+    if v2_raw is None:
+        v2_raw = regular(ROOT, V2_RECEIPT).read_bytes()
+    for name,before,after in _decode_v2(v2_raw)[1]:
         current[name] = (current[name][0] if name in current else before, after)
     return tuple((name,*binding) for name,binding in sorted(current.items()))
 
@@ -303,15 +383,17 @@ class _Proof:
 
 
 @lru_cache(maxsize=16)
-def _immutable_checked(head, raw, registry_raw, data_raw):
+def _immutable_checked(head, raw, registry_raw, data_raw, v2_raw):
     rows = _decode(raw)
     predecessor_owner, registered = _decode_registry(registry_raw)
     data_owner, data_rows = _decode_data(data_raw)
-    current, before, registry_before, data_before = map(dict,
-        _batch_blobs((head, BASE, REGISTRY_BASE, DATA_BASE)))
-    source=source_adapter()
-    _,source_before=source._metadata(ROOT)
-    current={name:source_before.get(name,raw) if name in source.MEMBERS else raw for name,raw in current.items()}
+    # Re-run every original proof at its actual predecessor; do not reinterpret
+    # historical receipts against the new tree.
+    actual_tree, predecessor_tree, before_tree, registry_tree, data_tree = _batch_blobs(
+        (head, V2_BASE, BASE, REGISTRY_BASE, DATA_BASE))
+    current, before, registry_before, data_before = (
+        {name: blob for name, blob in tree if name in legacy_scope_members()}
+        for tree in (predecessor_tree, before_tree, registry_tree, data_tree))
     if sha(data_before[OWNER]) != data_owner:
         raise ValueError('Changed catalog data predecessor owner')
     for name, predecessor, successor in data_rows:
@@ -325,12 +407,12 @@ def _immutable_checked(head, raw, registry_raw, data_raw):
     if (sha(registry_before[OWNER]) != predecessor_owner
             or registry_before[RECEIPT] != current[RECEIPT]):
         raise ValueError('Changed catalog reservation predecessor owner or historical receipt')
-    if set(current) != _pilot_members():
+    if set(current) != legacy_scope_members():
         raise ValueError('Missing/extra offline Playlist immutable member')
     if sha(current[REGISTRY_PRIOR_RECEIPT]) != REGISTRY_PRIOR_SHA256:
         raise ValueError('Changed immutable prior catalog reservation receipt')
-    _regular_diff(_diff(head), _pilot_members(), exact=True)
-    for metadata, name in _diff(head):
+    _regular_diff(_diff(V2_BASE), legacy_scope_members(), exact=True)
+    for metadata, name in _diff(V2_BASE):
         status = metadata.split()[4]
         if status != (b'M' if name in before else b'A'):
             raise ValueError('Changed offline Playlist member admission: '+name)
@@ -358,7 +440,34 @@ def _immutable_checked(head, raw, registry_raw, data_raw):
         raise ValueError('Uncommitted catalog reservation receipt')
     if sha(data_raw) != sha(current[DATA_RECEIPT]):
         raise ValueError('Uncommitted catalog data successor receipt')
-    return sha(current[OWNER])
+    value, v2_rows = _decode_v2(v2_raw)
+    source=source_adapter()
+    _,source_before=source._metadata(ROOT)
+    git('merge-base', '--is-ancestor', V2_BASE, source.BASE)
+    actual, predecessor = map(dict, (actual_tree, predecessor_tree))
+    current_owner=sha(actual[OWNER])
+    actual={name:source_before.get(name,blob) if name in source.MEMBERS else blob
+            for name,blob in actual.items()}
+    if (sha(predecessor[OWNER]) != value['predecessor_owner_sha256']
+            or sha(predecessor[DATA_RECEIPT]) != value['predecessor_data_receipt_sha256']):
+        raise ValueError('Changed Playlist v2 predecessor authority')
+    if set(actual) != _pilot_members():
+        raise ValueError('Missing/extra Playlist v2 immutable member')
+    _regular_diff(_diff(source.BASE, V2_BASE), V2_MODIFIED | V2_ADDED | {OWNER, V2_RECEIPT}, exact=True)
+    for metadata, name in _diff(source.BASE, V2_BASE):
+        if metadata.split()[4] != (b'M' if name in V2_MODIFIED | {OWNER} else b'A'):
+            raise ValueError('Changed Playlist v2 member admission: '+name)
+    for name, old, new in v2_rows:
+        if member_sha(name, actual[name]) != new:
+            raise ValueError('Changed committed Playlist v2 successor: '+name)
+        if name in V2_MODIFIED:
+            if member_sha(name, predecessor[name]) != old:
+                raise ValueError('Changed Playlist v2 predecessor: '+name)
+        elif name in predecessor:
+            raise ValueError('Playlist v2 addition exists in predecessor: '+name)
+    if sha(actual[V2_RECEIPT]) != sha(v2_raw):
+        raise ValueError('Uncommitted Playlist v2 successor receipt')
+    return current_owner
 
 
 def proof(root, head, *, selected=None):
@@ -374,9 +483,10 @@ def proof(root, head, *, selected=None):
     if sha(prior_registry_raw) != REGISTRY_PRIOR_SHA256:
         raise ValueError('Changed physical prior catalog reservation receipt')
     data_raw = regular(ROOT, DATA_RECEIPT).read_bytes()
-    rows = current_rows(raw, registry_raw, data_raw)
-    immutable_owner = _immutable_checked(head, raw, registry_raw, data_raw)
-    members = MODIFIED | ADDED | REGISTRY_ADDED | DATA_MODIFIED | DATA_ADDED
+    v2_raw = regular(ROOT, V2_RECEIPT).read_bytes()
+    rows = current_rows(raw, registry_raw, data_raw, v2_raw)
+    immutable_owner = _immutable_checked(head, raw, registry_raw, data_raw, v2_raw)
+    members = MODIFIED | ADDED | REGISTRY_ADDED | DATA_MODIFIED | DATA_ADDED | V2_MODIFIED | V2_ADDED
     selected = members if selected is None else frozenset(selected)
     if not selected <= members:
         raise ValueError('Foreign offline Playlist proof selection')
@@ -394,6 +504,8 @@ def proof(root, head, *, selected=None):
         raise ValueError('Prior catalog reservation receipt moved during verification')
     if regular(ROOT, DATA_RECEIPT).read_bytes() != data_raw:
         raise ValueError('Catalog data successor receipt moved during verification')
+    if regular(ROOT, V2_RECEIPT).read_bytes() != v2_raw:
+        raise ValueError('Playlist v2 successor receipt moved during verification')
     return _Proof(head, raw, owner, rows, tuple(sorted(selected)), registry_raw, prior_registry_raw, data_raw)
 
 
@@ -403,7 +515,7 @@ def _project(root, name, current, witness, *, owned=False):
     if name not in historical_members():
         return current
     current=source_adapter().historical_bytes(root,name,current)
-    if name not in MODIFIED | DATA_MODIFIED:
+    if name not in MODIFIED | DATA_MODIFIED | V2_MODIFIED:
         return current
     rows = current_rows(witness.receipt, witness.registry_receipt, witness.data_receipt)
     binding = next(row for row in rows if row[0] == name)
@@ -414,6 +526,12 @@ def _project(root, name, current, witness, *, owned=False):
     physical=source_adapter().historical_bytes(root,name,physical)
     if member_sha(name, physical) != successor:
         raise ValueError('Changed physical offline Playlist successor: '+name)
+    if name in V2_MODIFIED and name not in MODIFIED | DATA_MODIFIED:
+        before = dict(_blobs(V2_BASE))[name]
+        old = next(row[1] for row in _decode_v2(regular(ROOT, V2_RECEIPT).read_bytes())[1] if row[0] == name)
+        if member_sha(name, before) != old:
+            raise ValueError('Changed Playlist v2 historical predecessor: '+name)
+        return before if member_sha(name, current) == successor else current
     if name in MODIFIED:
         old_row = next(row for row in _decode(witness.receipt) if row[0] == name)
         baseline, predecessor, historical_successor = BASE, old_row[1], old_row[2]
@@ -451,6 +569,12 @@ def selected_hash(name, expected):
     else:
         return source_adapter().selected_hash(name,expected)
     _, before, after = next(row for row in source if row[0] == name)
+    if name in V2_MODIFIED:
+        _, previous, successor = next(row for row in _decode_v2(
+            regular(ROOT, V2_RECEIPT).read_bytes())[1] if row[0] == name)
+        if previous != after:
+            raise ValueError('Changed protected Playlist v2 predecessor: '+name)
+        after = successor
     if expected != before:
         return source_adapter().selected_hash(name,expected)
     # This public path can run outside an M7 owner. Share only its source entry

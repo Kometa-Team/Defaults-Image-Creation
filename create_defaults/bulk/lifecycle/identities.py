@@ -107,7 +107,11 @@ def validate_namespace(snapshot, external):
         relevant.append((ns,normalized,owner,path))
     for e in v["entries"]:
         if e["variant"] is not None:
-            rule=basis.rule(e["category"],e["variant"])
+            if e['category'] == 'Playlist' and e['variant'] == 'proper-viewing-order' and e['origin'] == 'assigned':
+                from .coverage import require_variant
+                _, rule = require_variant(e['category'], e['variant'])
+            else:
+                rule=basis.rule(e["category"],e["variant"])
             if e["semantic"]["role"] not in rule["required_presentations"]:
                 fail("unsupported_category_variant")
         sk = semantic_key(e["category"],e["semantic"])

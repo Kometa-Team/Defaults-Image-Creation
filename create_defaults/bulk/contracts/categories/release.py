@@ -74,8 +74,13 @@ def authorize(package,variant,authority):
     # A public Package dataclass is not authority for its sidecar. Pin it back
     # to the actual bundled release before accepting an external M1 decision.
     release=Release.from_bytes(read_json_bytes(confined(ROOT,"categories/data/release-v1.json",must_exist=True)))
-    if release.sha256!=RELEASE_SHA256 or not any(e["contract_sha256"]==package.contract.sha256 and e["rules_sha256"]==package.rules.sha256 for e in release.to_dict()["entries"]):
+    if release.sha256!=RELEASE_SHA256:
         raise BulkError("category_package_pin","Selected sidecar/package is not the exact implemented release")
+    if not any(e["contract_sha256"]==package.contract.sha256 and e["rules_sha256"]==package.rules.sha256 for e in release.to_dict()["entries"]):
+        from ..playlist.v2_candidate import candidate_package
+        candidate = candidate_package()
+        if (package.contract.sha256, package.rules.sha256) != (candidate.contract.sha256, candidate.rules.sha256):
+            raise BulkError("category_package_pin","Selected sidecar/package is not the exact implemented release")
     if not isinstance(authority,Authority):
         raise BulkError("category_unapproved","Exact externally attributed M1 contract approval is missing")
     selected=authority.select()

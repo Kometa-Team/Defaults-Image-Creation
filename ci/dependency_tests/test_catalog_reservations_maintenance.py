@@ -17,7 +17,8 @@ class CatalogReservationMaintenanceTests(unittest.TestCase):
                          pilot.git('show','HEAD:'+pilot.REGISTRY_PRIOR_RECEIPT))
         self.assertTrue(pilot.REGISTRY_ADDED.isdisjoint(before))
         source=pilot.source_adapter();source.verify()
-        self.assertEqual(set(pilot.scope_members()),set(pilot.MODIFIED|pilot.ADDED|pilot.REGISTRY_ADDED|{pilot.OWNER,pilot.RECEIPT,pilot.REGISTRY_RECEIPT,pilot.REGISTRY_PRIOR_RECEIPT,pilot.DATA_RECEIPT}|pilot.DATA_MODIFIED|pilot.DATA_ADDED|source.scope_members()))
+        self.assertEqual(set(pilot.legacy_scope_members()),set(pilot.MODIFIED|pilot.ADDED|pilot.REGISTRY_ADDED|{pilot.OWNER,pilot.RECEIPT,pilot.REGISTRY_RECEIPT,pilot.REGISTRY_PRIOR_RECEIPT,pilot.DATA_RECEIPT}|pilot.DATA_MODIFIED|pilot.DATA_ADDED))
+        self.assertEqual(pilot.scope_members(),pilot.legacy_scope_members()|pilot.V2_MODIFIED|pilot.V2_ADDED|{pilot.V2_RECEIPT}|source.scope_members())
 
     def test_actual_lifecycle_scope_including_registry(self):
         from ci.phase4_m7 import changed_scope
@@ -122,7 +123,13 @@ class CatalogReservationMaintenanceTests(unittest.TestCase):
         import hashlib
         evidence=json.loads((pilot.ROOT/'create_defaults/phase6/review/catalog-reservations-staging.json').read_bytes())
         self.assertTrue(evidence['success'])
-        self.assertEqual(evidence['implementation_sha256'],hashlib.sha256((pilot.ROOT/'create_defaults/bulk/catalog_reservations.py').read_bytes().replace(b'\r\n',b'\n')).hexdigest())
+        name='create_defaults/bulk/catalog_reservations.py'
+        predecessor=dict(pilot._blobs(pilot.V2_BASE))[name]
+        self.assertEqual(evidence['implementation_sha256'],hashlib.sha256(predecessor.replace(b'\r\n',b'\n')).hexdigest())
+        _,before,after=next(row for row in pilot._decode_v2((pilot.ROOT/pilot.V2_RECEIPT).read_bytes())[1] if row[0]==name)
+        self.assertEqual(before,evidence['implementation_sha256'])
+        self.assertEqual(after,pilot.member_sha(name,(pilot.ROOT/name).read_bytes()))
+        pilot.verify_scope(pilot.ROOT,{name})
         self.assertEqual(evidence['production_uuids_allocated'],0)
         self.assertEqual(evidence['live_catalog_writes'],0);self.assertEqual(evidence['network_writes'],0)
         self.assertEqual(evidence['restart_retry_matches'],8);self.assertEqual(evidence['catalog_mappings_valid'],8)

@@ -13,6 +13,20 @@ from create_defaults.phase6.playlist import REQUESTS, HERE, manifest, for_candid
 EXPORT = Path(os.environ.get('PHASE6_PILOT_EXPORT', 'config/phase6-playlist-evidence/native'))
 
 
+def assert_unchanged_catalog(patch, proposed):
+    """Keep all current entries, including the original authenticated nine."""
+    from create_defaults.bulk.catalog import load_catalog
+    from create_defaults.bulk.catalog_history import resolve_historical
+    historical = resolve_historical(categories=('Playlist',))
+    original = historical.data()['expanded']
+    current = {d.id: d.for_language('en').data for d in load_catalog(('Playlist',))}
+    assert len(original) == 9 and len(current) == 17
+    assert all(current.get(identity) == definition for identity, definition in original.items())
+    assert not (set(current) & set(proposed))
+    assert patch['unchanged_jobs'] == len(current)
+    historical.verify_current()
+
+
 @pytest.fixture
 def single():
     with case(('avp',), export=EXPORT) as value:
@@ -47,7 +61,7 @@ def test_all_eight_playlist_additions_preserve_existing_posters(cohort):
     assert all(value['final_tree'][p] == row for p,row in value['baseline_tree'].items())
     assert len(value['final_tree']) == len(value['baseline_tree'])+8
     patch = json.loads(value['catalog'].document_json)
-    assert patch['unchanged_jobs'] == 9
+    assert_unchanged_catalog(patch, expected)
     assert patch['files']['genre.yml']['before_sha256'] == patch['files']['genre.yml']['after_sha256']
     assert patch['files']['profiles.yml']['before_sha256'] == patch['files']['profiles.yml']['after_sha256']
     assert value['historical_artwork_regenerated'] == 0

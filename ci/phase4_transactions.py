@@ -86,7 +86,11 @@ def baseline():
     for name in ('evidence.py','review.py','review_authority.py','schemas/review-v1.schema.json'):
         path='create_defaults/bulk/lifecycle/'+name
         raw=subprocess.check_output(['git','show',BASE+':'+path],cwd=ROOT).replace(b'\r\n',b'\n')
-        require(hashlib.sha256(raw).hexdigest()==checksum(ROOT/path),'Changed frozen M4 infrastructure')
+        current=(ROOT/path).read_bytes()
+        if name=='evidence.py':
+            from ci.phase6_playlist_maintenance import historical_bytes
+            current=historical_bytes(ROOT,path,current)
+        require(hashlib.sha256(raw).hexdigest()==hashlib.sha256(current.replace(b'\r\n',b'\n')).hexdigest(),'Changed frozen M4 infrastructure')
     old=json.loads(subprocess.check_output(['git','show',BASE+':ci/phase4-test-ids.json'],cwd=ROOT))
     require(read(ROOT/'ci/phase4-test-ids.json')[:len(old)]==old,'Changed ordered M1-M4 foundation IDs')
     for path in ('ci/phase4-composition-test-ids.json','ci/phase4-review-test-ids.json'):

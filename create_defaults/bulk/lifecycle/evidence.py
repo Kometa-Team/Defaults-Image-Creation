@@ -143,6 +143,14 @@ class ReviewInputs:
         ctx = self.composition
         if ctx.registry.operations.root != ctx.candidate.registry.operations.root:
             fail('foreign_registry')
+        entries = [ctx.registry.view().entry(i) for i in ctx.candidate.graph.index().outputs]
+        if ctx.playlist_v2_capability is not None or any(
+                (e['category'], e['variant']) == ('Playlist', 'proper-viewing-order') for e in entries):
+            from .operations import require_adapter
+            if ctx.before is not None:
+                fail('playlist_pilot_add_only')
+            require_adapter(ctx.candidate, capability=ctx.playlist_v2_capability,
+                registry=ctx.registry, operation='ADD', identity=ctx.impact.to_dict()['operation']['id'])
         archive = CompositionArchive(ctx.registry.operations.root, readonly=True)
         # Reject malformed/stale metadata before expensive native-byte replay.
         # Every successful path still calls the full unchanged M3 verifier below.
@@ -203,7 +211,11 @@ class ReviewInputs:
         translations = {i.report.to_dict()['subject']['id']:i.report.to_dict() for i in self.phase3_inputs['inputs']}
         for identity, subject in subjects.items():
             entry = registry.entry(identity)
-            package = historical_basis().package(entry['category'])
+            if ctx.playlist_v2_capability is not None:
+                from .coverage import require_variant
+                package, _ = require_variant(entry['category'], entry['variant'])
+            else:
+                package = historical_basis().package(entry['category'])
             expected = [dict(id=identity, identity_sha256=fingerprint(entry),
                 local_path=entry['names']['local_path'], public_path=entry['names']['public_path'])]
             if subject['outputs'] != expected or subject['language'] != 'en':

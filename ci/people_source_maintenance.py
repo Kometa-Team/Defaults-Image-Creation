@@ -12,9 +12,9 @@ from ci.people_storage_maintenance import regular
 from ci.people_collection_maintenance import _head
 
 ROOT=Path(__file__).resolve().parents[1]
-BASE='a89df404a554f648f7f83d119e4af0e34073a866'
+BASE='d09e0170a73f473ba66d57c49c45590a242ba4ed'
 RECEIPT='ci/people-source-only-v1.json'
-PIN='df42e542ab7ba3d745242f6ebe277b386b4541644e08ec42b2c9b631152c3361'
+PIN='0a82e18749bdc6007663cb7d68c0a321b8de2beda78ef24359ca708829271118'
 OWNER='ci/people_source_maintenance.py'
 ENTRY='ci/phase6_playlist_maintenance.py'
 _ACTIVE=ContextVar('source_only_verification_owner',default=None)

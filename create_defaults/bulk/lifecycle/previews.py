@@ -61,7 +61,8 @@ class CompositionTrial:
                 # The contract can lock a placeholder or generated-family source
                 # basename. It must still be inside this owned synthetic root.
                 from .basis import historical_basis
-                e=candidate.registry.view().entry(i);rule=historical_basis().rule(e['category'],e['variant'])
+                from .coverage import require_variant
+                e=candidate.registry.view().entry(i);_,rule=require_variant(e['category'],e['variant'])
                 if rule['source_kind'] not in {'composition','placeholder'}:fail('synthetic_asset_required')
 
     def stage(self,name,raw):
@@ -141,7 +142,7 @@ class CompositionArchive:
                     tuple(Definition.create(d) for d in definitions.values()),approved_english(),posters=required,languages=['en'],
                     dependency_artifacts={k:digest(raw).hexdigest() for k,raw in outputs.items()})
                 if manifest!=expected_manifest:fail('native_plan_substitution')
-                layout=validate_native(manifest,config,view,checked)
+                layout=validate_native(manifest,config,view,checked,capability=context.playlist_v2_capability)
                 if json_value(appearance['layout_json'])!=layout:fail('layout_evidence_substitution')
             sources={s['path']:s for s in appearance['sources']}
             expected_sources={s['path']:s['sha256'] for j in manifest['jobs'] for s in j['inputs']}

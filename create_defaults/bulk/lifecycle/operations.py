@@ -45,11 +45,17 @@ def payload(text):
     return value
 
 
-def require_adapter(candidate):
+def require_adapter(candidate, *, capability=None, registry=None, operation=None, identity=None, trial=None):
     if type(candidate) is not PosterCandidate:
         fail('unsupported_prospective_phase3_adapter')
     categories = {candidate.registry.view().entry(i)['category'] for i in candidate.graph.index().outputs}
-    if categories != {'Genre'}:
+    if capability is not None:
+        if categories != {'Playlist'} or registry is not candidate.registry:
+            fail('unsupported_transaction_category')
+        from create_defaults.phase6.playlist_v2_fixture import verify_add
+        verify_add(capability, registry=registry, candidate=candidate, operation=operation,
+            operation_id=identity, trial=trial)
+    elif categories != {'Genre'}:
         from create_defaults.phase6.playlist import for_candidate
         if categories != {'Playlist'} or for_candidate(candidate) is None:
             fail('unsupported_transaction_category')
@@ -62,7 +68,8 @@ def require_adapter(candidate):
     from .basis import historical_basis
     for identity in candidate.graph.index().outputs:
         entry=candidate.registry.view().entry(identity)
-        rule=historical_basis().rule(entry['category'],entry['variant'])
+        from .coverage import require_variant
+        _,rule=require_variant(entry['category'],entry['variant'])
         required=['single']
         if rule['source_kind']!='logo' or rule['required_presentations']!=required:
             fail('unsupported_transaction_variant')
@@ -159,7 +166,9 @@ class Transaction:
             fail('typed_inputs')
         ctx = self.inputs.composition
         candidate = ctx.candidate
-        require_adapter(candidate)
+        require_adapter(candidate, capability=ctx.playlist_v2_capability, registry=ctx.registry,
+            operation='ADD' if ctx.playlist_v2_capability is not None else None,
+            identity=ctx.impact.to_dict()['operation']['id'])
         if ctx.before is not None and type(ctx.before) is not PosterCandidate:
             fail('unsupported_before_adapter')
         op = operation_head(ctx.registry.operations, ctx.impact.to_dict()['operation']['id'])
@@ -226,7 +235,7 @@ class Transaction:
             phase3_json=self.inputs.phase3.encoded.decode(),observation_pins_json=canonical(observation_pins(self.inputs)).decode()))
 
 
-def propose(registry, *, before, candidate, identity, operation):
+def propose(registry, *, before, candidate, identity, operation, capability=None):
     """Create measured M1 intent only. Does not generate or commit artwork.
 
     Allocation remains the supported M2 IdentityRegistry.allocate API; loaders,
@@ -235,7 +244,11 @@ def propose(registry, *, before, candidate, identity, operation):
     from .impact import request_record, analyze
     if operation not in {'ADD','UPDATE'} or type(candidate) is not PosterCandidate:
         fail('unsupported_operation_adapter')
-    require_adapter(candidate)
+    if registry is not candidate.registry:
+        fail('foreign_registry')
+    if capability is not None and (operation != 'ADD' or before is not None):
+        fail('playlist_pilot_add_only')
+    require_adapter(candidate, capability=capability, registry=registry, operation=operation, identity=identity)
     if any(registry.view().entry(i)['category']=='Playlist' for i in candidate.graph.index().outputs):
         if operation != 'ADD' or before is not None:
             fail('playlist_pilot_add_only')
@@ -251,14 +264,16 @@ def propose(registry, *, before, candidate, identity, operation):
     registry.operations.append(record,expected_revision=0,expected_sha256=None,expected_event_sha256=None)
     op = operation_head(registry.operations,identity)
     impact = analyze(registry,before,candidate,operation=op,expected_operation_sha256=op.sha256)
-    return CompositionContext(registry,before,candidate,impact,impact.sha256)
+    return CompositionContext(registry,before,candidate,impact,impact.sha256,capability)
 
 
 def preview(context, trial, *, exceptions=(), cancel=None):
     """Compose every required native member; this never accepts a review."""
     if type(context) is not CompositionContext:
         fail('typed_inputs')
-    require_adapter(context.candidate)
+    require_adapter(context.candidate, capability=context.playlist_v2_capability, registry=context.registry,
+        operation='ADD' if context.playlist_v2_capability is not None else None,
+        identity=context.impact.to_dict()['operation']['id'], trial=trial)
     from .composition import compose
     return compose(context,trial,exceptions=exceptions,cancel=cancel)
 
