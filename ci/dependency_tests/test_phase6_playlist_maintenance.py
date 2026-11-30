@@ -292,9 +292,9 @@ class Phase6PlaylistMaintenanceTests(unittest.TestCase):
         with patch.object(pilot, 'git', observed):
             pilot.verify_checkout()
             first = len(calls)
-            # The v2 layer adds one immutable tree and one ancestry/diff
-            # check; physical leaves and closing HEAD remain freshly read.
-            self.assertLessEqual(first, 10)
+            # The BSG successor adds two immutable trees, two exact diffs,
+            # and two ancestry checks; physical leaves remain freshly read.
+            self.assertLessEqual(first, 16)
             pilot.verify_checkout()
             self.assertEqual(len(calls), first)
         target = pilot.ROOT/'create_defaults/phase6/PLAYLIST_PILOT_MANIFEST.json'
