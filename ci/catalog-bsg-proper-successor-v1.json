@@ -1,0 +1,62 @@
+{
+  "allocation_commit": "48fba1517265592c765741c93258ad2e42e8b238",
+  "approved_jpeg_sha256": "cbd6631a15ae83e5fd2c3828787c08eae3b4f9f2b89154208ad58ed84588a5c8",
+  "baseline_commit": "d09e0170a73f473ba66d57c49c45590a242ba4ed",
+  "identity": "playlist.26f506ec7c4a4efa9652d185262f782f",
+  "members": {
+    "ci/dependency_tests/test_catalog_data_maintenance.py": {
+      "before_sha256": "adb016dee69e5fc2f86deb567184e2120ef4d5b41783ce0f689b8f60dc4c1dc3",
+      "sha256": "5d1ca624a521eb3d3f1cbf11498796102b3041b98e29ae975a81a04b89d3630d",
+      "text_lf": true
+    },
+    "ci/dependency_tests/test_catalog_reservations_maintenance.py": {
+      "before_sha256": "e0d1e96502b75f7cd734672cbe4274241d1ee5af7915d5f8b907dfe962a59780",
+      "sha256": "818387255e03af9530bfcd01aff1be4789a51039c3bb782285e5dc38acb25274",
+      "text_lf": true
+    },
+    "ci/dependency_tests/test_phase6_playlist_maintenance.py": {
+      "before_sha256": "85c8beff9c4cff1b87aa6ad9133d2b7c5f84d85958b49a67fc68a1ed73d5e58e",
+      "sha256": "9ca13f5cff7e8352101fe456773f6b84ce23e4fbf616accbf969e895dccfb96e",
+      "text_lf": true
+    },
+    "ci/dependency_tests/test_playlist_v2_maintenance.py": {
+      "before_sha256": "d05c7f36acffb99e639b80aee70e1c6b534d6a36345a555e62e2d4e0aa22875a",
+      "sha256": "8f5103ff8bc097f4f2c5e6d3564e88ce48ff672041a9f79543ce1e251903ebbc",
+      "text_lf": true
+    },
+    "create_defaults/bulk/catalog/index-v1.json": {
+      "before_sha256": "66df3eead5ff4ee6f33cd16df618b9cd60bde360da1e3967011cb284b7237e3a",
+      "sha256": "c739132e09e54bdad8f4469338447840a19ba98f4c8eef905030b3e6e9eba59f",
+      "text_lf": true
+    },
+    "create_defaults/bulk/catalog/playlist.yml": {
+      "before_sha256": "24c88d848ef76f0bb17ba2029839c9f91c1e1253be86b1f59cf64d09cdbf55d7",
+      "sha256": "0b4e7bd3289a637ae89d5254c7127ccbccbf64f33bb3c4fac4798ebdeeae9cc3",
+      "text_lf": true
+    },
+    "create_defaults/bulk/catalog/reservations-v1.json": {
+      "before_sha256": "19ee4df1fdad8f474908dcb36318b8d8f06985ba9602ae6fe668dd325f34e733",
+      "sha256": "69e1bddcbcc2a96b31eb6606e9ee82c176d3037e687869a09379ffcc989894ca",
+      "text_lf": true
+    },
+    "create_defaults/phase6/render_review.py": {
+      "before_sha256": "a11845f50b775e0c2d9390be76bdd5a46c55aa59dc901911a49096085996103a",
+      "sha256": "6c2b1d1441d8e7d696ec7f8bd9cd2fb04d640c4cac28afe7edbd6a3fc59e2549",
+      "text_lf": true
+    },
+    "create_defaults/phase6/tests/test_historical_catalog.py": {
+      "before_sha256": "867b060b5ca5bc8cf5fa3af598763b4a09cc5d23b0a5dcc73bef10ca835cc1da",
+      "sha256": "31b177b3e0f65eae260a09f60e6a3f47802af662094e6246e10311c05e0a7b7d",
+      "text_lf": true
+    },
+    "create_defaults/phase6/tests/test_playlist_pilot.py": {
+      "before_sha256": "99256aa1db237df5b167da512112b378702ae289aa47e94b64e586a82cd874b0",
+      "sha256": "49938bb266cd3c19d638d6eb6133e1e959c91b2175c08f9d07c71448766a1133",
+      "text_lf": true
+    }
+  },
+  "predecessor_owner_sha256": "948e3f81c7ef5c1bec87cc6af2b227886e996b492c89872bb5d26a46ba1b6282",
+  "predecessor_receipt_sha256": "e5f64a3afd6db0026940bc719612370d32568f8ab1e96709f38c754cd8c7b526",
+  "publication_authorized": false,
+  "version": 1
+}

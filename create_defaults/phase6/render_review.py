@@ -21,7 +21,7 @@ def historical_review_definitions():
     assert len(historical) == 9
     assert expanded == resolution.data()['expanded']
     current = {item.id: item.for_language('en').data for item in load_catalog(('Playlist',))}
-    assert len(current) == 17
+    assert len(current) == 18
     assert {key: current[key] for key in expanded} == expanded
     resolution.verify_current()
     return historical

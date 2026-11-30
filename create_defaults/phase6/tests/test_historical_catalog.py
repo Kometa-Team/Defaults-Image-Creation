@@ -28,7 +28,7 @@ class HistoricalCatalogTests(unittest.TestCase):
         self.assertEqual(len(before),9)
         self.assertEqual(actual,before)
         current={d.id:d.data for d in load_catalog(('Playlist',))}
-        self.assertEqual(len(current),17)
+        self.assertEqual(len(current),18)
         self.assertEqual({key:current[key] for key in before},before)
         ledger=json.loads((history.ROOT/'create_defaults/bulk/catalog/reservations-v1.json').read_bytes())
         self.assertEqual(set(current)-set(before),{row['id'] for row in ledger['entries']})
@@ -55,7 +55,7 @@ class HistoricalCatalogTests(unittest.TestCase):
         expected={r['identity']['id']:read_canonical(r['effective_definition_json']) for r in self.records}
         self.assertEqual(current.data()['expanded'],expected)
         current.verify_current()
-        self.assertEqual(len(load_catalog(('Playlist',))),17)
+        self.assertEqual(len(load_catalog(('Playlist',))),18)
 
     def test_current_resolution_still_rejects_file_drift(self):
         target=history.ROOT/'create_defaults/bulk/catalog/playlist.yml'

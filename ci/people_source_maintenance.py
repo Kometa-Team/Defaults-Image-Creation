@@ -15,6 +15,15 @@ ROOT=Path(__file__).resolve().parents[1]
 BASE='d09e0170a73f473ba66d57c49c45590a242ba4ed'
 RECEIPT='ci/people-source-only-v1.json'
 PIN='0a82e18749bdc6007663cb7d68c0a321b8de2beda78ef24359ca708829271118'
+PEOPLE_HEAD='10133c0a8bdc840390b10a23abe479be4c88b633'
+BSG_RECEIPT='ci/catalog-bsg-proper-successor-v1.json'
+BSG_PIN='22d86becd4559484f78f13c8b18f435dd6bbeee4b328df5d046f63de2fcc4418'
+BSG_MEMBERS=frozenset(('create_defaults/bulk/catalog/index-v1.json',
+    'create_defaults/bulk/catalog/playlist.yml','create_defaults/bulk/catalog/reservations-v1.json',
+    'ci/dependency_tests/test_catalog_reservations_maintenance.py',
+    'ci/dependency_tests/test_catalog_data_maintenance.py','ci/dependency_tests/test_playlist_v2_maintenance.py',
+    'ci/dependency_tests/test_phase6_playlist_maintenance.py','create_defaults/phase6/render_review.py',
+    'create_defaults/phase6/tests/test_historical_catalog.py','create_defaults/phase6/tests/test_playlist_pilot.py'))
 OWNER='ci/people_source_maintenance.py'
 ENTRY='ci/phase6_playlist_maintenance.py'
 _ACTIVE=ContextVar('source_only_verification_owner',default=None)
@@ -118,9 +127,32 @@ def immutable(head):
 def verify(root=ROOT):
     if Path(root).resolve()!=ROOT.resolve():raise ValueError('Foreign source-only checkout')
     head=_head(ROOT)
-    value,before,current=immutable(head)
+    git('merge-base','--is-ancestor',PEOPLE_HEAD,head)
+    value,before,current=immutable(PEOPLE_HEAD)
+    bsg=json.loads(regular(ROOT,BSG_RECEIPT).read_bytes())
+    if (fingerprint(bsg)!=BSG_PIN or set(bsg['members'])!=BSG_MEMBERS
+            or bsg['publication_authorized'] is not False):
+        raise ValueError('Changed exact BSG successor receipt')
+    rows=git('diff','--raw','--no-abbrev','--no-renames','-z',PEOPLE_HEAD,head).split(b'\0')
+    allowed=BSG_MEMBERS|{ENTRY,OWNER,BSG_RECEIPT}
+    if rows[-1]!=b'' or len(rows)!=2*len(allowed)+1:raise ValueError('Incomplete combined successor diff')
+    seen=set()
+    for offset in range(0,len(rows)-1,2):
+        fields=rows[offset].split();name=rows[offset+1].decode('utf8')
+        if (name not in allowed or name in seen or len(fields)!=5 or fields[1]!=b'100644'
+                or fields[0]!=(b':000000' if name==BSG_RECEIPT else b':100644')
+                or fields[4]!=(b'A' if name==BSG_RECEIPT else b'M')):
+            raise ValueError('Unapproved combined successor path, mode or operation')
+        seen.add(name)
+    if seen!=allowed:raise ValueError('Missing combined successor member')
+    git('diff','--exit-code',head,'--',*sorted(BSG_MEMBERS))
+    for name,binding in bsg['members'].items():
+        if sha(regular(ROOT,name).read_bytes())!=binding['sha256']:
+            raise ValueError('Changed physical BSG successor: '+name)
     if fingerprint(json.loads(regular(ROOT,RECEIPT).read_bytes()))!=PIN:raise ValueError('Changed physical source-only receipt')
     for name,expected in current:
+        if name in BSG_MEMBERS:expected=bsg['members'][name]['sha256']
+        if name in {ENTRY,OWNER}:expected=sha(git('show',head+':'+name))
         if sha(regular(ROOT,name).read_bytes())!=expected:raise ValueError('Changed physical source-only successor: '+name)
     if _head(ROOT)!=head:raise ValueError('HEAD moved during source-only verification')
     return value,dict(before)
@@ -160,12 +192,17 @@ def historical_bytes(root,name,current):
     if name not in MEMBERS:return current
     value,before=_metadata(root);binding=value['files'][name]
     actual=regular(ROOT,name).read_bytes()
-    if sha(actual)!=binding['sha256']:raise ValueError('Changed source-only projection input: '+name)
-    return before.get(name,current) if sha(current)==binding['sha256'] else current
+    approved=json.loads(regular(ROOT,BSG_RECEIPT).read_bytes())['members']
+    successor=approved[name]['sha256'] if name in approved else binding['sha256']
+    if sha(actual)!=successor:raise ValueError('Changed source-only projection input: '+name)
+    return before.get(name,current) if sha(current)==successor else current
 
 def selected_hash(name,expected):
     if name not in MEMBERS:return expected
     value,_=_metadata();binding=value['files'][name]
+    approved=json.loads(regular(ROOT,BSG_RECEIPT).read_bytes())['members']
+    if name in approved and expected in {binding['before_sha256'],binding['sha256']}:
+        return approved[name]['sha256']
     return binding['sha256'] if expected==binding['before_sha256'] else expected
 
 def test_ids():return list(verify()[0]['pytest_ids'])

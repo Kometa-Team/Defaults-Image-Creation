@@ -20,7 +20,7 @@ def assert_unchanged_catalog(patch, proposed):
     historical = resolve_historical(categories=('Playlist',))
     original = historical.data()['expanded']
     current = {d.id: d.for_language('en').data for d in load_catalog(('Playlist',))}
-    assert len(original) == 9 and len(current) == 17
+    assert len(original) == 9 and len(current) == 18
     assert all(current.get(identity) == definition for identity, definition in original.items())
     assert not (set(current) & set(proposed))
     assert patch['unchanged_jobs'] == len(current)

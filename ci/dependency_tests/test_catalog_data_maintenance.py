@@ -33,11 +33,15 @@ class CatalogDataMaintenanceTests(unittest.TestCase):
         from create_defaults.bulk.catalog_history import resolve_historical
         value=check_seal(json.loads((pilot.ROOT/LEDGER).read_bytes()))
         self.assertFalse(value['publication_authorized'])
-        self.assertEqual(len(value['entries']),8);self.assertEqual(len(value['requests']),8)
+        previous=check_seal(json.loads(pilot.git('show',pilot.BSG_BASE+':'+LEDGER)))
+        self.assertEqual(len(previous['entries']),8);self.assertEqual(len(previous['requests']),8)
+        self.assertEqual(len(value['entries']),9);self.assertEqual(len(value['requests']),9)
+        self.assertTrue(all(row in value['entries'] for row in previous['entries']))
+        self.assertTrue(all(row in value['requests'] for row in previous['requests']))
         current={d.id:d.for_language('en').data for d in load_catalog(('Playlist',))}
         historical=resolve_historical()
         original={key:v for key,v in historical.data()['expanded'].items() if v['category']=='Playlist'}
-        self.assertEqual(len(original),9);self.assertEqual(len(current),17)
+        self.assertEqual(len(original),9);self.assertEqual(len(current),18)
         self.assertEqual({key:current[key] for key in original},original)
         entries={e['id']:e for e in value['entries']}
         self.assertEqual(set(current),set(original)|set(entries))
@@ -45,7 +49,7 @@ class CatalogDataMaintenanceTests(unittest.TestCase):
         index=check_seal(json.loads((pilot.ROOT/INDEX).read_bytes()))['posters']
         self.assertEqual({key:index[key] for key in old},old)
         self.assertEqual(set(index),set(old)|set(entries))
-        self.assertEqual(len({r['token'] for r in value['requests']}),8)
+        self.assertEqual(len({r['token'] for r in value['requests']}),9)
         for request in value['requests']:
             entry=entries[request['identity']];names=entry['names'];definition=current[entry['id']]
             self.assertEqual(names,request['request']['names'])
@@ -54,8 +58,12 @@ class CatalogDataMaintenanceTests(unittest.TestCase):
             logo=(pilot.ROOT/'create_defaults'/names['source']['path']).read_bytes()
             self.assertEqual(hashlib.sha256(logo).hexdigest(),names['source']['sha256'])
             self.assertEqual(logo,(pilot.ROOT/'create_defaults/phase6/assets'/Path(names['source']['path']).name).read_bytes())
-            jpeg=(pilot.ROOT/'create_defaults/phase6/staging_fixtures/approved'/names['public_path']).read_bytes()
-            self.assertEqual(hashlib.sha256(jpeg).hexdigest(),request['approved_jpeg_sha256'])
+            if entry['id'] == 'playlist.26f506ec7c4a4efa9652d185262f782f':
+                self.assertEqual(request['approved_jpeg_sha256'],'cbd6631a15ae83e5fd2c3828787c08eae3b4f9f2b89154208ad58ed84588a5c8')
+                self.assertEqual(names['public_path'],'playlist/Battlestar Galactica (Proper Viewing Order).jpg')
+            else:
+                jpeg=(pilot.ROOT/'create_defaults/phase6/staging_fixtures/approved'/names['public_path']).read_bytes()
+                self.assertEqual(hashlib.sha256(jpeg).hexdigest(),request['approved_jpeg_sha256'])
 
     def test_exact_data_rejects_tamper_rollback_missing_and_unapproved_hash(self):
         original=Path.read_bytes

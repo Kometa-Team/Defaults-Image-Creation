@@ -76,6 +76,20 @@ DATA_PROTECTED = frozenset(('create_defaults/bulk/catalog/playlist.yml',
 V2_BASE = 'a89df404a554f648f7f83d119e4af0e34073a866'
 V2_RECEIPT = 'ci/phase6-playlist-v2-successor-v1.json'
 V2_PIN = '34095d5d2ae251991c17f46e705d6e86134ad4511744366d918866bbbe4efc16'
+BSG_BASE = 'd09e0170a73f473ba66d57c49c45590a242ba4ed'
+BSG_ALLOCATION = '48fba1517265592c765741c93258ad2e42e8b238'
+BSG_RECEIPT = 'ci/catalog-bsg-proper-successor-v1.json'
+BSG_PIN = '22d86becd4559484f78f13c8b18f435dd6bbeee4b328df5d046f63de2fcc4418'
+BSG_MEMBERS = frozenset(('create_defaults/bulk/catalog/index-v1.json',
+    'create_defaults/bulk/catalog/playlist.yml',
+    'create_defaults/bulk/catalog/reservations-v1.json'))
+BSG_SUPPORT = frozenset(('ci/dependency_tests/test_catalog_reservations_maintenance.py',
+    'ci/dependency_tests/test_catalog_data_maintenance.py',
+    'ci/dependency_tests/test_playlist_v2_maintenance.py',
+    'ci/dependency_tests/test_phase6_playlist_maintenance.py',
+    'create_defaults/phase6/render_review.py',
+    'create_defaults/phase6/tests/test_historical_catalog.py',
+    'create_defaults/phase6/tests/test_playlist_pilot.py'))
 V2_MODIFIED = frozenset((
     'ci/publication_tests/test_validation_timeouts.py',
     'create_defaults/phase3/tests/test_final_phase3_acceptance.py',
@@ -150,10 +164,10 @@ def legacy_scope_members():
 
 
 def _pilot_members():
-    return legacy_scope_members() | V2_MODIFIED | V2_ADDED | {V2_RECEIPT}
+    return legacy_scope_members() | V2_MODIFIED | V2_ADDED | {V2_RECEIPT, BSG_RECEIPT}
 
 
-SOURCE_ADAPTER_SHA256 = '52d472fe69978cd8ace18b47433ff27f44284edd8ed35832b8977bc68b2e5ee9'
+SOURCE_ADAPTER_SHA256 = '82cbef0367929ead70ff3db0c48595131e0a6d801e9196415a4008037650ad68'
 
 
 @lru_cache(maxsize=4)
@@ -273,6 +287,26 @@ def _decode_v2(raw):
     return value, tuple(rows)
 
 
+@lru_cache(maxsize=8)
+def _decode_bsg(raw):
+    value = json.loads(raw)
+    if (fingerprint(value) != BSG_PIN or set(value) != {
+            'version', 'baseline_commit', 'allocation_commit', 'predecessor_owner_sha256',
+            'predecessor_receipt_sha256', 'identity', 'approved_jpeg_sha256', 'members',
+            'publication_authorized'} or value['version'] != 1
+            or value['baseline_commit'] != BSG_BASE or value['allocation_commit'] != BSG_ALLOCATION
+            or value['identity'] != 'playlist.26f506ec7c4a4efa9652d185262f782f'
+            or value['approved_jpeg_sha256'] != 'cbd6631a15ae83e5fd2c3828787c08eae3b4f9f2b89154208ad58ed84588a5c8'
+            or value['publication_authorized'] is not False or set(value['members']) != BSG_MEMBERS | BSG_SUPPORT):
+        raise ValueError('Changed exact BSG catalog successor receipt')
+    rows = []
+    for name, binding in sorted(value['members'].items()):
+        if set(binding) != {'before_sha256', 'sha256', 'text_lf'} or binding['text_lf'] is not True:
+            raise ValueError('Changed BSG catalog successor membership')
+        rows.append((name, binding['before_sha256'], binding['sha256']))
+    return value, tuple(rows)
+
+
 def current_rows(raw, registry_raw, data_raw=None, v2_raw=None):
     """Current bindings; original receipt rows keep their historical meaning."""
     if data_raw is None:
@@ -285,6 +319,8 @@ def current_rows(raw, registry_raw, data_raw=None, v2_raw=None):
     if v2_raw is None:
         v2_raw = regular(ROOT, V2_RECEIPT).read_bytes()
     for name,before,after in _decode_v2(v2_raw)[1]:
+        current[name] = (current[name][0] if name in current else before, after)
+    for name,before,after in _decode_bsg(regular(ROOT, BSG_RECEIPT).read_bytes())[1]:
         current[name] = (current[name][0] if name in current else before, after)
     return tuple((name,*binding) for name,binding in sorted(current.items()))
 
@@ -389,8 +425,9 @@ def _immutable_checked(head, raw, registry_raw, data_raw, v2_raw):
     data_owner, data_rows = _decode_data(data_raw)
     # Re-run every original proof at its actual predecessor; do not reinterpret
     # historical receipts against the new tree.
-    actual_tree, predecessor_tree, before_tree, registry_tree, data_tree = _batch_blobs(
-        (head, V2_BASE, BASE, REGISTRY_BASE, DATA_BASE))
+    final_tree, allocation_tree, bsg_base_tree, predecessor_tree, before_tree, registry_tree, data_tree = _batch_blobs(
+        (head, BSG_ALLOCATION, BSG_BASE, V2_BASE, BASE, REGISTRY_BASE, DATA_BASE))
+    actual_tree = bsg_base_tree
     current, before, registry_before, data_before = (
         {name: blob for name, blob in tree if name in legacy_scope_members()}
         for tree in (predecessor_tree, before_tree, registry_tree, data_tree))
@@ -451,10 +488,10 @@ def _immutable_checked(head, raw, registry_raw, data_raw, v2_raw):
     if (sha(predecessor[OWNER]) != value['predecessor_owner_sha256']
             or sha(predecessor[DATA_RECEIPT]) != value['predecessor_data_receipt_sha256']):
         raise ValueError('Changed Playlist v2 predecessor authority')
-    if set(actual) != _pilot_members():
+    if set(actual) != _pilot_members() - {BSG_RECEIPT}:
         raise ValueError('Missing/extra Playlist v2 immutable member')
-    _regular_diff(_diff(source.BASE, V2_BASE), V2_MODIFIED | V2_ADDED | {OWNER, V2_RECEIPT}, exact=True)
-    for metadata, name in _diff(source.BASE, V2_BASE):
+    _regular_diff(_diff(BSG_BASE, V2_BASE), V2_MODIFIED | V2_ADDED | {OWNER, V2_RECEIPT}, exact=True)
+    for metadata, name in _diff(BSG_BASE, V2_BASE):
         if metadata.split()[4] != (b'M' if name in V2_MODIFIED | {OWNER} else b'A'):
             raise ValueError('Changed Playlist v2 member admission: '+name)
     for name, old, new in v2_rows:
@@ -467,7 +504,24 @@ def _immutable_checked(head, raw, registry_raw, data_raw, v2_raw):
             raise ValueError('Playlist v2 addition exists in predecessor: '+name)
     if sha(actual[V2_RECEIPT]) != sha(v2_raw):
         raise ValueError('Uncommitted Playlist v2 successor receipt')
-    return current_owner
+    bsg_raw = regular(ROOT, BSG_RECEIPT).read_bytes()
+    bsg, bsg_rows = _decode_bsg(bsg_raw)
+    git('merge-base', '--is-ancestor', BSG_ALLOCATION, head)
+    if git('rev-parse', BSG_ALLOCATION+'^').decode().strip() != BSG_BASE:
+        raise ValueError('Changed BSG allocation ancestry')
+    if (sha(actual[OWNER]) != bsg['predecessor_owner_sha256']
+            or sha(actual[V2_RECEIPT]) != bsg['predecessor_receipt_sha256']):
+        raise ValueError('Changed BSG predecessor authority')
+    _regular_diff(_diff(BSG_ALLOCATION, BSG_BASE), BSG_MEMBERS, exact=True)
+    _regular_diff(_diff('cf73292bcb1db568ff7db150ba83b43371704356', BSG_ALLOCATION), (BSG_SUPPORT - {'ci/dependency_tests/test_catalog_reservations_maintenance.py'}) | {OWNER, BSG_RECEIPT}, exact=True)
+    final, allocated = map(dict, (final_tree, allocation_tree))
+    if set(final) != _pilot_members() or sha(final[BSG_RECEIPT]) != sha(bsg_raw):
+        raise ValueError('Changed committed BSG receipt or scope')
+    for name, old, new in bsg_rows:
+        if (member_sha(name, actual[name]) != old or member_sha(name, final[name]) != new
+                or member_sha(name, allocated[name]) != (new if name in BSG_MEMBERS else old)):
+            raise ValueError('Changed BSG catalog binding: '+name)
+    return sha(final[OWNER])
 
 
 def proof(root, head, *, selected=None):
@@ -506,6 +560,7 @@ def proof(root, head, *, selected=None):
         raise ValueError('Catalog data successor receipt moved during verification')
     if regular(ROOT, V2_RECEIPT).read_bytes() != v2_raw:
         raise ValueError('Playlist v2 successor receipt moved during verification')
+    _decode_bsg(regular(ROOT, BSG_RECEIPT).read_bytes())
     return _Proof(head, raw, owner, rows, tuple(sorted(selected)), registry_raw, prior_registry_raw, data_raw)
 
 
@@ -520,6 +575,9 @@ def _project(root, name, current, witness, *, owned=False):
     rows = current_rows(witness.receipt, witness.registry_receipt, witness.data_receipt)
     binding = next(row for row in rows if row[0] == name)
     _, predecessor, successor = binding
+    if name in BSG_SUPPORT and name in source_adapter().MEMBERS:
+        _, successor, _ = next(row for row in _decode_bsg(
+            regular(ROOT, BSG_RECEIPT).read_bytes())[1] if row[0] == name)
     # Each historical projection checks the leaf at the point of use. A caller
     # holding old bytes cannot substitute for current physical acceptance.
     physical = current if owned else regular(root, name).read_bytes()
@@ -574,6 +632,12 @@ def selected_hash(name, expected):
             regular(ROOT, V2_RECEIPT).read_bytes())[1] if row[0] == name)
         if previous != after:
             raise ValueError('Changed protected Playlist v2 predecessor: '+name)
+        after = successor
+    if name in BSG_MEMBERS:
+        _, previous, successor = next(row for row in _decode_bsg(
+            regular(ROOT, BSG_RECEIPT).read_bytes())[1] if row[0] == name)
+        if previous != after:
+            raise ValueError('Changed protected BSG predecessor: '+name)
         after = successor
     if expected != before:
         return source_adapter().selected_hash(name,expected)
