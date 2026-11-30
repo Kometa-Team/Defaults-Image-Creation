@@ -6,12 +6,12 @@
   "members": {
     "ci/dependency_tests/test_catalog_data_maintenance.py": {
       "before_sha256": "adb016dee69e5fc2f86deb567184e2120ef4d5b41783ce0f689b8f60dc4c1dc3",
-      "sha256": "bc64841d4fd41c6a1cf81aa238d72d221f11deb6ec461677284edc5d4ca2927f",
+      "sha256": "5d1ca624a521eb3d3f1cbf11498796102b3041b98e29ae975a81a04b89d3630d",
       "text_lf": true
     },
     "ci/dependency_tests/test_phase6_playlist_maintenance.py": {
       "before_sha256": "85c8beff9c4cff1b87aa6ad9133d2b7c5f84d85958b49a67fc68a1ed73d5e58e",
-      "sha256": "bb90f9b90fb83724922cfb52a805d47ab0595495a459dad726ec8b182b47ce9e",
+      "sha256": "9ca13f5cff7e8352101fe456773f6b84ce23e4fbf616accbf969e895dccfb96e",
       "text_lf": true
     },
     "ci/dependency_tests/test_playlist_v2_maintenance.py": {
