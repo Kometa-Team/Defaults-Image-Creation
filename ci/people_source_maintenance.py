@@ -133,8 +133,12 @@ def verify(root=ROOT):
     if (fingerprint(bsg)!=BSG_PIN or set(bsg['members'])!=BSG_MEMBERS
             or bsg['publication_authorized'] is not False):
         raise ValueError('Changed exact BSG successor receipt')
-    rows=git('diff','--raw','--no-abbrev','--no-renames','-z',PEOPLE_HEAD,head).split(b'\0')
     allowed=BSG_MEMBERS|{ENTRY,OWNER,BSG_RECEIPT}
+    # The receipt authenticates these historical members, not every future
+    # file in the repository. Keep the exact mode, membership and physical
+    # checks below while allowing unrelated commits to coexist with the proof.
+    rows=git('diff','--raw','--no-abbrev','--no-renames','-z',PEOPLE_HEAD,head,
+             '--',*sorted(allowed)).split(b'\0')
     if rows[-1]!=b'' or len(rows)!=2*len(allowed)+1:raise ValueError('Incomplete combined successor diff')
     seen=set()
     for offset in range(0,len(rows)-1,2):

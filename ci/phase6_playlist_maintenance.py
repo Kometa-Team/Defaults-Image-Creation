@@ -167,7 +167,7 @@ def _pilot_members():
     return legacy_scope_members() | V2_MODIFIED | V2_ADDED | {V2_RECEIPT, BSG_RECEIPT}
 
 
-SOURCE_ADAPTER_SHA256 = '82cbef0367929ead70ff3db0c48595131e0a6d801e9196415a4008037650ad68'
+SOURCE_ADAPTER_SHA256 = 'c0f175236ffdbbf87ee45b08267d7525763d70c9351cb8410da58b19f07b8329'
 
 
 @lru_cache(maxsize=4)
