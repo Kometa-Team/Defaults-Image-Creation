@@ -1,5 +1,6 @@
 """Focused historical/live integrity boundaries; no historical suite replay."""
 import hashlib
+from contextlib import nullcontext
 import os
 from pathlib import Path
 import subprocess
@@ -93,6 +94,41 @@ def test_inventory_cannot_relabel_unknown_historical_hash(checkout):
     root, original = checkout
     with pytest.raises(ValueError, match='Historical Default inventory hash mismatch'):
         proof.inventory_hashes({'src.py': ('0' * 64, True)}, historical_commit=original,
+                               manifest_path='pins.json', root=root)
+
+
+@pytest.mark.parametrize('attack', [None, 'hash', 'mode'])
+def test_retired_workflow_remains_original_evidence_without_live_file(checkout, monkeypatch, attack):
+    root, _ = checkout
+    path = root/proof.HISTORICAL_WORKFLOW
+    path.parent.mkdir(parents=True)
+    path.write_bytes(b'name: historical workflow\n')
+    if attack == 'mode':
+        run(root, 'add', '.')
+        run(root, 'update-index', '--chmod=+x', proof.HISTORICAL_WORKFLOW)
+        run(root, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+            'commit', '-m', 'historical executable mode')
+        original = run(root, 'rev-parse', 'HEAD')
+    else:
+        original = commit(root)
+    monkeypatch.setattr(proof, 'RETAINED_REVISION', original)
+    expected = proof.digest(path.read_bytes())
+    path.unlink()  # Isolated fixture only; the original object remains in Git.
+    commit(root)
+    with pytest.raises(ValueError) if attack else nullcontext():
+        selected = proof.inventory_hashes(
+            {proof.HISTORICAL_WORKFLOW: ('0'*64 if attack == 'hash' else expected, True)},
+            historical_commit=original, manifest_path='pins.json', root=root)
+        assert selected[proof.HISTORICAL_WORKFLOW] == expected
+
+
+def test_retiring_workflow_does_not_project_current_production_source(checkout):
+    root, original = checkout
+    bindings = {'src.py': (proof.digest((root/'src.py').read_bytes()), True)}
+    (root/'src.py').write_bytes(b'unauthorized = True\n')
+    commit(root)
+    with pytest.raises(ValueError, match='current Default inventory source'):
+        proof.inventory_hashes(bindings, historical_commit=original,
                                manifest_path='pins.json', root=root)
 
 

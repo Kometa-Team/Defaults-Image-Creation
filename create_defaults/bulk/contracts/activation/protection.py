@@ -5,7 +5,7 @@ import hashlib
 import json
 from pathlib import Path
 
-from create_defaults.source_integrity import inventory_hashes, historical_blob, git, ROOT as SOURCE_ROOT
+from create_defaults.source_integrity import inventory_hashes, historical_blob, git, ROOT as SOURCE_ROOT, HISTORICAL_WORKFLOW
 from create_defaults.regular_files import regular
 
 from ...common import BulkError, fingerprint
@@ -37,8 +37,14 @@ def verify(root=Path(__file__).parents[4]):
                         for name, value in pins['files'].items()}
     except (ValueError, OSError) as error:
         raise BulkError('activation_production_changed', str(error)) from error
-    checked = []
+    checked, historical = [], []
     for name, expected in pins["files"].items():
+        if name == HISTORICAL_WORKFLOW and original_pins['files'].get(name) == expected:
+            # The original inventory proof above authenticates this retired
+            # workflow. It is no longer an operational source dependency.
+            historical.append(name)
+            checked.append(name)
+            continue
         raw = regular(root, name).read_bytes().replace(b"\r\n",b"\n")
         if hashlib.sha256(raw).hexdigest() != selected[name]:
             raise BulkError("activation_production_changed", "Production source differs from the approved baseline: "+name)
@@ -68,6 +74,8 @@ def verify(root=Path(__file__).parents[4]):
     return {"kind":"m7-production-nonactivation","baseline_commit":pins["baseline_commit"],
         "current_source_commit":git(SOURCE_ROOT, 'rev-parse', 'HEAD').decode().strip(),
         "production_file_pins_sha256":fingerprint(pins),"production_files_verified":len(checked),
+        "historical_workflow_files_verified":len(historical),
+        "live_production_files_verified":len(checked)-len(historical),
         "unchanged_historical_syntax_exceptions":pins["historical_syntax_exceptions"],
         "production_enforcement":False,"production_hooks":0,"production_flags":0,
         "actual_contracts_active":0,"publication_authorized":False}

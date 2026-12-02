@@ -16,6 +16,9 @@ ROOT = Path(__file__).resolve().parents[1]
 RETAINED_REVISION = 'cd6b6329e097dfefd01691f08b172fde1649fd4c'
 RENDERER_BASE = 'dcbfa072dbedcb0069dd27be920ef3103687b5a4'
 SOURCE_REPOSITORY = 'Kometa-Team/Defaults-Image-Creation'
+# This one original activation-inventory member is retired by the CI cutover.
+# Its original object/mode/hash remain evidence, never live executable source.
+HISTORICAL_WORKFLOW = '.github/workflows/default-poster-validation.yml'
 # Only code whose operational CI imports are being extracted. These files have
 # a live committed identity, rather than pretending to retain historical bytes.
 LIVE_SOURCES = frozenset({
@@ -160,10 +163,15 @@ def inventory_hashes(bindings, *, historical_commit, manifest_path, root=ROOT):
                 raise ValueError('Historical Default inventory hash mismatch: ' + name)
     live = set(names) & LIVE_SOURCES
     head = git(ROOT, 'rev-parse', 'HEAD').decode().strip()
-    current_tree = objects(ROOT, head, names)
+    current_tree = objects(ROOT, head, [n for n in names if n != HISTORICAL_WORKFLOW])
     committed = {name: current_tree[name] for name in live}
     selected = {}
     for name, (expected, lf) in bindings.items():
+        if name == HISTORICAL_WORKFLOW:
+            # Original objects and expected hash were authenticated above. Do
+            # not substitute today's source hash into immutable evidence.
+            selected[name] = expected
+            continue
         # Exact pins in synthetic inventories remain exact; no transition is
         # inferred merely from a path or an unknown predecessor checksum.
         selected[name] = digest(committed.get(name, retained[name]), lf)
