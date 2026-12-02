@@ -126,6 +126,12 @@ def test_case_and_unicode_collision(repo, left, right):
         repo.verify()
 
 
+def test_directory_case_alias_cannot_shadow_source_on_windows(repo):
+    repo.put('Create_Defaults/shadow.py', 'platform-dependent import')
+    with pytest.raises(ValueError, match='directory collision'):
+        repo.verify()
+
+
 @pytest.mark.parametrize('value', [
     {'publication_authorized': True}, {'nested': {'implementation_approved': True}},
     {'decision': 'APPROVED_FOR_PRODUCTION'},

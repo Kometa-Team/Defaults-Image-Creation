@@ -333,12 +333,17 @@ def verify_catalog(repo, before, after):
 def verify(repo, base, head):
     before, after = repo.tree(exact_sha(base)), repo.tree(exact_sha(head))
     require(len(after) <= 50_000, 'Candidate tree exceeds bound')
-    folded = set()
+    folded, prefixes = set(), {}
     for path, entry in after.items():
         safe_path(path)
         key = unicodedata.normalize('NFC', path).casefold()
         require(key not in folded, 'Case or Unicode path collision')
         folded.add(key)
+        for length in range(1, len(path.split('/'))):
+            prefix = '/'.join(path.split('/')[:length])
+            key = unicodedata.normalize('NFC', prefix).casefold()
+            require(key not in prefixes or prefixes[key] == prefix, 'Case or Unicode directory collision')
+            prefixes[key] = prefix
         if entry != before.get(path):
             require(entry.mode == '100644' and entry.kind == 'blob', 'Changed path is not a regular Git file: '+path)
     changed = {p for p in before.keys() | after.keys() if before.get(p) != after.get(p)}
