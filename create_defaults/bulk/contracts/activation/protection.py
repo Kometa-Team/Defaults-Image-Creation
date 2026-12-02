@@ -30,6 +30,11 @@ def verify(root=Path(__file__).parents[4]):
         if fingerprint(pins) == fingerprint(original_pins):
             selected = inventory_hashes({name: (value, True) for name, value in pins['files'].items()},
                 historical_commit=pins['baseline_commit'], manifest_path=manifest_path, root=root)
+        else:
+            reference = inventory_hashes({name: (value, True) for name, value in original_pins['files'].items()},
+                historical_commit=original_pins['baseline_commit'], manifest_path=manifest_path, root=SOURCE_ROOT)
+            selected = {name: reference[name] if original_pins['files'].get(name) == value else value
+                        for name, value in pins['files'].items()}
     except (ValueError, OSError) as error:
         raise BulkError('activation_production_changed', str(error)) from error
     checked = []

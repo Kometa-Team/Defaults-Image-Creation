@@ -3,6 +3,7 @@ import hashlib
 import os
 from pathlib import Path
 import subprocess
+from types import SimpleNamespace
 
 import pytest
 
@@ -192,6 +193,14 @@ def test_git_environment_cannot_redirect_source_identity(checkout, monkeypatch):
     assert proof.verify_checkout(root, expected_head=head)['head'] == head
 
 
+def test_incomplete_git_filesystem_scan_fails_closed(checkout, monkeypatch):
+    root, _ = checkout
+    monkeypatch.setattr(proof.subprocess, 'run', lambda *a, **kw:
+        SimpleNamespace(returncode=0, stdout=b'', stderr=b'warning: unreadable directory'))
+    with pytest.raises(ValueError, match='Cannot verify Default source'):
+        proof.git(root, 'status', '--porcelain')
+
+
 def test_current_git_mode_change_is_rejected(checkout):
     root, _ = checkout
     run(root, 'update-index', '--chmod=+x', 'src.py')
@@ -199,6 +208,19 @@ def test_current_git_mode_change_is_rejected(checkout):
         'commit', '-m', 'changed mode')
     with pytest.raises(ValueError, match='regular Git files'):
         proof.verify_checkout(root)
+
+
+def test_native_code_requires_physical_bytes_without_text_normalization(checkout, monkeypatch):
+    root, _ = checkout
+    (root/'native.so').write_bytes(b'\x80\r\n')
+    head = commit(root)
+    (root/'native.so').write_bytes(b'\x80\n')
+    real_git = proof.git
+    def forged(where, *args, **kwargs):
+        return b'' if args[0] == 'status' else real_git(where, *args, **kwargs)
+    monkeypatch.setattr(proof, 'git', forged)
+    with pytest.raises(ValueError, match='physical Default implementation'):
+        proof.verify_checkout(root, expected_head=head)
 
 
 @pytest.mark.parametrize('name', ['../src.py', '/src.py', 'a/../src.py', 'C:/src.py', 'a\\src.py'])

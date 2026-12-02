@@ -38,7 +38,7 @@ def git(root, *args, data=None):
     result = subprocess.run(['git', '--no-replace-objects', '-c', 'core.fsmonitor=false',
                              '-c', 'safe.directory='+str(Path(root).resolve()), *args], cwd=root,
                             env=env, input=data, capture_output=True, timeout=180)
-    if result.returncode:
+    if result.returncode or result.stderr:
         raise ValueError('Cannot verify Default source Git objects')
     return result.stdout
 
@@ -186,14 +186,16 @@ def _checkout_identity(root, expected_head):
         raise ValueError('Default implementation checkout has uncommitted changes')
     if git(root, 'ls-files', '--others', '--ignored', '--exclude-standard', '-z', '--',
            ':(glob)**/*.py', ':(glob)**/*.pyc', ':(glob)**/*.pyd', ':(glob)**/*.so',
-           ':(glob)**/*.pth'):
+           ':(glob)**/*.dll', ':(glob)**/*.pth'):
         raise ValueError('Ignored executable code can shadow the Default implementation')
     # Git status is insufficient for physical-byte proof (e.g. restored stat
     # metadata). Independently read executable sources and their Git objects.
     names = git(root, 'ls-tree', '-r', '--name-only', head).decode().splitlines()
-    code = [n for n in names if n.endswith(('.py', '.ps1', '.sh', '.js', '.cjs'))]
+    code = [n for n in names if n.endswith(('.py', '.ps1', '.sh', '.js', '.cjs',
+                                           '.pyc', '.pyd', '.so', '.dll', '.pth'))]
     for name, raw in objects(root, head, code).items():
-        if digest(regular(root, name).read_bytes()) != digest(raw):
+        text_lf = not name.endswith(('.pyc', '.pyd', '.so', '.dll'))
+        if digest(regular(root, name).read_bytes(), text_lf) != digest(raw, text_lf):
             raise ValueError('Changed physical Default implementation: ' + name)
     # Source approval must not authorize changes to retained approved artwork,
     # canonical evidence, UUID reservations or catalog ownership.
