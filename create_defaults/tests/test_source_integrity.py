@@ -204,6 +204,7 @@ def test_incomplete_git_filesystem_scan_fails_closed(checkout, monkeypatch):
 def test_current_git_mode_change_is_rejected(checkout):
     root, _ = checkout
     run(root, 'update-index', '--chmod=+x', 'src.py')
+    (root/'src.py').chmod((root/'src.py').stat().st_mode | 0o111)
     run(root, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
         'commit', '-m', 'changed mode')
     with pytest.raises(ValueError, match='regular Git files'):

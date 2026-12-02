@@ -105,3 +105,44 @@ objects, and use external functional tests and live implementation verification
 for current code. Preserve the existing publication/recovery and owner approval
 boundaries. No new successor receipt is needed. PR 1B neither implements that
 cutover nor starts PR 2.
+
+## Recorded focused validation
+
+The production source was qualified at
+`83aa8de93c4b688debc806f657bb5f47f2f6fb66`. The final follow-up changes only
+this documentation and a mode-test fixture; production source is identical.
+
+| Platform / group | Result | Pytest duration |
+| --- | --- | --- |
+| Windows 11, Python 3.13.17, Pillow 13.0.0: primary integrity, consumers, staging and comparison | 42 passed | 46.84 s |
+| Windows: real inventories and existing source negatives | 6 passed; 3 synthetic AST fixture cases initially failed, then passed below | 43.33 s |
+| Windows: corrected synthetic AST checks and incomplete Git scan rejection | 4 passed | 19.70 s |
+| Windows: native-code bytes and sealed calibration comparison | 2 passed | 22.17 s |
+| Windows: retained CLI separation / missing approval / collision checks | 3 passed, reused from the earlier focused consumer run | 2.57 s for that initial run, which also exposed 8 Git ownership-environment failures subsequently fixed and covered by the primary run |
+| Ubuntu 24.04 WSL 2, native ext4, Python 3.13.18, Pillow 13.0.0: all 57 distinct focused cases | 56 passed; one mode-fixture expectation initially failed | 117.46 s |
+| Linux: corrected mode fixture only | 1 passed | 0.16 s |
+| Windows: corrected mode fixture only | 1 passed | 2.51 s |
+
+There are 57 distinct passing focused cases per platform after the targeted
+fixes; retries are not extra coverage. Windows evidence is reused across the
+primary and follow-up runs rather than represented as one final-SHA rerun.
+Linux ran the production source at the exact SHA above. The mode fixture now
+changes the filesystem executable bit as well as the committed index mode, so
+Linux reaches the intended regular-Git-file rejection instead of rejecting a
+dirty checkout first. No production protection changed for that correction.
+
+The earlier unchanged regular-file guard evidence remains valid: Windows
+2 passed / 2 symlink skips in 6.42 s; Linux 4 passed in 0.40 s. Those tests were
+not repeated. Linux kernel was `6.18.58.1-microsoft-standard-WSL2`; no Docker
+Desktop distribution or `/mnt/c` test workspace was used. The primary Linux
+bottlenecks were sealed calibration (6.54 s), staging closing-proof safety
+(5.95 s), and the real source inventories (3.53 s), plus temporary Git fixture
+setup. No full historical, contracts, categories or People suites ran.
+
+An AST audit of 208 production Default Python modules found zero static or
+literal dynamic imports from `ci/`; immediate-consumer tests additionally block
+CI imports at runtime. Legacy test-only imports remain. No live owner-approved
+transport or publishing operation was executed: authenticated source approval
+uses isolated mocked API tests, and destination/recovery safety uses owned
+temporary staging fixtures. Full external regression and production end-to-end
+qualification remain explicitly outstanding.
