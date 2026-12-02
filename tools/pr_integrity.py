@@ -197,12 +197,14 @@ def metadata(path):
     if lower.endswith(('.json.gz', '.gz')):
         return True
     parts = set(PurePosixPath(lower).parts[:-1])
-    if parts & {'evidence', 'fixtures', 'baselines', 'canonical', 'review', 'staging_fixtures'}:
+    if parts & {'evidence', 'fixtures', 'baselines', 'canonical', 'review', 'staging_fixtures',
+                'canary', 'historical-runtime'}:
         return not lower.endswith(('.py', '.ps1', '.sh', '.js', '.cjs', '.html', '.css'))
     return lower.endswith('.json') and any(key in PurePosixPath(lower).name for key in (
         'receipt', 'approval', 'recovery', 'publication', 'pins', 'historical',
         'provenance', 'original', 'runtime-release', 'runtime-source', 'inventory', 'audit',
-        'manifest', 'registry'))
+        'manifest', 'registry', 'authorization', 'fixture', 'canonical', 'golden',
+        'acceptance', 'coverage'))
 
 
 def claims_authority(value):

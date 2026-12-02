@@ -18,6 +18,13 @@ check = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = check
 SPEC.loader.exec_module(check)
 BASE, HEAD = '1'*40, '2'*40
+ORIGINAL_AUTHORITY = [
+    'create_defaults/canary/staging-authorization.json',
+    'create_defaults/canary/historical-runtime/index.json',
+    'create_defaults/phase3/tests/phase3-final-acceptance-v1.json',
+    'create_defaults/phase6/PLAYLIST_V2_FIXTURE.json',
+    'create_defaults/bulk/contracts/playlist/implementation-authorization.json',
+]
 
 
 class Repository:
@@ -60,6 +67,8 @@ def repo():
     value.put('create_defaults/contracts/source-pins.json', '{"old":"identity"}', before=True)
     value.put('create_people_posters/fixtures/recovery.json', '{"recovery":"original"}', before=True)
     value.put('.gitmodules', 'old submodule configuration', before=True)
+    for path in ORIGINAL_AUTHORITY:
+        value.put(path, '{"original":"retained evidence"}', before=True)
     return value
 
 
@@ -79,7 +88,7 @@ def test_delete_all_16_legacy_workflows(repo):
     'ci/original-receipt.json', 'create_defaults/logos_genre/approved.png',
     'create_defaults/contracts/source-pins.json', 'create_people_posters/fixtures/recovery.json',
     'create_defaults/fonts/approved.ttc', check.CATALOG+'asset-case-migrations-v1.json',
-])
+] + ORIGINAL_AUTHORITY)
 @pytest.mark.parametrize('operation', ['modify', 'delete'])
 def test_immutable_artifact_history_and_recovery_protection(repo, path, operation):
     if operation == 'modify':
