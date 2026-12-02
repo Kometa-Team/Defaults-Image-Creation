@@ -308,8 +308,8 @@ def validate_manifest(manifest, assets=ROOT, *, source_root=None):
         if name == 'create_poster.py' and Path(assets).resolve() == ROOT.resolve():
             # Keep frozen manifest bytes. Independently authenticate only the
             # exact current renderer successor, including rollback rejection.
-            from ci.phase6_playlist_maintenance import selected_hash
-            expected = selected_hash('create_defaults/create_poster.py', checksum)
+            from create_defaults.source_integrity import renderer_hash
+            expected = renderer_hash(ROOT.parent, checksum)
         if text_digest(source_root / name) != expected:
             raise ValueError(f"Frozen renderer/source changed: {name}")
     for path, checksum in manifest["asset_hashes"].items():
