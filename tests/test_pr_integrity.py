@@ -230,6 +230,23 @@ def test_original_catalog_identity_cannot_be_rewritten(catalog):
         repo.verify()
 
 
+def test_catalog_index_format_cannot_be_resealed_by_candidate(catalog):
+    repo, _, _, _ = catalog
+    value = check.document(repo, repo.head, check.INDEX)
+    value['schema_version'] = 999
+    put_json(repo, check.INDEX, value)
+    with pytest.raises(ValueError, match='index format changed'):
+        repo.verify()
+
+
+def test_historical_output_path_cannot_change(catalog):
+    repo, _, old, definition = catalog
+    old['output'] = {'directory': 'elsewhere', 'filename': 'renamed.jpg'}
+    repo.put(check.CATALOG+'playlist.yml', yaml.safe_dump(dict(definitions=[old, definition])))
+    with pytest.raises(ValueError, match='Historical definition identity'):
+        repo.verify()
+
+
 def test_catalog_check_does_not_parse_unchanged_full_library(catalog):
     repo, _, _, _ = catalog
     repo.put(check.CATALOG+'unchanged.yml', 'not parsed during a Playlist change', before=True)

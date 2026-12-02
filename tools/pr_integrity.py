@@ -268,8 +268,12 @@ def definitions(repo, tree, paths):
 
 
 def verify_catalog(repo, before, after):
-    old_index = sealed(document(repo, before, INDEX))['posters']
-    index = sealed(document(repo, after, INDEX))['posters']
+    old_document = sealed(document(repo, before, INDEX))
+    new_document = sealed(document(repo, after, INDEX))
+    require({k: v for k, v in old_document.items() if k not in {'posters', 'sha256'}}
+            == {k: v for k, v in new_document.items() if k not in {'posters', 'sha256'}},
+            'Catalog index format changed')
+    old_index, index = old_document['posters'], new_document['posters']
     old_ledger = sealed(document(repo, before, LEDGER))
     ledger = sealed(document(repo, after, LEDGER))
     require(isinstance(index, dict) and all(index.get(k) == v for k, v in old_index.items()),
@@ -292,7 +296,7 @@ def verify_catalog(repo, before, after):
     for identity, (path, row) in old_definitions.items():
         require(identity in current and current[identity][0] == path
                 and all(current[identity][1].get(k) == row.get(k)
-                for k in ('id', 'category', 'source', 'color_assignment')), 'Historical definition identity changed')
+                for k in ('id', 'category', 'source', 'color_assignment', 'output')), 'Historical definition identity changed')
     existing_definitions = {row['definition'] for row in old_index.values()}
     known = existing_definitions | set(current)
     require(all(row['definition'] in known for row in index.values()), 'Index points outside catalog')
@@ -315,6 +319,7 @@ def verify_catalog(repo, before, after):
         require(identity in current and identity not in existing_definitions,
                 'New UUID must have a new owned definition')
         definition = current[identity][1]
+        require(index[identity]['definition'] == identity, 'New index UUID points at another definition')
         require(path == definition['output']['directory']+'/'+definition['output']['filename'], 'Reserved output path mismatch')
         source = row['names']['source']
         raw = repo.blob(after['create_defaults/'+safe_path(source['path'])].sha)
