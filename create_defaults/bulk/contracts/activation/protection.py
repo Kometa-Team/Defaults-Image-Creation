@@ -2,9 +2,11 @@
 
 import ast
 import hashlib
+import json
 from pathlib import Path
 
-from ci.dependency_maintenance import selected_hash
+from create_defaults.source_integrity import inventory_hashes, historical_blob, git, ROOT as SOURCE_ROOT
+from create_defaults.regular_files import regular
 
 from ...common import BulkError, fingerprint
 from ..models import decode_json, read_json_bytes
@@ -15,13 +17,25 @@ PRODUCTION_PINS_SHA256 = "9c683678b051564c30106bb2dca2049722564e4bc255798208a541
 
 
 def verify(root=Path(__file__).parents[4]):
-    pins = decode_json(read_json_bytes(HERE/"data/production-pins-v1.json"))
+    pins = decode_json(read_json_bytes(regular(HERE, 'data/production-pins-v1.json')))
     if fingerprint(pins) != PRODUCTION_PINS_SHA256:
         raise BulkError("activation_production_pin", "The selected production pin set changed")
+    try:
+        manifest_path = 'create_defaults/bulk/contracts/activation/data/production-pins-v1.json'
+        original_pins = json.loads(historical_blob(manifest_path))
+        # Synthetic pin sets used by isolated AST tests receive exact local
+        # checks, never historical successor selection. Real calls must first
+        # pass the fixed production fingerprint above.
+        selected = dict(pins['files'])
+        if fingerprint(pins) == fingerprint(original_pins):
+            selected = inventory_hashes({name: (value, True) for name, value in pins['files'].items()},
+                historical_commit=pins['baseline_commit'], manifest_path=manifest_path, root=root)
+    except (ValueError, OSError) as error:
+        raise BulkError('activation_production_changed', str(error)) from error
     checked = []
     for name, expected in pins["files"].items():
-        raw = (root/name).read_bytes().replace(b"\r\n",b"\n")
-        if hashlib.sha256(raw).hexdigest() != selected_hash(name, expected):
+        raw = regular(root, name).read_bytes().replace(b"\r\n",b"\n")
+        if hashlib.sha256(raw).hexdigest() != selected[name]:
             raise BulkError("activation_production_changed", "Production source differs from the approved baseline: "+name)
         if name.endswith(".py"):
             try:
@@ -47,6 +61,7 @@ def verify(root=Path(__file__).parents[4]):
                     raise BulkError("activation_production_import", "Production entry point references the isolated controller")
         checked.append(name)
     return {"kind":"m7-production-nonactivation","baseline_commit":pins["baseline_commit"],
+        "current_source_commit":git(SOURCE_ROOT, 'rev-parse', 'HEAD').decode().strip(),
         "production_file_pins_sha256":fingerprint(pins),"production_files_verified":len(checked),
         "unchanged_historical_syntax_exceptions":pins["historical_syntax_exceptions"],
         "production_enforcement":False,"production_hooks":0,"production_flags":0,
