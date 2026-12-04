@@ -497,7 +497,10 @@ def production_guard_copy(tmp_path,monkeypatch):
     root=Path(__file__).parents[3]
     pins=json.loads((protection.HERE/"data/production-pins-v1.json").read_text(encoding="utf8"))
     copied=tmp_path/"source"
+    from create_defaults.source_integrity import HISTORICAL_WORKFLOW
     for name in pins["files"]:
+        if name == HISTORICAL_WORKFLOW:
+            continue
         target=copied/name;target.parent.mkdir(parents=True,exist_ok=True)
         shutil.copyfile(root/name,target)
     here=tmp_path/"guard";data=here/"data/production-pins-v1.json"
@@ -510,7 +513,7 @@ def production_guard_copy(tmp_path,monkeypatch):
 @pytest.mark.parametrize("name",[
     "create_people_posters/grayscale_sweeper.py",
     "create_defaults/create_poster.py",
-    ".github/workflows/default-poster-validation.yml",
+    "create_defaults/poster_text.py",
 ])
 def test_production_guard_rejects_unexpected_source_changes(production_guard_copy,name):
     protection,root,_,_=production_guard_copy

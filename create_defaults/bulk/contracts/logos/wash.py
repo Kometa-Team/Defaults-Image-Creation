@@ -33,8 +33,8 @@ def implementation():
     root = Path(__file__).resolve().parents[4]
     if SOURCE != root / "create_defaults/create_poster.py":
         raise BulkError("logo_wash_source", "Approved renderer changed; no substitute wash is permitted")
-    from ci.phase6_playlist_maintenance import historical_bytes
-    before = historical_bytes(root, "create_defaults/create_poster.py", raw).decode("utf-8-sig").replace("\r\n", "\n")
+    from create_defaults.source_integrity import renderer_history
+    before = renderer_history(root, raw).decode("utf-8-sig").replace("\r\n", "\n")
     if (fingerprint(before) != SOURCE_SHA256 or
             ast.dump(_inline(text), include_attributes=False) != ast.dump(_inline(before), include_attributes=False)):
         raise BulkError("logo_wash_source", "Approved renderer changed; no substitute wash is permitted")

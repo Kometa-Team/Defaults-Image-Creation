@@ -1,7 +1,7 @@
 """Exact approved artwork cleanup and conservative existing-job payload compaction.
 
 No rendering, publication, model eviction, failed-job expiry or new database.
-Dry-run is read-only. Apply needs hosted CI proof, shared leases and a matching
+Dry-run is read-only. Apply needs an independently approved commit, shared leases and a matching
 fresh plan. Scheduling is deliberately an operator-reviewed step.
 """
 from __future__ import annotations
@@ -406,7 +406,7 @@ def build_jobs_plan(config, remote=None, *, now=None):
     return report,snapshot
 
 
-def cleanup_managed_jobs(manager, *, dry_run=True, now=None, remote=None):
+def cleanup_managed_jobs(manager, *, dry_run=True, now=None, remote=None, approved_commit=None):
     """Opt-in launch adapter; same planner as the independent manual command."""
     marker=read_json(manager.state/'verified-retention/enrollment.json')
     # Workspaces resolves its storage roots; Windows TEMP may use an 8.3 alias.
@@ -420,7 +420,8 @@ def cleanup_managed_jobs(manager, *, dry_run=True, now=None, remote=None):
     if dry_run or not marker.get('unattended_reviewed',False):
         return [(j['id'],('eligible; automatic deletion awaiting review' if j['eligible_files'] else 'retained: '+j['reason'])) for j in plan['jobs']]
     remote=remote or ReadOnlyGitHub()
-    result=apply_plan(config,None,remote,plan,marker['ci_receipt'],allow_existing=True)
+    # An enrollment file is not an independent implementation approval.
+    result=apply_plan(config,None,remote,plan,approved_commit,allow_existing=True)
     manager.last_cleanup_counts['deleted']=eligible
     return [(j['id'],'compacted; sources/metadata retained' if j['eligible_files'] else 'retained: '+j['reason']) for j in plan['jobs']]
 
@@ -480,7 +481,7 @@ def rotate_ordinary_logs(config):
 def apply_plan(config, approval, remote, expected, ci_receipt, *, source_root=None,allow_existing=False):
     config=canonical_root(config)
     source_root=Path(source_root or Path(__file__).resolve().parents[1])
-    ci=remote.validate_ci(ci_receipt,source_root)
+    ci=remote.validate_implementation(ci_receipt,source_root)
     scope=APPROVAL if approval is not None else MANAGED_SCOPE
     with processing_exclusion(config,scope,allow_existing=allow_existing) as directory:
         report,snapshot=build_plan(config,approval,remote) if approval is not None else build_jobs_plan(config,remote)
@@ -491,7 +492,7 @@ def apply_plan(config, approval, remote, expected, ci_receipt, *, source_root=No
         previous=read_json(enrollment) if enrollment.exists() else {}
         reviewed=previous.get('unattended_reviewed',False) and previous.get('head')==ci['head']
         marker=dict(version=1,scope=scope,head=ci['head'],
-            source_root=str(source_root),ci_receipt=ci_receipt,unattended_reviewed=reviewed)
+            source_root=str(source_root),ci_receipt=previous.get('ci_receipt'),unattended_reviewed=reviewed)
         if previous.get('head')==ci['head'] and previous.get('failed_approval_sha256'):
             marker['failed_approval_sha256']=previous['failed_approval_sha256']
         if previous.get('historical_evidence'):
@@ -524,6 +525,16 @@ def apply_plan(config, approval, remote, expected, ci_receipt, *, source_root=No
         return read_json(run_path)
 
 
+def apply_unattended(config, remote, approved_commit):
+    """Use an independently supplied revision and the existing reviewed enrollment."""
+    config=canonical_root(config)
+    marker=read_json(config/'state/verified-retention/enrollment.json')
+    if marker.get('unattended_reviewed') is not True or marker.get('head')!=approved_commit:
+        raise RetentionBlocked('Unattended cleanup is not reviewed for the supplied commit')
+    plan,_=build_jobs_plan(config,remote)
+    return apply_plan(config,None,remote,plan,approved_commit)
+
+
 FAILED_SCOPE='reviewed-failed-payloads-v1'
 
 
@@ -538,7 +549,7 @@ def apply_reviewed_failed(config, approval, expected_digest, remote, ci_receipt,
     if (fingerprint(approval)!=expected_digest or approval.get('version')!=1
             or approval.get('scope')!=FAILED_SCOPE or approval.get('root')!=str(config)):
         raise RetentionBlocked('Failed-payload approval changed or belongs to another root')
-    ci=None if dry_run else remote.validate_ci(ci_receipt,Path(__file__).resolve().parents[1])
+    ci=None if dry_run else remote.validate_implementation(ci_receipt,Path(__file__).resolve().parents[1])
     context=nullcontext(config/'state/verified-retention') if dry_run else processing_exclusion(config,FAILED_SCOPE,allow_existing=allow_existing)
     with context as directory:
         snapshot=remote.snapshot();now=time.time();operations=approval['operations']
@@ -700,7 +711,7 @@ def storage_report(config, plan, *, previous=None, cleanup=None):
         cleanup=cleanup or dict(status='report_only',recovered_bytes=0))
 
 
-def maintenance_after_job(manager, *, completed, remote=None):
+def maintenance_after_job(manager, *, completed, remote=None, approved_commit=None):
     """Called after child stages finish, before releasing the processing lease.
 
     The current successful job still has its three-day window. Failed/retryable
@@ -719,18 +730,18 @@ def maintenance_after_job(manager, *, completed, remote=None):
         enabled=os.getenv('PEOPLE_AUTO_CLEANUP','true').strip().lower() in {'1','true','yes','on'}
         if completed and enabled and marker.get('unattended_reviewed',False):
             remote=remote or ReadOnlyGitHub()
-            # The same CI/head, root, remote, reference and pinned-unlink gates
+            # The same approved-head, root, remote, reference and pinned-unlink gates
             # as manual apply. No bypass for a completed orchestrator run.
-            result=apply_plan(config,None,remote,plan,marker['ci_receipt'],allow_existing=True)
+            result=apply_plan(config,None,remote,plan,approved_commit,allow_existing=True)
             cleanup=dict(status='completed',recovered_bytes=result['recovered_bytes'],
                          deleted_files=len(result['deleted']),plan_digest=plan['plan_digest'])
             if marker.get('failed_approval_sha256'):
                 failed=apply_reviewed_failed(config,read_json(directory/'failed-approval.json'),
-                    marker['failed_approval_sha256'],remote,marker['ci_receipt'],allow_existing=True)
+                    marker['failed_approval_sha256'],remote,approved_commit,allow_existing=True)
                 cleanup['failed']=failed
                 cleanup['recovered_bytes']+=failed['recovered_bytes']
             with processing_exclusion(config,MANAGED_SCOPE,allow_existing=True) as owned:
-                ci=remote.validate_ci(marker['ci_receipt'],Path(__file__).resolve().parents[1])
+                ci=remote.validate_implementation(approved_commit,Path(__file__).resolve().parents[1])
                 changes=rotate_ordinary_logs(config)
                 for job in plan['jobs']:
                     if job['status'] not in SUCCESS|{'complete'}:continue
@@ -770,14 +781,15 @@ def main(argv=None):
     parser.add_argument('--approval',type=Path,help='Optional fixed legacy adoption inventory; routine job cleanup needs none')
     parser.add_argument('--report',required=True,type=Path,help='NEW output outside production config')
     parser.add_argument('--apply-plan',type=Path)
+    parser.add_argument('--apply-unattended',action='store_true',help='Use the existing reviewed enrollment and independently supplied approved commit')
     parser.add_argument('--apply-failed-plan',type=Path,help='Separately approved exact failed-job payload catalog; never an age-based grant')
     parser.add_argument('--review-failed-plan',type=Path,help='Read-only failed-catalog preflight; does not retire, enroll, lock or delete')
     parser.add_argument('--failed-approval-sha256',help='Explicit reviewed digest of the failed-job approval')
-    parser.add_argument('--ci-receipt',type=Path)
+    parser.add_argument('--approved-commit',help='Exact implementation commit independently approved by a maintainer')
     parser.add_argument('--apply-logs',action='store_true',help='Rotate only ordinary persistent diagnostics under the shared lease')
     parser.add_argument('--storage-report',action='store_true',help='Include config sizes and failed-job growth summary in read-only report')
     args=parser.parse_args(argv)
-    if sum(bool(v) for v in (args.apply_plan,args.apply_logs,args.apply_failed_plan,args.review_failed_plan))>1:
+    if sum(bool(v) for v in (args.apply_plan,args.apply_unattended,args.apply_logs,args.apply_failed_plan,args.review_failed_plan))>1:
         parser.error('Choose one maintenance action')
     config=canonical_root(args.config);output=args.report.absolute()
     reject_links(output);output=output.resolve()
@@ -792,26 +804,30 @@ def main(argv=None):
         if os.getenv(key) and canonical_root(os.environ[key])!=canonical_root(config/name):
             raise RetentionBlocked('Custom workspace roots require explicit retention review')
     approval=approved_plan(args.approval) if args.approval else None
-    remote=ReadOnlyGitHub() if approval is not None or args.apply_plan or args.apply_logs or args.apply_failed_plan or args.review_failed_plan else None
+    remote=ReadOnlyGitHub() if approval is not None or args.apply_plan or args.apply_unattended or args.apply_logs or args.apply_failed_plan or args.review_failed_plan else None
     if args.review_failed_plan:
         if not args.failed_approval_sha256 or approval is not None:
             parser.error('Failed preflight requires the exact catalog digest')
         result=apply_reviewed_failed(config,read_json(args.review_failed_plan),args.failed_approval_sha256,remote,{},dry_run=True)
+    elif args.apply_unattended:
+        if not args.approved_commit or approval is not None:
+            parser.error('Unattended cleanup requires its reviewed enrollment and approved commit')
+        result=apply_unattended(config,remote,args.approved_commit)
     elif args.apply_failed_plan:
-        if not args.ci_receipt or not args.failed_approval_sha256 or approval is not None:
-            parser.error('Failed cleanup requires its separately reviewed digest and final HEAD CI receipt')
+        if not args.approved_commit or not args.failed_approval_sha256 or approval is not None:
+            parser.error('Failed cleanup requires its separately reviewed digest and approved commit')
         result=apply_reviewed_failed(config,read_json(args.apply_failed_plan),args.failed_approval_sha256,
-            remote,read_json(args.ci_receipt))
+            remote,args.approved_commit)
     elif args.apply_logs:
-        if not args.ci_receipt or args.apply_plan or approval is not None:parser.error('Log maintenance requires CI receipt and its own invocation')
-        ci=remote.validate_ci(read_json(args.ci_receipt),Path(__file__).resolve().parents[1])
+        if not args.approved_commit or args.apply_plan or approval is not None:parser.error('Log maintenance requires an approved commit and its own invocation')
+        ci=remote.validate_implementation(args.approved_commit,Path(__file__).resolve().parents[1])
         with processing_exclusion(config,MANAGED_SCOPE) as directory:
             changes=rotate_ordinary_logs(config)
             result=dict(head=ci['head'],changes=changes,reclaimed_bytes=sum(r['bytes'] for r in changes))
             atomic_json(directory/('log-run-'+str(time.time_ns())+'.json'),result)
     elif args.apply_plan:
-        if not args.ci_receipt:parser.error('Apply requires final HEAD CI receipt')
-        result=apply_plan(config,approval,remote,read_json(args.apply_plan),read_json(args.ci_receipt))
+        if not args.approved_commit:parser.error('Apply requires an independently approved commit')
+        result=apply_plan(config,approval,remote,read_json(args.apply_plan),args.approved_commit)
     else:
         result=(build_plan(config,approval,remote) if approval is not None else build_jobs_plan(config,remote))[0]
         result['ordinary_logs']=ordinary_logs(config)

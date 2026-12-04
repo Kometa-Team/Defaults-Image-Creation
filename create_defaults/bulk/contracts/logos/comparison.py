@@ -137,7 +137,12 @@ def compare(master: Asset, separate_white: Asset, *, grid=128):
         "outcome": "MISMATCH" if structural else "REVIEW REQUIRED",
         "reason": "exact_native_binary_component_or_cutout_addition_or_deletion" if structural else "no_approved_calibrated_MATCH_policy",
         "automatic_match_enabled": False, "publication_authorized": False}
-    report["policy_sha256"] = fingerprint({"version": report["version"], "settings": report["settings"],
-                                           "transform":transform,"implementation_sha256":fingerprint(Path(__file__).read_text(encoding="utf-8").replace("\r\n", "\n")),
-                                           "classification": "same-canvas-exact-native-topology-proof-otherwise-review-no-match"})
+    report["policy_sha256"] = policy_fingerprint(report)
     return report
+
+
+def policy_fingerprint(report):
+    return fingerprint({"version": report["version"], "settings": report["settings"],
+                        "transform": report['transform'],
+                        "implementation_sha256": fingerprint(Path(__file__).read_text(encoding="utf-8").replace("\r\n", "\n")),
+                        "classification": "same-canvas-exact-native-topology-proof-otherwise-review-no-match"})
