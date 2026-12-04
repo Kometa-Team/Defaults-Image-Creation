@@ -36,7 +36,7 @@ def process(store, identity):
         # The production guard treats PWD as a password alias on POSIX. Keep
         # the script argument fixed and relative to trusted source, rather than
         # weakening its credential filter to admit an absolute PWD-prefixed path.
-        result = run_process([sys.executable,'-I','-B','poster_server/worker.py',str(folder)],
+        result = run_process([os.path.abspath(sys.executable),'-I','-B','poster_server/worker.py',str(folder)],
                              cwd=ROOT,env=env,timeout=90)
         if result.returncode != 0:
             raise Invalid('Processing failed')

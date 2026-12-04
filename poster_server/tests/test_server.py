@@ -206,16 +206,22 @@ def test_interruption_timeout_credentials_and_single_processing(setup,monkeypatc
     monkeypatch.setenv('GITHUB_TOKEN','must-not-reach-worker')
     from poster_server.adapters import ROOT
     monkeypatch.setenv('PWD',str(ROOT))
+    monkeypatch.setattr(web.sys,'executable',str(ROOT/'..'/'.test-venv'/'bin'/'python'))
+    captured=[]
     def interrupted(argv,**kwargs):
-        from create_people_posters.people_process import secure_argv
-        assert secure_argv(argv)==argv
-        assert argv[-2]=='poster_server/worker.py' and kwargs['cwd']==ROOT
-        assert 'GH_TOKEN' not in kwargs['env'] and 'GITHUB_TOKEN' not in kwargs['env']
-        assert 'PEOPLE_OUTPUT_CONTRACT' not in kwargs['env'] and kwargs['timeout']==90
-        assert '-I' in argv and 'worker.py' in argv[-2]
+        captured.append((argv,kwargs))
         raise TimeoutError()
     monkeypatch.setattr(web,'run_process',interrupted)
     client.post('/submissions/'+identity+'/process',data={'csrf':csrf(client)})
+    assert len(captured)==1
+    argv,kwargs=captured[0]
+    from create_people_posters.people_process import secure_argv
+    assert secure_argv(argv)==argv
+    assert '..' not in argv[0].split('/')
+    assert argv[-2]=='poster_server/worker.py' and kwargs['cwd']==ROOT
+    assert 'GH_TOKEN' not in kwargs['env'] and 'GITHUB_TOKEN' not in kwargs['env']
+    assert 'PEOPLE_OUTPUT_CONTRACT' not in kwargs['env'] and kwargs['timeout']==90
+    assert '-I' in argv
     assert store.item(identity)['status']=='failed'
     _,response = draft(app)
     second = response.location.rsplit('/',1)[1]
