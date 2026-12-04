@@ -1,0 +1,257 @@
+"""Accounts, private immutable revision files and a small SQLite review log."""
+from contextlib import contextmanager
+import hashlib
+import hmac
+import io
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import shutil
+import sqlite3
+import time
+import uuid
+import warnings
+
+from PIL import Image
+from werkzeug.security import generate_password_hash
+
+from create_defaults.bulk.common import atomic_bytes, reject_links, sha256
+from create_defaults.regular_files import regular
+from .adapters import ROOT, fingerprint, template
+
+MAX_UPLOAD = 8 * 1024**2
+MAX_PIXELS = 24_000_000
+
+
+class Invalid(ValueError):
+    pass
+
+
+class Store:
+    def __init__(self, directory):
+        reject_links(directory)
+        self.root = Path(directory).expanduser().resolve()
+        if self.root.is_relative_to(ROOT) or ROOT.is_relative_to(self.root) or str(self.root).startswith('\\\\'):
+            raise Invalid('Storage must be on a local filesystem outside the source checkout')
+        self.root.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if os.name == 'posix':
+            from create_people_posters.bulk_regeneration_state import require_durable_local_state
+            require_durable_local_state(self.root)
+            self.root.chmod(0o700)
+        self.path = self.root/'submissions.sqlite'
+        reject_links(self.path)
+        with self.db() as db:
+            db.executescript('''
+            CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY, name TEXT UNIQUE NOT NULL,
+                password TEXT NOT NULL, role TEXT NOT NULL CHECK(role IN ('contributor','maintainer')));
+            CREATE TABLE IF NOT EXISTS submissions(id TEXT PRIMARY KEY, owner INTEGER NOT NULL,
+                revision INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS revisions(id TEXT NOT NULL, revision INTEGER NOT NULL,
+                request TEXT NOT NULL, source_hash TEXT NOT NULL, artifact TEXT, artifact_hash TEXT,
+                report TEXT, status TEXT NOT NULL, updated REAL NOT NULL,
+                PRIMARY KEY(id,revision));
+            CREATE UNIQUE INDEX IF NOT EXISTS one_renderer ON revisions((1)) WHERE status='processing';
+            CREATE TABLE IF NOT EXISTS history(sequence INTEGER PRIMARY KEY, id TEXT NOT NULL,
+                revision INTEGER NOT NULL, actor INTEGER NOT NULL, decision TEXT NOT NULL,
+                reason TEXT NOT NULL, binding TEXT NOT NULL, created REAL NOT NULL);
+            CREATE TRIGGER IF NOT EXISTS history_no_update BEFORE UPDATE ON history
+                BEGIN SELECT RAISE(ABORT,'immutable review history'); END;
+            CREATE TRIGGER IF NOT EXISTS history_no_delete BEFORE DELETE ON history
+                BEGIN SELECT RAISE(ABORT,'immutable review history'); END;
+            CREATE TABLE IF NOT EXISTS login_attempts(identity TEXT NOT NULL, created REAL NOT NULL);
+            ''')
+        key = self.root/'session.key'
+        reject_links(key)
+        try:
+            with key.open('xb') as out:
+                os.chmod(key, 0o600)
+                out.write(secrets.token_bytes(32))
+        except FileExistsError:
+            pass
+        self.secret = regular(self.root, 'session.key').read_bytes()
+        if len(self.secret) != 32:
+            raise Invalid('Invalid session key')
+
+    @contextmanager
+    def db(self):
+        reject_links(self.path)
+        db = sqlite3.connect(self.path, timeout=10)
+        db.row_factory = sqlite3.Row
+        db.execute('PRAGMA foreign_keys=ON')
+        db.execute('PRAGMA busy_timeout=10000')
+        try:
+            db.execute('BEGIN IMMEDIATE')
+            yield db
+            db.commit()
+        except BaseException:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+    def create_user(self, name, password, role):
+        if not re.fullmatch(r'[A-Za-z0-9_.-]{3,48}', name) or len(password) < 12 or len(password) > 256 or role not in {'contributor','maintainer'}:
+            raise Invalid('Use a 3–48 character account name and a 12–256 character password')
+        with self.db() as db:
+            db.execute('INSERT INTO users(name,password,role) VALUES(?,?,?)',
+                       (name, generate_password_hash(password), role))
+
+    def directory(self, identity, revision):
+        if not re.fullmatch('[0-9a-f]{32}', identity) or type(revision) is not int or not 1 <= revision <= 1000:
+            raise Invalid('Invalid submission revision')
+        path = self.root/'files'/identity/str(revision)
+        reject_links(path)
+        return path
+
+    def recover(self, db):
+        # A restarted instance never approves unfinished work. The fixed lease
+        # exceeds the rendering timeout; another live instance isn't interrupted.
+        db.execute("UPDATE revisions SET status='failed',report=? WHERE status='processing' AND updated<?",
+                   (json.dumps({'error':'Processing was interrupted; create a corrected revision.'}), time.time()-150))
+
+    def list(self, user):
+        with self.db() as db:
+            self.recover(db)
+            return [dict(r) for r in db.execute('''SELECT s.id,s.owner,r.*,u.name AS contributor
+                FROM submissions s JOIN revisions r ON r.id=s.id AND r.revision=s.revision
+                JOIN users u ON u.id=s.owner WHERE (?='maintainer' OR s.owner=?) ORDER BY r.updated DESC''',
+                (user['role'], user['id']))]
+
+    def item(self, identity, revision=None):
+        with self.db() as db:
+            self.recover(db)
+            row = db.execute('''SELECT r.*,s.owner,u.name AS contributor FROM submissions s
+                JOIN revisions r ON s.id=r.id JOIN users u ON s.owner=u.id
+                WHERE s.id=? AND r.revision=COALESCE(?,s.revision)''', (identity, revision)).fetchone()
+        if row is None:
+            raise Invalid('Submission not found')
+        item = dict(row)
+        item['request'] = json.loads(item['request'])
+        item['report'] = json.loads(item['report']) if item['report'] else {}
+        item['binding'] = fingerprint({k:item[k] for k in ('id','revision','request','source_hash','artifact_hash','report')})
+        return item
+
+    def inspect(self, identity, revision=None):
+        item = self.item(identity, revision)
+        if item['status'] in {'preview','ready_for_review','approved','superseded'} and item['artifact']:
+            try:
+                folder = self.directory(identity, item['revision'])
+                if (json.loads(regular(folder,'request.json').read_bytes()) != item['request']
+                        or sha256(regular(folder,'source')) != item['source_hash']
+                        or sha256(regular(folder,item['artifact'])) != item['artifact_hash']
+                        or fingerprint(template(item['request']['kind'],item['request']['template'])) != item['request']['template_hash']):
+                    raise Invalid('Changed bytes or template')
+            except (ValueError, OSError):
+                with self.db() as db:
+                    db.execute("UPDATE revisions SET status='stale' WHERE id=? AND revision=?",
+                               (identity,item['revision']))
+                item['status'] = 'stale'
+        return item
+
+    def create(self, user, metadata, upload, identity=None):
+        kind, selection = metadata.get('kind'), metadata.get('template')
+        title, caption = metadata.get('title','').strip(), metadata.get('caption','').strip()
+        if not 1 <= len(title) <= 120 or len(caption) > 200 or any(ord(c)<32 for c in title+caption):
+            raise Invalid('Enter a title up to 120 characters and a caption up to 200 characters')
+        selected = template(kind, selection)
+        filename = upload.filename or ''
+        if not filename or '/' in filename or '\\' in filename or ':' in filename or '\x00' in filename:
+            raise Invalid('Upload a local PNG or JPEG filename')
+        raw = upload.stream.read(MAX_UPLOAD+1)
+        if not raw or len(raw) > MAX_UPLOAD:
+            raise Invalid('Image must be at most 8 MiB')
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter('error', Image.DecompressionBombWarning)
+                with Image.open(io.BytesIO(raw)) as image:
+                    expected = 'PNG' if filename.lower().endswith('.png') else 'JPEG' if filename.lower().endswith(('.jpg','.jpeg')) else None
+                    if image.format != expected or expected is None or image.width*image.height > MAX_PIXELS or getattr(image,'n_frames',1) != 1:
+                        raise ValueError()
+                    image.verify()
+                with Image.open(io.BytesIO(raw)) as image:
+                    image.load()
+        except Exception as error:
+            raise Invalid('Upload a valid single-frame PNG or JPEG, at most 24 megapixels') from error
+        request = dict(kind=kind,template=selection,title=title,caption=caption,
+                       template_hash=fingerprint(selected),template_snapshot=selected,
+                       source_hash=hashlib.sha256(raw).hexdigest())
+        with self.db() as db:
+            total = db.execute('SELECT COUNT(*) FROM revisions').fetchone()[0]
+            count = db.execute('SELECT COUNT(*) FROM revisions r JOIN submissions s ON s.id=r.id WHERE s.owner=?',(user['id'],)).fetchone()[0]
+            used = sum(p.stat().st_size for p in (self.root/'files').rglob('*') if p.is_file()) if (self.root/'files').exists() else 0
+            if total >= 200 or count >= 25 or used+len(raw)+32*1024**2 > 2*1024**3 or shutil.disk_usage(self.root).free < 256*1024**2:
+                raise Invalid('Submission storage limit reached; contact the maintainer')
+            if identity:
+                old = db.execute('SELECT * FROM submissions WHERE id=?',(identity,)).fetchone()
+                if old is None or old['owner'] != user['id']:
+                    raise Invalid('Submission not found')
+                active = db.execute('SELECT status FROM revisions WHERE id=? AND revision=?',(identity,old['revision'])).fetchone()[0]
+                if active == 'processing':
+                    raise Invalid('Wait for processing to finish')
+                revision = old['revision']+1
+                db.execute("UPDATE revisions SET status='superseded' WHERE id=? AND revision=?",(identity,old['revision']))
+                db.execute('UPDATE submissions SET revision=? WHERE id=?',(revision,identity))
+            else:
+                identity, revision = uuid.uuid4().hex, 1
+                db.execute('INSERT INTO submissions VALUES(?,?,?)',(identity,user['id'],revision))
+            folder = self.directory(identity,revision)
+            folder.mkdir(parents=True,exist_ok=False,mode=0o700)
+            atomic_bytes(folder/'source',raw)
+            atomic_bytes(folder/'request.json',json.dumps(request).encode())
+            db.execute('INSERT INTO revisions VALUES(?,?,?,?,NULL,NULL,NULL,?,?)',
+                       (identity,revision,json.dumps(request),request['source_hash'],'draft',time.time()))
+        return identity
+
+    def claim(self, identity, revision):
+        try:
+            with self.db() as db:
+                self.recover(db)
+                result = db.execute("UPDATE revisions SET status='processing',updated=? WHERE id=? AND revision=? AND status='draft'",
+                                    (time.time(),identity,revision))
+                if result.rowcount != 1:
+                    raise Invalid('This revision has already been processed')
+        except sqlite3.IntegrityError as error:
+            raise Invalid('Another image is processing. Try this draft again shortly.') from error
+
+    def finish(self, identity, revision, result=None):
+        with self.db() as db:
+            if result:
+                db.execute("UPDATE revisions SET status='preview',artifact=?,artifact_hash=?,report=?,updated=? WHERE id=? AND revision=? AND status='processing'",
+                    (result['artifact'],result['artifact_hash'],json.dumps(result['validation']),time.time(),identity,revision))
+            else:
+                db.execute("UPDATE revisions SET status='failed',report=?,updated=? WHERE id=? AND revision=? AND status='processing'",
+                    (json.dumps({'error':'Processing or validation failed. Check the source requirements and try a corrected revision.'}),time.time(),identity,revision))
+
+    def decide(self, identity, user, decision, revision, binding, reason=''):
+        item = self.inspect(identity)
+        if revision != item['revision'] or not re.fullmatch('[0-9a-f]{64}',binding) or not hmac.compare_digest(binding,item['binding']):
+            raise Invalid('Revision changed; refresh and inspect the current preview')
+        if decision == 'submit':
+            if item['owner'] != user['id'] or item['status'] != 'preview':
+                raise Invalid('Only the contributor can submit a validated preview')
+            status = 'ready_for_review'
+        elif decision in {'approved','rejected','changes_requested'}:
+            if user['role'] != 'maintainer' or user['id'] == item['owner'] or item['status'] != 'ready_for_review':
+                raise Invalid('A separate maintainer must review the submitted revision')
+            if decision != 'approved' and not reason.strip():
+                raise Invalid('A reason is required')
+            status = decision
+        else:
+            raise Invalid('Unsupported decision')
+        if len(reason) > 1000:
+            raise Invalid('Keep the explanation under 1000 characters')
+        with self.db() as db:
+            row = db.execute('SELECT status FROM revisions WHERE id=? AND revision=?',(identity,revision)).fetchone()
+            current = db.execute('SELECT revision FROM submissions WHERE id=?',(identity,)).fetchone()[0]
+            if current != revision or row['status'] != item['status']:
+                raise Invalid('Submission changed during review; refresh')
+            db.execute('UPDATE revisions SET status=?,updated=? WHERE id=? AND revision=?',(status,time.time(),identity,revision))
+            db.execute('INSERT INTO history(id,revision,actor,decision,reason,binding,created) VALUES(?,?,?,?,?,?,?)',
+                       (identity,revision,user['id'],status,reason.strip(),binding,time.time()))
+        return status
+
+    def history(self, identity):
+        with self.db() as db:
+            return [dict(r) for r in db.execute('SELECT h.*,u.name AS actor_name FROM history h JOIN users u ON u.id=h.actor WHERE h.id=? ORDER BY sequence',(identity,))]

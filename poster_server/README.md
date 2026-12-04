@@ -1,0 +1,149 @@
+# Kometa Poster Studio
+
+A single Python 3.13 application for private poster submissions and authenticated
+maintainer review. Nothing publishes to GitHub. Start from this server branch;
+it preserves PR #82's integration history without modifying that PR or #79/#80.
+
+## Native setup
+
+Create a dedicated environment **outside the checkout**. From the repository root:
+
+Windows PowerShell:
+
+```powershell
+py -3.13 -m venv "$env:LOCALAPPDATA\KometaPoster\venv"
+& "$env:LOCALAPPDATA\KometaPoster\venv\Scripts\Activate.ps1"
+python -m pip install -r poster_server/requirements.txt
+$env:POSTER_STORAGE = "$env:LOCALAPPDATA\KometaPoster\data"
+python -B -m poster_server create-user owner --role maintainer
+python -B -m poster_server create-user contributor --role contributor
+python -B -m poster_server serve
+```
+
+Ubuntu WSL 2 / native Linux:
+
+```sh
+python3.13 -m venv ~/.venvs/kometa-posters
+. ~/.venvs/kometa-posters/bin/activate
+python -m pip install -r poster_server/requirements.txt
+export POSTER_STORAGE="$HOME/.local/share/kometa-posters"
+python -B -m poster_server create-user owner --role maintainer
+python -B -m poster_server create-user contributor --role contributor
+python -B -m poster_server serve
+```
+
+Passwords are prompted twice; there are no default credentials or public account
+registration. Accounts and roles can only be created by the local operator.
+Use separate contributor/maintainer accounts: self-review is rejected even for a
+maintainer. Open **http://localhost:8000**. Sign in as contributor, save a draft,
+generate its preview, inspect validation and submit. Sign in as maintainer in a
+separate browser/session to approve, reject or request changes. Correction creates
+a new revision; old decisions remain in history and the old revision is superseded.
+
+`--storage PATH` before the subcommand overrides `POSTER_STORAGE`.
+`serve --host 127.0.0.1 --port 8000` is the default. The server uses Waitress,
+without a development debugger, reloader, Node build or external queue.
+
+Keep the checkout and state on native ext4 in WSL, not `/mnt/c`. Linux state
+uses the existing durable-filesystem check (ext4/xfs/btrfs/zfs); network/FUSE,
+tmpfs and overlay state are rejected. Windows requires a private local directory,
+not a UNC share. Protect that directory with the operator account's filesystem
+permissions. Keep `session.key`, SQLite, source files and rendered revision files
+together. Stop the server before copying that directory for a consistent backup.
+Do not share state between different deployed source revisions or render profiles.
+
+The session signing key is generated privately in state on first use and survives
+restart. Do not commit or share it. Rotating it signs everyone out. Login attempts
+are rate limited per direct client address; proxy forwarding headers are not
+trusted. Sessions expire after eight hours. State-changing forms require a session
+CSRF token; cookies are HttpOnly/SameSite Strict. Hostnames default to localhost
+and loopback. For an eventual externally reachable installation, provide HTTPS,
+set `POSTER_SECURE_COOKIE=1` and explicitly set `POSTER_HOSTS` to a comma-separated
+hostname allowlist. Do not expose the HTTP development address publicly.
+
+Clear `PEOPLE_OUTPUT_CONTRACT`, `POSTER_ASSET_DIR` and `POSTER_FONT_DIR` before
+launch: this adapter uses the existing full-size checked-in resources, not an
+ambient production batch profile. Processing inherits a narrow OS environment;
+GitHub tokens, dotenv configuration and model settings are not passed to children.
+
+## Docker
+
+Use Docker Desktop **Linux containers** on Windows, or native Linux Docker.
+Build from the Linux ext4 checkout in WSL when possible:
+
+```sh
+docker compose -f poster_server/compose.yml build
+docker compose -f poster_server/compose.yml run --rm posters create-user owner --role maintainer
+docker compose -f poster_server/compose.yml run --rm posters create-user contributor --role contributor
+docker compose -f poster_server/compose.yml up -d
+```
+
+Open http://localhost:8000. The named `poster-data` volume supplies durable Linux
+storage. Do not replace it with a Windows/network bind mount. The image runs as
+UID 10001 with a read-only application filesystem, a bounded temporary filesystem
+and 1536 MiB container limit. An existing volume must be writable by UID 10001.
+The compose port binds to host loopback only. `docker compose ... down` keeps
+state; do not use `down -v` unless intentionally discarding submissions/accounts.
+This deployment is independent of Logscan; no shared database, container,
+configuration or reverse-proxy changes are required.
+
+## Reused capabilities and deliberate limits
+
+- People: `create_people_poster.Renderer`, its seven existing styles, cutout
+  normalization, grayscale and lettering rules, `bulk_regeneration_plan.image_header`
+  and `bulk_regenerate.atomic_poster`. Transparent output additionally checks the
+  existing `SIZE`, RGBA mode and real alpha. Original accepts an exact-size photo.
+- Defaults: existing Genre/Playlist catalog definitions and schema loader,
+  `effective_parameters`, English `Translations`, `typography.evaluate`,
+  `create_poster`, Playlist's bounded composition style, and the existing full
+  decode/mode/canvas output validator in `bulk.workers`.
+- Processing: existing sanitized `people_process.run_process`, 90-second timeout,
+  one database-enforced rendering lease and the existing worker RSS budget. No
+  orchestrator startup, repository acquisition, model download, publication or
+  cleanup entrypoint is called.
+- Storage: existing regular-file/symlink, atomic-write, SHA-256 and durable-state
+  helpers. A small account/submission database is new because Defaults' existing
+  `Reviews` explicitly supplies development attribution without authentication,
+  and its `Store` migrates a broad domain-specific operational database. Those
+  modules do not provide browser authentication or contributor ownership.
+- The narrow server profile reconciles the existing Python APIs without installing
+  both conflicting broad requirement profiles (Defaults pins fonttools 4.60.2;
+  People requires >=4.67). This application uses 4.67, records its actual renderer
+  environment and needs neither rembg nor DDColor/BiRefNet/GPU dependencies.
+
+This first version exposes the seven People styles and individual Genre/Playlist
+definitions. Overlays, other Default categories, translations, generated families,
+background removal and colorization remain existing CLI capabilities, **not web
+features**. Uploads must already meet the selected source contract. Unsupported
+inputs fail processing and cannot be submitted or approved. No replacement
+template schema or renderer was created. New uploads are staged proposals using
+an existing definition as a template; no catalog identity, UUID, color ownership,
+historical definition or published artwork is edited or allocated.
+
+Each revision keeps the exact original source, validated artifact, SHA-256s,
+request metadata and template snapshot (including production source/resource and
+adapter identities). Preview and review recheck bytes and current template identity;
+changes make approval stale. Maintainer decisions bind an exact revision and hash
+set. Approval remains a local review decision, never publication authorization.
+There is no GitHub write API, proposed-publication endpoint or cleanup endpoint.
+
+Initial resource limits: 8 MiB upload, one PNG/JPEG frame, 24 million decoded
+pixels, 120-character title, 200-character caption, 25 revisions per contributor,
+200 revisions total and 2 GiB private artifact storage with reserved generation
+headroom. No automatic deletion is implemented. One image processes at a time;
+another draft can be retried when the slot is free. A stale processing lease is
+marked failed after 150 seconds on the next access, safely exceeding the child
+timeout; restart never infers approval or silently restarts work.
+
+## Focused tests
+
+```sh
+python -m pip install -r poster_server/requirements-test.txt
+python -B -m pytest -q -p no:cacheprovider poster_server/tests
+```
+
+These tests use isolated private storage, real production rendering, authenticated
+forms, negative upload/role/tampering cases and actual local Waitress HTTP round
+trips with separate contributor and maintainer sessions. No historical/full-library
+regression, production publication or real cleanup is needed. Platform-specific
+results and unverified deployment environments are recorded in `VALIDATION.md`.

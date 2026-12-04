@@ -1,0 +1,20 @@
+services:
+  posters:
+    build:
+      context: ..
+      dockerfile: poster_server/Dockerfile
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - poster-data:/data
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=96m
+    mem_limit: 1536m
+    cpus: 2
+    pids_limit: 64
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+volumes:
+  poster-data:
