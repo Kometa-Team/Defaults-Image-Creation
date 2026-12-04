@@ -4,7 +4,7 @@ services:
       context: ..
       dockerfile: poster_server/Dockerfile
     ports:
-      - "127.0.0.1:8000:8000"
+      - "127.0.0.1:${POSTER_PORT:-8000}:8000"
     volumes:
       - poster-data:/data
     read_only: true

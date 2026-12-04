@@ -49,7 +49,9 @@ uses the existing durable-filesystem check (ext4/xfs/btrfs/zfs); network/FUSE,
 tmpfs and overlay state are rejected. Windows requires a private local directory,
 not a UNC share. Protect that directory with the operator account's filesystem
 permissions. Keep `session.key`, SQLite, source files and rendered revision files
-together. Stop the server before copying that directory for a consistent backup.
+together. Wait for active generation to finish, then stop the server before
+copying that directory for a consistent backup. Restart after source/dependency
+updates; do not edit a running deployment's source checkout.
 Do not share state between different deployed source revisions or render profiles.
 
 The session signing key is generated privately in state on first use and survives
@@ -86,6 +88,8 @@ The compose port binds to host loopback only. `docker compose ... down` keeps
 state; do not use `down -v` unless intentionally discarding submissions/accounts.
 This deployment is independent of Logscan; no shared database, container,
 configuration or reverse-proxy changes are required.
+If port 8000 is occupied, use `serve --port 8001` natively or set
+`POSTER_PORT=8001` for Compose; this changes only the poster server's host port.
 
 ## Reused capabilities and deliberate limits
 
