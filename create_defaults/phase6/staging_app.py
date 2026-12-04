@@ -335,9 +335,12 @@ def main(argv=None):
     parser.add_argument('--state',type=Path,required=True)
     parser.add_argument('--port',type=int,default=8765)
     parser.add_argument('--expected-head',required=True)
+    parser.add_argument('--approved-commit',required=True,
+                        help='Exact implementation revision independently approved by a maintainer')
     args=parser.parse_args(argv)
-    from ci.phase6_playlist_maintenance import verify_checkout
-    proof=lambda:verify_checkout(expected_head=args.expected_head)
+    from create_defaults.source_integrity import verify_checkout
+    proof=lambda:verify_checkout(expected_head=args.expected_head,
+        approved_commit=args.approved_commit, require_approval=True)
     from .staging_lifecycle import BrowserStaging
     app=BrowserStaging(args.fixtures,args.state,source_proof=proof)
     server=server_for(app,args.port)

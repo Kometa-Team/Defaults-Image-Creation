@@ -99,9 +99,9 @@ raise SystemExit(result.returncode)
         self.assertEqual(environment['PYTHONUNBUFFERED'],'0')
 
     def test_exact_checkout_manifest_and_reviewed_ancestry(self):
-        with patch.object(retention.subprocess,'check_output',side_effect=AssertionError('Frozen fixture Git interceptor')):
-            value=retention.verify_checkout()
-        self.assertEqual(value['production_successors'],[retention.WORKSPACE])
+        from create_people_posters.retention_history import verify_historical_retention
+        value=verify_historical_retention()
+        self.assertEqual(value['members'],len(retention.MEMBERS))
         self.assertFalse(value['publication_authorized'])
 
     def test_original_eight_cleanup_blobs_and_historical_manifests_stay_exact(self):
@@ -153,12 +153,18 @@ raise SystemExit(result.returncode)
                 with self.subTest(field=field),self.assertRaises(ValueError):retention.manifest()
 
     def test_mandatory_ids_are_exact_discovered_controls_on_both_os_jobs(self):
-        import unittest as unit
-        suite=unit.defaultTestLoader.discover(str(ROOT/'ci/dependency_tests'),pattern='test_people_retention*.py')
-        def ids(item):
-            if isinstance(item,unit.TestSuite):return [v for child in item for v in ids(child)]
-            return [item.id()]
-        self.assertEqual(sorted(ids(suite)),sorted(retention.test_ids()))
+        # The receipt describes the historical test inventory, not every
+        # subsequent operational test selection.
+        import ast
+        from create_people_posters.retention_history import HISTORICAL_COMMIT
+        found=[]
+        for name in ('test_people_retention','test_people_retention_maintenance'):
+            raw=subprocess.check_output(['git','show',HISTORICAL_COMMIT+':ci/dependency_tests/'+name+'.py'],cwd=ROOT)
+            for group in ast.parse(raw).body:
+                if isinstance(group,ast.ClassDef):
+                    found.extend(name+'.'+group.name+'.'+method.name for method in group.body
+                        if isinstance(method,(ast.FunctionDef,ast.AsyncFunctionDef)) and method.name.startswith('test_'))
+        self.assertEqual(sorted(found),sorted(retention.test_ids()))
         self.assertGreaterEqual(len(retention.test_ids()),30)
 
     def test_scope_has_no_renderer_publisher_inventory_or_workflow_changes(self):

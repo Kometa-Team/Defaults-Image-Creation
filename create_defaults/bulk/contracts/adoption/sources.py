@@ -6,7 +6,8 @@ import hashlib
 import json
 from pathlib import Path
 
-from ci.dependency_maintenance import selected_hash
+from create_defaults.source_integrity import inventory_hashes, git, ROOT as SOURCE_ROOT
+from create_defaults.regular_files import regular
 
 from ...asset_cases import canonical as canonical_asset
 from ...common import BulkError, canonical, confined, fingerprint
@@ -23,7 +24,7 @@ MAX_EVIDENCE_BYTES = 8 * 1024 * 1024
 
 
 def load_pins():
-    value = decode_json(read_json_bytes(HERE / "source-pins-v1.json"))
+    value = decode_json(read_json_bytes(regular(HERE, 'source-pins-v1.json')))
     equal(SOURCE_PINS_SHA256, fingerprint(value), category="snapshot", identity="source-pins-v1",
           path="source-pins-v1.json", code="adoption_snapshot_pin")
     return value
@@ -31,6 +32,17 @@ def load_pins():
 
 def verify_sources(pins, source_root=ROOT.parent):
     """Check the exact approved source scope before invoking discovery code."""
+    # Sealed historical inventories retain their original Git-object hashes.
+    # Synthetic test inventories keep exact local-byte checks without projection.
+    selected = {item['path']: item['sha256'] for item in pins['files']}
+    if fingerprint(pins) == SOURCE_PINS_SHA256:
+        try:
+            selected = inventory_hashes({item['path']: (item['sha256'], item['text_lf'])
+                for item in pins['files']}, historical_commit=pins['source_commit'],
+                manifest_path='create_defaults/bulk/contracts/adoption/source-pins-v1.json', root=source_root)
+        except (ValueError, OSError) as error:
+            mismatch('adoption_source_drift', 'snapshot', pins['source_commit'],
+                     'source inventory', 'historical objects and committed live source', str(error))
     for item in pins["files"]:
         try:
             path = confined(source_root, item["path"], must_exist=True)
@@ -39,8 +51,11 @@ def verify_sources(pins, source_root=ROOT.parent):
             mismatch("adoption_source_drift", "snapshot", pins["source_commit"], item["path"], item["sha256"], str(error))
         if item["text_lf"]:
             raw = raw.replace(b"\r\n", b"\n")
-        equal(selected_hash(item["path"], item["sha256"]), hashlib.sha256(raw).hexdigest(), category="snapshot", identity=pins["source_commit"],
+        equal(selected[item['path']], hashlib.sha256(raw).hexdigest(), category="snapshot", identity=pins["source_commit"],
               path=item["path"], code="adoption_source_drift")
+    return dict(historical_source_commit=pins['source_commit'],
+                current_source_commit=git(SOURCE_ROOT, 'rev-parse', 'HEAD').decode().strip(),
+                publication_authorized=False)
 
 
 def load_history(pins):

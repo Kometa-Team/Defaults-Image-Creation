@@ -25,8 +25,12 @@ def main(argv=None):
     parser.add_argument('--approved-dir', type=Path, required=True)
     parser.add_argument('--output-dir', type=Path, required=True)
     parser.add_argument('--expected-head', required=True)
+    parser.add_argument('--approved-commit', required=True,
+                        help='Exact implementation revision independently approved by a maintainer')
     args = parser.parse_args(argv)
-    from ci.phase6_playlist_maintenance import verify_checkout
+    from create_defaults.source_integrity import verify_checkout as source_checkout
+    def verify_checkout(**kwargs):
+        return source_checkout(approved_commit=args.approved_commit, require_approval=True, **kwargs)
     from create_defaults.bulk.lifecycle import operations
     from create_defaults.bulk.lifecycle.previews import CompositionArchive
     from create_defaults.phase6.fixtures import case

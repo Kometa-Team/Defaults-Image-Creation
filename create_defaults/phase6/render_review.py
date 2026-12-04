@@ -49,7 +49,7 @@ def main(argv=None):
         def git(*args):return subprocess.check_output(['git',*args],cwd=root,env=env)
         def sha(path):return hashlib.sha256(path.read_bytes()).hexdigest()
         head=git('rev-parse','HEAD').decode().strip()
-        from ci.phase6_playlist_maintenance import verify_checkout
+        from create_defaults.source_integrity import verify_checkout
         verify_checkout(expected_head=os.environ.get('EXPECTED_HEAD',head))
         assert not git('status','--porcelain').strip(), 'Commit and verify the style candidate first'
         base='dcbfa072dbedcb0069dd27be920ef3103687b5a4'

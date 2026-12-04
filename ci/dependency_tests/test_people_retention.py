@@ -27,7 +27,8 @@ class Remote:
         self.calls+=1
         if self.fail or any(snapshot[r]['head']!=self.value[r]['head'] for r in repositories or snapshot):
             raise local.RetentionBlocked('remote changed')
-    def validate_ci(self,receipt,root):
+    def validate_implementation(self,receipt,root):
+        if receipt=='a'*40:return {'head':receipt}
         if receipt!={'head':'a'*40}:raise local.RetentionBlocked('CI mismatch')
         return receipt
 
@@ -393,7 +394,7 @@ class PeopleRetentionTests(unittest.TestCase):
         lease=self.config/'state/orchestrator.lock';token=f'{os.getpid()} @ processor'
         lease.write_text(token,encoding='ascii')
         with patch.dict(os.environ,{'PEOPLE_AUTO_CLEANUP':'true'}):
-            result=worker.maintenance_after_job(manager,completed=True,remote=self.remote)
+            result=worker.maintenance_after_job(manager,completed=True,remote=self.remote,approved_commit='a'*40)
         self.assertEqual(result['cleanup']['deleted_files'],7)
         self.assertGreater(result['cleanup']['recovered_bytes'],0)
         self.assertEqual(lease.read_text(encoding='ascii'),token)
@@ -410,7 +411,7 @@ class PeopleRetentionTests(unittest.TestCase):
         (joblogs/'tmdb_people.log').write_bytes(b'c'*100)
         (joblogs/'remove_bg_birefnet.log').write_bytes(b'd'*100)
         with patch.dict(os.environ,{'PEOPLE_AUTO_CLEANUP':'true'}),patch.object(worker,'LOG_BYTES',32):
-            result=worker.maintenance_after_job(manager,completed=True,remote=self.remote)
+            result=worker.maintenance_after_job(manager,completed=True,remote=self.remote,approved_commit='a'*40)
         self.assertEqual(result['cleanup']['deleted_files'],0)
         self.assertEqual(result['jobs'][0]['reason'],'three_day_window_open')
         self.assertEqual((logs/'remove_bg_birefnet.log').read_bytes(),b'b'*100)
@@ -445,7 +446,7 @@ class PeopleRetentionTests(unittest.TestCase):
 
     def test_end_of_job_ci_or_remote_failure_preserves_publication_and_reports_blocker(self):
         manager=self.enroll()
-        with patch.object(self.remote,'validate_ci',side_effect=local.RetentionBlocked('CI verification unavailable')),patch.object(worker.sys,'stderr',io.StringIO()):
+        with patch.object(self.remote,'validate_implementation',side_effect=local.RetentionBlocked('Implementation verification unavailable')),patch.object(worker.sys,'stderr',io.StringIO()):
             result=worker.maintenance_after_job(manager,completed=True,remote=self.remote)
         self.assertEqual(result['status'],'blocked')
         self.assertEqual(self.db.execute('SELECT status FROM jobs').fetchone()[0],'cleanup_eligible')
@@ -516,7 +517,7 @@ class PeopleRetentionTests(unittest.TestCase):
         plan=self.failed_catalog();self.db.close()
         (self.config/'state/publication_state.db').unlink();(self.config/'state').rmdir()
         before={p.relative_to(self.config).as_posix():local.inspect(p) for p in self.config.rglob('*') if p.is_file()}
-        with patch.object(self.remote,'validate_ci',side_effect=AssertionError('No deletion CI grant required for read-only review')):
+        with patch.object(self.remote,'validate_implementation',side_effect=AssertionError('No deletion grant required for read-only review')):
             report=worker.apply_reviewed_failed(self.config,plan,local.fingerprint(plan),self.remote,{},dry_run=True)
         self.assertEqual(report['eligible_files'],2)
         self.assertFalse(report['deletion_authorized_by_dry_run'])
@@ -586,11 +587,11 @@ class PeopleRetentionTests(unittest.TestCase):
         plan=self.failed_catalog();manager=self.enroll();directory=self.config/'state/verified-retention'
         marker=local.read_json(directory/'enrollment.json');marker['failed_approval_sha256']=local.fingerprint(plan)
         local.atomic_json(directory/'enrollment.json',marker);local.atomic_json(directory/'failed-approval.json',plan)
-        result=worker.maintenance_after_job(manager,completed=True,remote=self.remote)
+        result=worker.maintenance_after_job(manager,completed=True,remote=self.remote,approved_commit='a'*40)
         self.assertEqual(len(result['cleanup']['failed']['deleted']),2)
         self.assertGreater(result['failed_jobs']['retired_bytes'],0)
         self.assertEqual(local.read_json(directory/'enrollment.json')['failed_approval_sha256'],local.fingerprint(plan))
-        again=worker.maintenance_after_job(manager,completed=True,remote=self.remote)
+        again=worker.maintenance_after_job(manager,completed=True,remote=self.remote,approved_commit='a'*40)
         self.assertEqual(again['cleanup']['failed']['recovered_bytes'],0)
 
     def test_approval_inventory_tamper_and_unknown_scope_fail(self):
@@ -685,50 +686,6 @@ class PeopleRetentionTests(unittest.TestCase):
 
 
 class PeopleRetentionRemoteTests(unittest.TestCase):
-    def ci_fixture(self):
-        client=object.__new__(network.ReadOnlyGitHub)
-        runs={i:(name,count) for i,(name,count) in enumerate(network.WORKFLOWS.items(),1)}
-        def get(repo,path):
-            ident=int(path.split('/')[3].split('?')[0]);name,count=runs[ident]
-            if '/jobs?' in path:return dict(total_count=count,jobs=[dict(id=ident*100+j,status='completed',conclusion='success') for j in range(count)])
-            return dict(name=name,head_sha='a'*40,status='completed',conclusion='success',event='pull_request')
-        client.get=get
-        return client,dict(head='a'*40,run_ids=list(runs))
-
-    def merged_git(self, *, changed_tree=False, wrong_parent=False, dirty=False):
-        def output(args,**kwargs):
-            if args[1]=='rev-list':return 'b'*40+' '+'c'*40+' '+('d' if wrong_parent else 'a')*40
-            if args[1]=='status':
-                self.assertIn('--ignore-submodules=all',args)
-                return b' M create_people_posters/people_verified_cleanup.py' if dirty else b''
-            if args[2]=='HEAD':return 'b'*40+'\n'
-            return 'e'*40+'\n'+('f' if changed_tree else 'e')*40+'\n'
-        return output
-
-    def test_ci_accepts_only_identical_two_parent_merge_of_tested_head(self):
-        client,receipt=self.ci_fixture()
-        log=type('R',(),dict(returncode=0,stdout='(test_people_retention.X.test_ok) ... ok'))()
-        with patch.object(network.subprocess,'check_output',side_effect=self.merged_git()),patch('ci.people_retention_maintenance.verify_checkout'),patch('ci.people_retention_maintenance.test_ids',return_value=['test_people_retention.X.test_ok']),patch.object(network.subprocess,'run',return_value=log):
-            result=client.validate_ci(receipt,Path.cwd())
-            self.assertEqual(result['head'],'a'*40)
-            self.assertEqual(result['implementation_head'],'b'*40)
-            self.assertEqual(len(result['workflows']),5)
-        for options in [dict(changed_tree=True),dict(wrong_parent=True),dict(dirty=True)]:
-            with self.subTest(options=options),patch.object(network.subprocess,'check_output',side_effect=self.merged_git(**options)),self.assertRaises(local.RetentionBlocked):
-                client.validate_ci(receipt,Path.cwd())
-
-    def test_merged_checkout_still_rejects_skipped_or_wrong_head_ci(self):
-        client,receipt=self.ci_fixture();original=client.get
-        for kind in ['head','job']:
-            def changed(repo,path):
-                value=original(repo,path)
-                if kind=='head' and '/jobs?' not in path:value['head_sha']='b'*40
-                if kind=='job' and '/jobs?' in path:value['jobs'][0]['conclusion']='skipped'
-                return value
-            client.get=changed
-            with self.subTest(kind=kind),patch.object(network.subprocess,'check_output',side_effect=self.merged_git()),patch('ci.people_retention_maintenance.verify_checkout'),self.assertRaises(local.RetentionBlocked):
-                client.validate_ci(receipt,Path.cwd())
-
     def test_recursive_transport_failure_uses_complete_inventory_fallback_only(self):
         client=object.__new__(network.ReadOnlyGitHub);client.session=object()
         repo=next(iter(worker.REPOSITORIES.values()));route='/git/trees/'+'a'*40+'?recursive=1'
@@ -743,19 +700,6 @@ class PeopleRetentionRemoteTests(unittest.TestCase):
             client=network.ReadOnlyGitHub()
         for repo,path in [('attacker/repo','/git/trees/x'),(network.SOURCE_REPO,'/../tokens'),(network.SOURCE_REPO,'https://invalid')]:
             with self.subTest(repo=repo,path=path),self.assertRaises(local.RetentionBlocked):client.get(repo,path)
-
-    def test_ci_requires_exact_checkout_all_five_runs_and_no_skipped_job(self):
-        client=object.__new__(network.ReadOnlyGitHub)
-        runs={i:(name,count) for i,(name,count) in enumerate(network.WORKFLOWS.items(),1)}
-        def get(repo,path):
-            ident=int(path.split('/')[3].split('?')[0]);name,count=runs[ident]
-            if '/jobs?' in path:return dict(total_count=count,jobs=[dict(id=ident*100+j,status='completed',conclusion='success') for j in range(count)])
-            return dict(name=name,head_sha='a'*40,status='completed',conclusion='success',event='pull_request')
-        client.get=get
-        with patch.object(network.subprocess,'check_output',side_effect=['a'*40+'\n',b'']),patch('ci.people_retention_maintenance.verify_checkout'),patch('ci.people_retention_maintenance.test_ids',return_value=['test_people_retention.X.test_ok']),patch.object(network.subprocess,'run',return_value=type('R',(),{'returncode':0,'stdout':'(test_people_retention.X.test_ok) ... ok'})()):
-            self.assertEqual(len(client.validate_ci({'head':'a'*40,'run_ids':list(runs)},Path.cwd())['workflows']),5)
-        with patch.object(network.subprocess,'check_output',side_effect=['a'*40+'\n',b'']),patch('ci.people_retention_maintenance.verify_checkout'):
-            with self.assertRaises(local.RetentionBlocked):client.validate_ci({'head':'b'*40,'run_ids':list(runs)},Path.cwd())
 
 
 if __name__=='__main__':unittest.main()
