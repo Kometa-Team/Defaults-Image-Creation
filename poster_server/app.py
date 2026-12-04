@@ -33,8 +33,11 @@ def process(store, identity):
     try:
         if json.loads(regular(folder,'request.json').read_bytes()) != item['request']:
             raise Invalid('Request identity changed')
-        result = run_process([sys.executable,'-I','-B',str(Path(__file__).with_name('worker.py')),str(folder)],
-                             cwd=folder,env=env,timeout=90)
+        # The production guard treats PWD as a password alias on POSIX. Keep
+        # the script argument fixed and relative to trusted source, rather than
+        # weakening its credential filter to admit an absolute PWD-prefixed path.
+        result = run_process([sys.executable,'-I','-B','poster_server/worker.py',str(folder)],
+                             cwd=ROOT,env=env,timeout=90)
         if result.returncode != 0:
             raise Invalid('Processing failed')
         data = regular(folder,'result.json').read_bytes()

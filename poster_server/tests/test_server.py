@@ -204,7 +204,12 @@ def test_interruption_timeout_credentials_and_single_processing(setup,monkeypatc
     identity = response.location.rsplit('/',1)[1]
     monkeypatch.setenv('GH_TOKEN','must-not-reach-worker')
     monkeypatch.setenv('GITHUB_TOKEN','must-not-reach-worker')
+    from poster_server.adapters import ROOT
+    monkeypatch.setenv('PWD',str(ROOT))
     def interrupted(argv,**kwargs):
+        from create_people_posters.people_process import secure_argv
+        assert secure_argv(argv)==argv
+        assert argv[-2]=='poster_server/worker.py' and kwargs['cwd']==ROOT
         assert 'GH_TOKEN' not in kwargs['env'] and 'GITHUB_TOKEN' not in kwargs['env']
         assert 'PEOPLE_OUTPUT_CONTRACT' not in kwargs['env'] and kwargs['timeout']==90
         assert '-I' in argv and 'worker.py' in argv[-2]
