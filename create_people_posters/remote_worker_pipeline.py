@@ -89,8 +89,8 @@ def stage_environment(work, cache):
 
 
 def run_pipeline(sources, work, cache, *, cancel_event=None):
-    from people_process import run_process
-    from people_workspaces import reject_links
+    from create_people_posters.people_process import run_process
+    from create_people_posters.people_workspaces import reject_links
 
     work, cache = Path(work).absolute(), Path(cache).absolute()
     reject_links(work)
@@ -260,7 +260,7 @@ def main():
 
 
 if __name__ == "__main__":
-    from people_process import guard_cli
+    from create_people_posters.people_process import guard_cli
 
     guard_cli()
     main()

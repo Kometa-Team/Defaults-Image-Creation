@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -178,6 +179,22 @@ def test_lease_loss_terminates_existing_guarded_subprocess(tmp_path):
     finally:
         timer.cancel()
     assert time.monotonic() - started < 8
+
+
+def test_pipeline_cli_uses_one_guard_worker_and_rejects_missing_cache(tmp_path):
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    result = subprocess.run(
+        [sys.executable, str(pipeline.ROOT / "remote_worker_pipeline.py"), "--cache", str(cache), "--check-models"],
+        capture_output=True,
+        text=True,
+        timeout=10,
+        env=dict(os.environ, PEOPLE_CONFIG_DIR=str(tmp_path)),
+    )
+    assert result.returncode != 0
+    assert "error_category=invalid_data" in result.stderr
+    assert result.stderr.count("correlation_id=") == 1
+    assert "ModuleNotFoundError" not in result.stderr
 
 
 def test_model_environment_excludes_worker_discord_publication_and_dotenv(tmp_path, monkeypatch):
