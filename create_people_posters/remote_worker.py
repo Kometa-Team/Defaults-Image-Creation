@@ -23,9 +23,9 @@ from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parent
 sys.path[:0] = [str(ROOT.parent), str(ROOT)]
-from people_diagnostics import register_secret
-from people_workspaces import reject_links
-from remote_worker_pipeline import CONTRACT, PINS, run_pipeline, sha256
+from create_people_posters.people_diagnostics import register_secret
+from create_people_posters.people_workspaces import reject_links
+from create_people_posters.remote_worker_pipeline import CONTRACT, PINS, run_pipeline, sha256
 
 MAX_IMAGE = 20 * 1024 * 1024
 MAX_SCRATCH = 2 * 1024**3
@@ -341,8 +341,8 @@ def process_lease(client, lease, scratch, cache, *, pipeline=run_pipeline):
         except BaseException as error:
             if not heartbeat.cancel.is_set():
                 try:
-                    from people_diagnostics import DiagnosticError
-                    from remote_worker_pipeline import ProcessingError
+                    from create_people_posters.people_diagnostics import DiagnosticError
+                    from create_people_posters.remote_worker_pipeline import ProcessingError
 
                     outcome = "interrupted" if isinstance(error, (KeyboardInterrupt, InterruptedError)) else "failed"
                     if isinstance(error, ProcessingError):
@@ -373,7 +373,7 @@ def main():
     parser.add_argument("--once", action="store_true")
     args = parser.parse_args()
     memory_preflight()
-    from remote_worker_pipeline import verify_cache
+    from create_people_posters.remote_worker_pipeline import verify_cache
 
     verify_cache(args.cache)
     token = credential_file(args.credential_file)
