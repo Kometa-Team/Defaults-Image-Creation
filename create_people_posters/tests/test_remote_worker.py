@@ -355,3 +355,49 @@ def test_scratch_retention_preserves_interrupted_unknown_and_latest_terminal(tmp
     assert (tmp_path / ("4" * 32 + "-1-abcdef12")).is_dir()
     assert (tmp_path / "operator-data").is_dir()
     assert not (tmp_path / ("0" * 32 + "-1-abcdef12")).exists()
+
+
+@pytest.mark.parametrize("recovered", [True, False])
+def test_existing_edge_warnings_use_only_manifest_selected_recovery_sources(tmp_path, monkeypatch, recovered):
+    from types import SimpleNamespace
+    from create_people_posters import people_process
+
+    sources = [tmp_path / "first.image", tmp_path / "second.image"]
+    for index, source in enumerate(sources):
+        source.write_bytes(str(index).encode())
+    pins = {
+        "files": {
+            "ddcolor/pytorch_model.bin": "a" * 64,
+            "rembg/models/birefnet-portrait/birefnet-portrait.onnx": "b" * 64,
+        },
+        "processing_source": "f" * 40,
+    }
+    monkeypatch.setattr(pipeline, "verify_cache", lambda cache: pins)
+    calls = []
+
+    def stage(argv, **kwargs):
+        operation = argv[argv.index("--stage") + 1]
+        work = worker.Path(argv[argv.index("--work") + 1])
+        calls.append((work.name, operation))
+        record = {}
+        if operation == "render":
+            record = {
+                "edge_issues": [] if work.name == "candidate-1" and recovered else ["top"],
+                "face_issues": [],
+                "face_check_available": False,
+            }
+            for filename in ("original.jpg", "transparent.png"):
+                (work / filename).write_bytes(work.name.encode())
+        (work / f"{operation}.json").write_text(json.dumps(record))
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(people_process, "run_process", stage)
+    # The adapter's original import spelling is kept compatible with existing
+    # script consumers; point both spellings at the same test double.
+    import people_process as script_process
+
+    monkeypatch.setattr(script_process, "run_process", stage)
+    result = pipeline.run_pipeline(sources, tmp_path / "work", tmp_path / "cache")
+    assert len(calls) == 8 and result["selected_input_sha256"] == pipeline.sha256(sources[1])
+    assert result["recovery_exhausted"] is not recovered
+    assert len(result["recovery"]) == 2 and not result["face_check_available"]
