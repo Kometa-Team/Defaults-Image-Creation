@@ -1,0 +1,33 @@
+services:
+  people-worker:
+    image: kometa-people-worker:local
+    build:
+      context: ../..
+      dockerfile: create_people_posters/worker/Dockerfile
+    user: "10001:10001"
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    cpus: "2.0"
+    mem_limit: 16g
+    memswap_limit: 16g
+    pids_limit: 128
+    restart: "no"
+    volumes:
+      - ${PEOPLE_MODEL_CACHE:?Set vetted read-only model cache}:/models:ro
+      - ${PEOPLE_WORKER_SCRATCH:?Set dedicated worker scratch}:/scratch
+    secrets:
+      - worker_credential
+    command:
+      - --origin
+      - ${PEOPLE_LOGSCAN_ORIGIN:?Set public HTTPS Logscan origin}
+      - --credential-file
+      - /run/secrets/worker_credential
+      - --cache
+      - /models
+      - --scratch
+      - /scratch
+secrets:
+  worker_credential:
+    file: ${PEOPLE_WORKER_CREDENTIAL_FILE:?Set private worker credential file}

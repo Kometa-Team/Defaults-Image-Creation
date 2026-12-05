@@ -1,0 +1,357 @@
+"""Focused worker transport, fencing and offline adapter tests; no model loads."""
+
+import copy
+import hashlib
+import json
+import os
+import socket
+import sys
+import threading
+import time
+
+import pytest
+
+from create_people_posters import remote_worker as worker
+from create_people_posters import remote_worker_pipeline as pipeline
+from create_people_posters.people_diagnostics import DiagnosticError
+from create_people_posters.people_process import run_process
+
+TOKEN = "a" * 32 + "." + "b" * 43
+
+
+@pytest.fixture
+def lease():
+    pins = json.loads(pipeline.PINS.read_text(encoding="utf-8-sig"))["files"]
+    manifest = {
+        "version": 1,
+        "job_id": "c" * 32,
+        "tmdb_id": 777,
+        "contract": pipeline.CONTRACT,
+        "models": {
+            "ddcolor": pins["ddcolor/pytorch_model.bin"],
+            "birefnet-portrait": pins["rembg/models/birefnet-portrait/birefnet-portrait.onnx"],
+        },
+        "input": {"sha256": hashlib.sha256(b"input").hexdigest(), "bytes": 5, "format": "JPEG"},
+        "targets": {
+            "original": "Kometa-Team/People-Images-1500",
+            "transparent": "Kometa-Team/People-Images-transparent-1500",
+        },
+    }
+    return {
+        "manifest": manifest,
+        "worker_id": "a" * 32,
+        "attempt": 1,
+        "lease_token": "d" * 43,
+        "manifest_sha256": hashlib.sha256(worker.canonical(manifest)).hexdigest(),
+    }
+
+
+def test_exact_lease_and_manifest_are_accepted(lease):
+    assert worker.validate_lease(lease, "a" * 32)["tmdb_id"] == 777
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "worker_id",
+        "attempt",
+        "lease_token",
+        "manifest_sha256",
+        "tmdb_id",
+        "job_id",
+        "models",
+        "targets",
+        "bytes",
+        "sha256",
+    ],
+)
+def test_wrong_identity_contract_or_source_fails_closed(lease, change):
+    altered = copy.deepcopy(lease)
+    if change in altered:
+        altered[change] = "wrong"
+    elif change in {"bytes", "sha256"}:
+        altered["manifest"]["input"][change] = -1 if change == "bytes" else "../escape"
+    else:
+        altered["manifest"][change] = "wrong"
+    if change not in lease:
+        altered["manifest_sha256"] = hashlib.sha256(worker.canonical(altered["manifest"])).hexdigest()
+    with pytest.raises(worker.ProtocolError):
+        worker.validate_lease(altered, "a" * 32)
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "http://example.com",
+        "https://127.0.0.1",
+        "https://[::1]",
+        "https://10.0.0.1",
+        "https://u:p@example.com",
+        "https://example.com/path",
+        "https://example.com:444",
+        "https://example.com?url=private",
+    ],
+)
+def test_nonpublic_or_ambiguous_origins_are_rejected(origin):
+    with pytest.raises(ValueError):
+        worker.Client(origin, TOKEN)
+
+
+def test_mixed_public_private_dns_answers_are_rejected(monkeypatch):
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda *args, **kwargs: [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", (address, 443)) for address in ("1.1.1.1", "192.168.1.1")
+        ],
+    )
+    with pytest.raises(worker.ProtocolError, match="public"):
+        worker.PublicTLS("example.com").connect()
+
+
+@pytest.mark.parametrize("status", [301, 302, 307, 401, 403, 409, 503])
+def test_redirects_revocation_stale_and_server_errors_are_not_followed(monkeypatch, status):
+    class Connection:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def request(self, *args, **kwargs):
+            pass
+
+        def getresponse(self):
+            return type("Response", (), {"status": status})()
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(worker, "PublicTLS", Connection)
+    with pytest.raises(worker.ProtocolError, match=str(status)):
+        worker.Client("https://example.com", TOKEN).json("/api/people-worker/lease", {})
+
+
+def test_no_arbitrary_api_routes_or_urls():
+    client = worker.Client("https://example.com", TOKEN)
+    for route in (
+        "https://evil.com",
+        "/api/people-worker/jobs/../../admin",
+        "/api/people/tmdb-777/claim",
+        "/api/people-worker/lease?url=http://private",
+    ):
+        with pytest.raises(ValueError):
+            client.request("GET", route)
+
+
+def test_credential_is_private_regular_and_not_logged(tmp_path):
+    path = tmp_path / "credential"
+    path.write_text(TOKEN)
+    path.chmod(0o600)
+    assert worker.credential_file(path) == TOKEN
+    path.write_text("invalid credential")
+    with pytest.raises(ValueError):
+        worker.credential_file(path)
+    if os.name == "posix":
+        path.write_text(TOKEN)
+        path.chmod(0o644)
+        with pytest.raises(ValueError):
+            worker.credential_file(path)
+
+
+def test_short_or_uncertain_heartbeat_never_authorizes_processing(lease):
+    class Client:
+        def json(self, *args, **kwargs):
+            return {"lease_seconds": 10}
+
+    with pytest.raises(worker.ProtocolError, match="lifetime"), worker.Heartbeat(Client(), lease):
+        pytest.fail("An almost-expired lease started work")
+
+
+def test_lease_loss_terminates_existing_guarded_subprocess(tmp_path):
+    cancel = threading.Event()
+    timer = threading.Timer(0.4, cancel.set)
+    timer.start()
+    started = time.monotonic()
+    try:
+        with pytest.raises(DiagnosticError):
+            run_process(
+                [sys.executable, "-c", "import time; time.sleep(30)"], cwd=tmp_path, cancel_event=cancel, timeout=15
+            )
+    finally:
+        timer.cancel()
+    assert time.monotonic() - started < 8
+
+
+def test_model_environment_excludes_worker_discord_publication_and_dotenv(tmp_path, monkeypatch):
+    monkeypatch.setenv("GITHUB_TOKEN", "private-fixture")
+    monkeypatch.setenv("DISCORD_BOT_TOKEN", "private-fixture")
+    monkeypatch.setenv("PEOPLE_WORKER_TOKEN", "private-fixture")
+    monkeypatch.setenv("PYTHONPATH", "untrusted-import-path")
+    env = pipeline.stage_environment(tmp_path, tmp_path / "cache")
+    assert not any(key in env for key in ("GITHUB_TOKEN", "DISCORD_BOT_TOKEN", "PEOPLE_WORKER_TOKEN", "PYTHONPATH"))
+    assert env["COLORIZE_DEVICE"] == "cpu" and env["PEOPLE_OUTPUT_CONTRACT"] == pipeline.CONTRACT
+
+
+def test_cache_tamper_and_unlisted_executable_sources_rejected(tmp_path, monkeypatch):
+    cache = tmp_path / "cache"
+    vendor = cache / "vendor" / "DDColor"
+    vendor.mkdir(parents=True)
+    paths = {"vendor/DDColor/model.py": b"trusted code", "ddcolor/pytorch_model.bin": b"trusted weights"}
+    for relative, content in paths.items():
+        path = cache / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+    pins = tmp_path / "pins.json"
+    pins.write_text(json.dumps({"files": {key: hashlib.sha256(value).hexdigest() for key, value in paths.items()}}))
+    monkeypatch.setattr(pipeline, "PINS", pins)
+    pipeline.verify_cache(cache)
+    (vendor / "extra.py").write_text("unreviewed")
+    with pytest.raises(ValueError):
+        pipeline.verify_cache(cache)
+    (vendor / "extra.py").unlink()
+    (vendor / "model.py").write_text("tampered")
+    with pytest.raises(ValueError, match="identity"):
+        pipeline.verify_cache(cache)
+
+
+def test_cache_symlink_substitution_rejected(tmp_path, monkeypatch):
+    target, link = tmp_path / "target", tmp_path / "link"
+    target.mkdir()
+    try:
+        link.symlink_to(target, target_is_directory=True)
+    except OSError as error:
+        if os.name == "nt" and getattr(error, "winerror", None) == 1314:
+            pytest.skip("Windows symlink privilege unavailable; native Linux exercises this case")
+        raise
+    with pytest.raises(ValueError, match="Symlink"):
+        pipeline.verify_cache(link)
+
+
+def test_small_memory_allocation_rejected(monkeypatch):
+    import psutil
+
+    monkeypatch.setattr(psutil, "virtual_memory", lambda: type("Memory", (), {"total": 4 * 1024**3})())
+    with pytest.raises(ValueError, match="10 GiB"):
+        worker.memory_preflight()
+
+
+class FakeClient:
+    token = TOKEN
+
+    def __init__(self, lease):
+        self.lease, self.uploads, self.failures = lease, [], []
+
+    def json(self, route, value, **kwargs):
+        if route.endswith("/heartbeat"):
+            return {"lease_seconds": 300}
+        self.failures.append(value)
+        return {"recorded": True}
+
+    def request(self, method, route, **kwargs):
+        if method == "GET":
+            return b"input"
+        self.uploads.append(kwargs["body"])
+        if len(self.uploads) == 1:
+            raise worker.ProtocolError("Lost upload acknowledgement")
+        return b'{"approved":false,"published":false}'
+
+
+def test_upload_retry_is_identical_and_never_claims_approval(tmp_path, lease):
+    client = FakeClient(lease)
+
+    def process(sources, work, cache, **kwargs):
+        assert sources[0].read_bytes() == b"input"
+        work.mkdir()
+        (work / "original.jpg").write_bytes(b"jpeg-fixture")
+        (work / "transparent.png").write_bytes(b"png-fixture")
+        return {
+            "contract": pipeline.CONTRACT,
+            "models": lease["manifest"]["models"],
+            "selected_input_sha256": lease["manifest"]["input"]["sha256"],
+        }
+
+    assert worker.process_lease(client, lease, tmp_path / "scratch", tmp_path / "cache", pipeline=process) == "c" * 32
+    assert client.uploads[0] == client.uploads[1] and not client.failures
+    assert len(list((tmp_path / "scratch").glob("*/acknowledged.json"))) == 1
+
+
+def test_input_tamper_never_reaches_models(tmp_path, lease):
+    client = FakeClient(lease)
+    lease["manifest"]["input"]["sha256"] = "0" * 64
+    lease["manifest_sha256"] = hashlib.sha256(worker.canonical(lease["manifest"])).hexdigest()
+    with pytest.raises(ValueError, match="hash"):
+        worker.process_lease(
+            client,
+            lease,
+            tmp_path / "scratch",
+            tmp_path / "cache",
+            pipeline=lambda *args, **kwargs: pytest.fail("Tampered input processed"),
+        )
+    assert client.failures == [{"outcome": "failed"}] and not client.uploads
+
+
+def test_revocation_or_failed_heartbeat_cancels_active_processing(lease, monkeypatch):
+    class Client:
+        calls = 0
+
+        def json(self, *args, **kwargs):
+            self.calls += 1
+            if self.calls == 1:
+                return {"lease_seconds": 300}
+            raise worker.ProtocolError("Revoked or unavailable")
+
+    monkeypatch.setattr(worker, "HEARTBEAT_INTERVAL", 0.01)
+    with worker.Heartbeat(Client(), lease) as heartbeat:
+        assert heartbeat.cancel.wait(2)
+
+
+@pytest.mark.parametrize("outcome", ["oom", "invalid_output", "interrupted"])
+def test_failure_classification_is_bounded_and_preserves_terminal_state(tmp_path, lease, outcome):
+    client = FakeClient(lease)
+
+    def fail(*args, **kwargs):
+        if outcome == "interrupted":
+            raise InterruptedError("fixture")
+        raise pipeline.ProcessingError("rembg", -9 if outcome == "oom" else 1)
+
+    with pytest.raises((InterruptedError, pipeline.ProcessingError)):
+        worker.process_lease(client, lease, tmp_path / "scratch", tmp_path / "cache", pipeline=fail)
+    assert client.failures == [{"outcome": outcome}]
+    assert len(list((tmp_path / "scratch").glob("*/acknowledged.json"))) == 1
+
+
+def test_transport_response_size_is_bounded(monkeypatch):
+    class Response:
+        status = 200
+
+        def read(self, length):
+            return b"x" * length
+
+    class Connection:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def request(self, *args, **kwargs):
+            pass
+
+        def getresponse(self):
+            return Response()
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(worker, "PublicTLS", Connection)
+    with pytest.raises(worker.ProtocolError, match="bound"):
+        worker.Client("https://example.com", TOKEN).request("POST", "/api/people-worker/lease", limit=100)
+
+
+def test_scratch_retention_preserves_interrupted_unknown_and_latest_terminal(tmp_path):
+    for index in range(5):
+        run = tmp_path / (str(index) * 32 + "-1-abcdef12")
+        run.mkdir()
+        if index != 4:
+            (run / "acknowledged.json").write_text('{"worker_owned_terminal":true}')
+        os.utime(run, (index + 1, index + 1))
+    (tmp_path / "operator-data").mkdir()
+    worker.prepare_scratch(tmp_path)
+    assert (tmp_path / ("4" * 32 + "-1-abcdef12")).is_dir()
+    assert (tmp_path / "operator-data").is_dir()
+    assert not (tmp_path / ("0" * 32 + "-1-abcdef12")).exists()
