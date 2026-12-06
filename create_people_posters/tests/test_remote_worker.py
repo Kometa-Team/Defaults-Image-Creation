@@ -58,6 +58,24 @@ def test_held_authorization_preserves_server_poll_delay():
             worker.polling_delay({"retry_after": invalid})
 
 
+@pytest.mark.parametrize("stage,reason,failed", [("ddcolor", "noncolor", "color"), ("rembg", "invalid_alpha", "alpha")])
+def test_v2_quality_failure_is_candidate_rejection(tmp_path, monkeypatch, stage, reason, failed):
+    from types import SimpleNamespace
+    from create_people_posters import people_process
+    source = tmp_path / "source.jpg"
+    source.write_bytes(b"source")
+    monkeypatch.setattr(pipeline, "verify_cache", lambda cache: {"files": {}})
+    def fake_process(argv, **kwargs):
+        operation = argv[argv.index("--stage") + 1]
+        work = worker.Path(argv[argv.index("--work") + 1])
+        (work / f"{operation}.json").write_text(json.dumps({"quality_failure": reason} if operation == stage else {}))
+        return SimpleNamespace(returncode=0)
+    monkeypatch.setattr(people_process, "run_process", fake_process)
+    with pytest.raises(pipeline.CandidateRejected) as failure:
+        pipeline.run_pipeline([source], tmp_path / "work", tmp_path / "cache", quality_evidence=True)
+    assert failure.value.reason == reason and failure.value.qa[failed] == "failed"
+
+
 @pytest.mark.parametrize(
     "change",
     [

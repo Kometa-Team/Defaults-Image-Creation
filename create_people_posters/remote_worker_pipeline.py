@@ -24,6 +24,12 @@ class ProcessingError(RuntimeError):
         super().__init__("CPU processing stage failed: " + operation)
 
 
+class CandidateRejected(ValueError):
+    def __init__(self, reason, qa, details=None):
+        self.reason, self.qa, self.details = reason, qa, details or {}
+        super().__init__("No source passed the required edge checks")
+
+
 def sha256(path):
     with Path(path).open("rb") as handle:
         return hashlib.file_digest(handle, "sha256").hexdigest()
@@ -88,7 +94,7 @@ def stage_environment(work, cache):
     return env
 
 
-def run_pipeline(sources, work, cache, *, cancel_event=None):
+def run_pipeline(sources, work, cache, *, cancel_event=None, quality_evidence=False):
     from create_people_posters.people_process import run_process
     from create_people_posters.people_workspaces import reject_links
 
@@ -127,6 +133,7 @@ def run_pipeline(sources, work, cache, *, cancel_event=None):
                     str(candidate),
                     "--cache",
                     str(cache),
+                    *(["--quality-evidence"] if quality_evidence else []),
                 ],
                 env=env,
                 cwd=work,
@@ -136,6 +143,13 @@ def run_pipeline(sources, work, cache, *, cancel_event=None):
             if result.returncode:
                 raise ProcessingError(operation, result.returncode)
             record = json.loads((candidate / f"{operation}.json").read_text(encoding="utf8"))
+            if quality_evidence and record.get("quality_failure"):
+                reason = record["quality_failure"]
+                qa = dict.fromkeys(("head_chop", "color", "alpha", "face_crop"), "unavailable")
+                qa["color" if reason == "noncolor" else "alpha"] = "failed"
+                if reason == "invalid_alpha":
+                    qa["color"] = "passed"
+                raise CandidateRejected(reason, qa)
             stages.append({"operation": operation, "seconds": time.monotonic() - started, **record})
         final = stages[-1]
         history.append({"source_sha256": sha256(source), "stages": stages, "edge_issues": final["edge_issues"]})
@@ -158,7 +172,9 @@ def run_pipeline(sources, work, cache, *, cancel_event=None):
                 "face_issues": final["face_issues"],
                 "edge_issues": final["edge_issues"],
             }
-    raise ValueError("No source passed the required edge checks")
+    raise CandidateRejected("head_chop", {"head_chop": "failed", "color": "passed", "alpha": "passed",
+                                         "face_crop": "unavailable" if not final["face_check_available"] else
+                                         ("failed" if final["face_issues"] else "passed")}, final)
 
 
 def offline_stage(args):
@@ -192,7 +208,9 @@ def offline_stage(args):
         else:
             shutil.copyfile(work / "normalized.jpg", work / "colorized.jpg")
         if not valid_output(work / "colorized.jpg", (1000, 1500)) or noncolor_summary(work / "colorized.jpg"):
-            raise ValueError("Existing color validation rejected the original")
+            if not args.quality_evidence:
+                raise ValueError("Existing color validation rejected the original")
+            record["quality_failure"] = "noncolor"
         record["colorization_skipped"] = not needed
     elif args.stage == "rembg":
         from recover_edge_chops import local_candidate
@@ -200,19 +218,28 @@ def offline_stage(args):
 
         remover = LocalRemover(Settings(home=cache / "rembg", device="cpu"))
         try:
-            local_candidate(
-                SimpleNamespace(local_work_root=work, local_remover=remover),
-                work / "colorized.jpg",
-                work / "cutout.png",
-            )
-            record["validation"] = validate_output(work / "cutout.png", (1000, 1500))
-            record["model_sha256"] = remover.model_sha256
+            try:
+                local_candidate(
+                    SimpleNamespace(local_work_root=work, local_remover=remover),
+                    work / "colorized.jpg",
+                    work / "cutout.png",
+                )
+                record["validation"] = validate_output(work / "cutout.png", (1000, 1500))
+                record["model_sha256"] = remover.model_sha256
+            except RuntimeError as error:
+                cause = error.__cause__
+                failure = getattr(cause, "_people_failure", None)
+                if not (args.quality_evidence and isinstance(cause, ValueError)
+                        and getattr(failure, "record", {}).get("operation") == "output_validation"):
+                    raise
+                record["quality_failure"] = "invalid_alpha"
         finally:
             remover.close()
     else:
         from create_people_poster import output_path, render_batch
         from edge_chop import detect_edge_chops
         from face_crop import detect_face_crop_issues
+        from recover_edge_chops import noncolor_summary
         from remove_bg_birefnet import validate_output
 
         config = work / "render"
@@ -228,16 +255,27 @@ def offline_stage(args):
             raise ValueError("Existing source-only renderer rejected the pair")
         for kind, extension in (("original", ".jpg"), ("transparent", ".png")):
             shutil.copyfile(output_path(config / "people_dirs", kind, name, extension), work / (kind + extension))
-        validate_output(work / "transparent.png", (1000, 1500))
+        try:
+            validate_output(work / "transparent.png", (1000, 1500))
+        except ValueError:
+            if not args.quality_evidence:
+                raise
+            (work / "render.json").write_text(json.dumps({"quality_failure": "invalid_alpha"}), encoding="utf8")
+            return
         with Image.open(work / "original.jpg") as image:
             if image.format != "JPEG" or image.mode != "RGB" or image.size != (1000, 1500):
                 raise ValueError("Invalid original output")
+        if args.quality_evidence and noncolor_summary(work / "original.jpg"):
+            (work / "render.json").write_text(json.dumps({"quality_failure": "noncolor"}), encoding="utf8")
+            return
+        raw_edge = detect_edge_chops(work / "cutout.png")
         edge = detect_edge_chops(work / "transparent.png")
-        if edge.error:
+        if raw_edge.error or edge.error:
             raise ValueError("Existing edge validation failed")
         face = detect_face_crop_issues(work / "transparent.png")
         record.update(
-            edge_issues=list(edge.issues), face_issues=list(face.issues), face_check_available=not bool(face.error)
+            edge_issues=list(dict.fromkeys([*raw_edge.issues, *edge.issues])),
+            face_issues=list(face.issues), face_check_available=not bool(face.error)
         )
     (work / f"{args.stage}.json").write_text(json.dumps(record), encoding="utf8")
 
@@ -249,6 +287,7 @@ def main():
     parser.add_argument("--work", type=Path)
     parser.add_argument("--cache", type=Path, required=True)
     parser.add_argument("--check-models", action="store_true")
+    parser.add_argument("--quality-evidence", action="store_true")
     args = parser.parse_args()
     if args.check_models:
         verify_cache(args.cache)

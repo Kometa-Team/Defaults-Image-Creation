@@ -27,6 +27,7 @@ from create_people_posters.people_diagnostics import register_secret
 from create_people_posters.people_workspaces import reject_links
 from create_people_posters.remote_worker_pipeline import CONTRACT, PINS, run_pipeline, sha256
 from create_people_posters.worker_lease_gate import lease_gate
+from create_people_posters.remote_worker_v2_contract import validate_v2_lease
 
 MAX_IMAGE = 20 * 1024 * 1024
 MAX_SCRATCH = 2 * 1024**3
@@ -293,7 +294,126 @@ def multipart(outputs, evidence):
     return b"".join(parts), "multipart/form-data; boundary=" + boundary
 
 
-def process_lease(client, lease, scratch, cache, *, pipeline=run_pipeline):
+def process_v2_lease(client, lease, scratch, cache, *, pipeline=run_pipeline, tmdb_key=None):
+    from create_people_posters.remote_worker_pipeline import CandidateRejected
+    from create_people_posters.remote_worker_tmdb import DiscoveryError, discover, register_and_fetch
+
+    pins = json.loads(PINS.read_text(encoding="utf-8-sig"))["files"]
+    models = {"ddcolor": pins["ddcolor/pytorch_model.bin"],
+              "birefnet-portrait": pins["rembg/models/birefnet-portrait/birefnet-portrait.onnx"]}
+    targets = {"original": "Kometa-Team/People-Images-1500", "transparent": "Kometa-Team/People-Images-transparent-1500"}
+    try:
+        manifest = validate_v2_lease(lease, client.token.split(".")[0], models, CONTRACT, targets)
+    except ValueError:
+        raise ProtocolError("Lease identity, source or processing contract mismatch") from None
+    register_secret(lease["lease_token"])
+    job = manifest["job_id"]
+    root = f"/api/people-worker/jobs/{job}"
+    run = prepare_scratch(scratch) / f"{job}-{lease['attempt']}-{secrets.token_hex(4)}"
+    run.mkdir(mode=0o700)
+    end = time.monotonic() + 1650
+    acknowledged = False
+    with Heartbeat(client, lease) as heartbeat:
+        def check():
+            if heartbeat.cancel.is_set():
+                raise InterruptedError("Lease was fenced")
+
+        try:
+            check()
+            sources = json.loads(client.request("GET", root + "/candidates", lease=lease))["sources"]
+            initial = [manifest["input"], *manifest["alternates"]]
+            if (not isinstance(sources, list) or not len(initial) <= len(sources) <= manifest["processing_policy"]["max_candidates"]
+                    or any(sources[i].get("sha256") != item["sha256"] for i, item in enumerate(initial))):
+                raise ProtocolError("Candidate list mismatch")
+            evaluations, candidate_details, selected, outputs = [], [], None, {}
+            index = 0
+            discovery_paths = None
+            incomplete = False
+            while True:
+                check()
+                if index >= len(sources):
+                    if manifest["processing_policy"]["mode"] == "strict_source" or len(sources) >= 13:
+                        break
+                    if not tmdb_key or time.monotonic() >= end:
+                        incomplete = True
+                        break
+                    try:
+                        if discovery_paths is None:
+                            discovery_paths = iter(discover(manifest["tmdb_id"], tmdb_key))
+                        path = next(discovery_paths, None)
+                        if path is None:
+                            break
+                        check()
+                        found, source, _ = register_and_fetch(client, lease, path)
+                        check()
+                        if found < len(sources):
+                            continue
+                        if found != len(sources):
+                            raise ProtocolError("Candidate order mismatch")
+                        sources.append(source)
+                    except DiscoveryError:
+                        incomplete = True
+                        break
+                source = sources[index]
+                check()
+                if time.monotonic() >= end:
+                    evaluations.append({"source_sha256": source["sha256"], "decision": "rejected", "reason": "qa_unavailable",
+                                        "qa": dict.fromkeys(("head_chop", "color", "alpha", "face_crop"), "unavailable")})
+                    candidate_details.append({"source_sha256": source["sha256"], "detail": "deadline"})
+                    incomplete = True
+                    index += 1
+                    continue
+                data = client.request("GET", root + f"/inputs/{index}", lease=lease, limit=MAX_IMAGE)
+                if len(data) != source["bytes"] or hashlib.sha256(data).hexdigest() != source["sha256"]:
+                    raise ProtocolError("Immutable input hash mismatch")
+                path = run / f"input-{index}.image"
+                path.write_bytes(data)
+                work = run / f"processing-{index}"
+                try:
+                    options = {"cancel_event": heartbeat.cancel}
+                    if pipeline is run_pipeline:
+                        options["quality_evidence"] = True
+                    result = pipeline([path], work, cache, **options)
+                    face = "unavailable" if not result["face_check_available"] else ("failed" if result["face_issues"] else "passed")
+                    qa = {"head_chop": "passed", "color": "passed", "alpha": "passed", "face_crop": face}
+                    evaluations.append({"source_sha256": source["sha256"], "decision": "accepted", "reason": "qa_passed", "qa": qa})
+                    candidate_details.append({"source_sha256": source["sha256"], "processing": result})
+                    selected = source["sha256"]
+                    outputs = {kind: work / filename for kind, filename in (("original", "original.jpg"), ("transparent", "transparent.png"))}
+                    break
+                except CandidateRejected as rejected:
+                    evaluations.append({"source_sha256": source["sha256"], "decision": "rejected", "reason": rejected.reason, "qa": rejected.qa})
+                    candidate_details.append({"source_sha256": source["sha256"], "processing": rejected.details})
+                index += 1
+            check()
+            evidence = {"job_id": job, "attempt": lease["attempt"], "tmdb_id": manifest["tmdb_id"],
+                        "input_sha256": manifest["input"]["sha256"], "manifest_sha256": lease["manifest_sha256"],
+                        "contract": CONTRACT, "models": models, "selected_input_sha256": selected,
+                        "processing_outcome": "succeeded" if selected else ("requires_review" if incomplete else "exhausted"),
+                        "candidate_evaluations": evaluations, "candidate_details": candidate_details,
+                        "output_sha256": {key: sha256(value) for key, value in outputs.items()}}
+            body, content_type = multipart(outputs, evidence)
+            for attempt in range(2):
+                check()
+                try:
+                    response = json.loads(client.request("POST", root + "/result", lease=lease, body=body, content_type=content_type))
+                    if response.get("approved") is not False or response.get("published") is not False:
+                        raise ProtocolError("Unexpected publication authority in result")
+                    acknowledged = True
+                    break
+                except ProtocolError:
+                    check()
+                    if attempt:
+                        raise
+        finally:
+            if acknowledged:
+                (run / "acknowledged.json").write_bytes(canonical({"worker_owned_terminal": True, "job_id": job, "attempt": lease["attempt"]}))
+    return job
+
+
+def process_lease(client, lease, scratch, cache, *, pipeline=run_pipeline, tmdb_key=None):
+    if lease.get("manifest", {}).get("version") == 2:
+        return process_v2_lease(client, lease, scratch, cache, pipeline=pipeline, tmdb_key=tmdb_key)
     manifest = validate_lease(lease, client.token.split(".")[0])
     job = manifest["job_id"]
     run = prepare_scratch(scratch) / f"{job}-{lease['attempt']}-{secrets.token_hex(4)}"
@@ -380,6 +500,7 @@ def main():
     parser.add_argument("--cache", type=Path, required=True)
     parser.add_argument("--scratch", type=Path, required=True)
     parser.add_argument("--control-dir", type=Path)
+    parser.add_argument("--tmdb-key-file", type=Path)
     parser.add_argument("--once", action="store_true")
     args = parser.parse_args()
     memory_preflight()
@@ -387,6 +508,15 @@ def main():
 
     verify_cache(args.cache)
     token = credential_file(args.credential_file)
+    tmdb_key = None
+    if args.tmdb_key_file:
+        path = args.tmdb_key_file.absolute()
+        reject_links(path)
+        info = path.stat()
+        if not stat.S_ISREG(info.st_mode) or info.st_size > 512 or (os.name == "posix" and info.st_mode & 0o077):
+            raise ValueError("TMDb credential must be a private regular file")
+        tmdb_key = path.read_text(encoding="ascii").strip()
+        register_secret(tmdb_key)
     client = Client(args.origin, token)
     failures = 0
     while True:
@@ -398,7 +528,7 @@ def main():
                     response = client.json("/api/people-worker/lease", {})
                     delay = polling_delay(response)
                     if response.get("lease") is not None:
-                        process_lease(client, response["lease"], args.scratch, args.cache)
+                        process_lease(client, response["lease"], args.scratch, args.cache, tmdb_key=tmdb_key)
                         print("People processing recorded; not approved or published", flush=True)
             failures = 0
         except KeyboardInterrupt:
