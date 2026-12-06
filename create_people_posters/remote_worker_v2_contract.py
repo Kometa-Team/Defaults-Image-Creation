@@ -1,8 +1,4 @@
-"""Fail-closed validation of the Logscan v2 immutable processing policy.
-
-This validator does not enable v2 polling. The worker must not accept a v2
-lease until candidate processing and v2 result handling are implemented.
-"""
+"""Fail-closed validation of the Logscan v2 immutable processing policy."""
 
 import hashlib
 import json
