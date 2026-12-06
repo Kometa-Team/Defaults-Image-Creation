@@ -58,6 +58,15 @@ def test_held_authorization_preserves_server_poll_delay():
             worker.polling_delay({"retry_after": invalid})
 
 
+def test_processing_budget_stops_running_subprocess(tmp_path):
+    cancel = threading.Event()
+    with worker.ProcessingBudget(cancel, time.monotonic() + 0.4) as budget:
+        with pytest.raises(DiagnosticError):
+            run_process([sys.executable, "-c", "import time; time.sleep(30)"], cwd=tmp_path,
+                        cancel_event=budget.cancel, timeout=10)
+        assert budget.expired.is_set() and not cancel.is_set()
+
+
 @pytest.mark.parametrize("stage,reason,failed", [("ddcolor", "noncolor", "color"), ("rembg", "invalid_alpha", "alpha")])
 def test_v2_quality_failure_is_candidate_rejection(tmp_path, monkeypatch, stage, reason, failed):
     from types import SimpleNamespace
@@ -206,11 +215,13 @@ def test_lease_loss_terminates_existing_guarded_subprocess(tmp_path):
     assert time.monotonic() - started < 8
 
 
-def test_pipeline_cli_uses_one_guard_worker_and_rejects_missing_cache(tmp_path):
+@pytest.mark.parametrize("relative", [False, True])
+def test_pipeline_cli_uses_one_guard_worker_and_rejects_missing_cache(tmp_path, relative):
     cache = tmp_path / "cache"
     cache.mkdir()
     result = subprocess.run(
-        [sys.executable, str(pipeline.ROOT / "remote_worker_pipeline.py"), "--cache", str(cache), "--check-models"],
+        [sys.executable, "create_people_posters/remote_worker_pipeline.py" if relative else str(pipeline.ROOT / "remote_worker_pipeline.py"), "--cache", str(cache), "--check-models"],
+        cwd=pipeline.ROOT.parent,
         capture_output=True,
         text=True,
         timeout=10,

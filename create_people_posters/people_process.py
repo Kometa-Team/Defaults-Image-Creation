@@ -26,7 +26,11 @@ def guard_cli():
     config = Path(os.getenv("PEOPLE_CONFIG_DIR") or ROOT / "config")
     path = config / ".env"
     if path.is_file():register_environment(dotenv_values(path))
-    result = run_process([sys.executable, *sys.argv], cwd=Path.cwd(), tee=True)
+    # Resolve a relative script against the caller's working directory before
+    # secure_argv maps repository CLIs through the guarded worker. Otherwise a
+    # relative path containing the package directory is joined to ROOT twice.
+    script = str(Path(sys.argv[0]).absolute())
+    result = run_process([sys.executable, script, *sys.argv[1:]], cwd=Path.cwd(), tee=True)
     raise SystemExit(result.returncode)
 
 

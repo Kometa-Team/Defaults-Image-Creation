@@ -227,6 +227,32 @@ class Heartbeat:
         self.thread.join(timeout=25)
 
 
+class ProcessingBudget:
+    """Stop a model subprocess early while preserving time for a review result."""
+
+    def __init__(self, heartbeat_cancel, deadline):
+        self.heartbeat_cancel, self.deadline = heartbeat_cancel, deadline
+        self.cancel, self.expired, self.stop = threading.Event(), threading.Event(), threading.Event()
+
+    def __enter__(self):
+        def watch():
+            while not self.stop.wait(0.1):
+                if self.heartbeat_cancel.is_set():
+                    self.cancel.set()
+                    return
+                if time.monotonic() >= self.deadline:
+                    self.expired.set()
+                    self.cancel.set()
+                    return
+        self.thread = threading.Thread(target=watch, daemon=True)
+        self.thread.start()
+        return self
+
+    def __exit__(self, *args):
+        self.stop.set()
+        self.thread.join(timeout=1)
+
+
 def memory_preflight():
     import psutil
 
@@ -311,7 +337,13 @@ def process_v2_lease(client, lease, scratch, cache, *, pipeline=run_pipeline, tm
     root = f"/api/people-worker/jobs/{job}"
     run = prepare_scratch(scratch) / f"{job}-{lease['attempt']}-{secrets.token_hex(4)}"
     run.mkdir(mode=0o700)
-    end = time.monotonic() + 1650
+    expires = lease.get("expires_at")
+    if type(expires) not in (int, float) or not 0 < expires - time.time() <= 300:
+        raise ProtocolError("Invalid or expired initial lease")
+    # Logscan sets the initial expiry to attempt start + 300 s. Reserve four
+    # minutes for terminating a subprocess, bounded in-flight discovery,
+    # collecting evidence and retrying the result upload.
+    end = time.monotonic() + min(300, expires - time.time()) + 1260
     acknowledged = False
     with Heartbeat(client, lease) as heartbeat:
         def check():
@@ -370,10 +402,29 @@ def process_v2_lease(client, lease, scratch, cache, *, pipeline=run_pipeline, tm
                 path.write_bytes(data)
                 work = run / f"processing-{index}"
                 try:
-                    options = {"cancel_event": heartbeat.cancel}
-                    if pipeline is run_pipeline:
-                        options["quality_evidence"] = True
-                    result = pipeline([path], work, cache, **options)
+                    from create_people_posters.people_diagnostics import DiagnosticError
+                    with ProcessingBudget(heartbeat.cancel, end) as budget:
+                        options = {"cancel_event": budget.cancel}
+                        if pipeline is run_pipeline:
+                            options["quality_evidence"] = True
+                        try:
+                            result = pipeline([path], work, cache, **options)
+                        except DiagnosticError:
+                            if not budget.expired.is_set() or heartbeat.cancel.is_set():
+                                raise
+                            result = None
+                        if budget.cancel.is_set() and not budget.expired.is_set():
+                            raise InterruptedError("Lease was fenced")
+                        if budget.expired.is_set() or time.monotonic() >= end:
+                            result = None
+                    check()
+                    if result is None:
+                        evaluations.append({"source_sha256": source["sha256"], "decision": "rejected", "reason": "qa_unavailable",
+                                            "qa": dict.fromkeys(("head_chop", "color", "alpha", "face_crop"), "unavailable")})
+                        candidate_details.append({"source_sha256": source["sha256"], "detail": "deadline"})
+                        incomplete = True
+                        index += 1
+                        continue
                     face = "unavailable" if not result["face_check_available"] else ("failed" if result["face_issues"] else "passed")
                     qa = {"head_chop": "passed", "color": "passed", "alpha": "passed", "face_crop": face}
                     evaluations.append({"source_sha256": source["sha256"], "decision": "accepted", "reason": "qa_passed", "qa": qa})

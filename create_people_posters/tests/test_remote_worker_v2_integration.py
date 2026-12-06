@@ -5,6 +5,7 @@ import io
 import json
 import os
 import sys
+import time
 import types
 from email.parser import BytesParser
 from email.policy import default
@@ -98,7 +99,7 @@ def lease_and_client(server, mode="automatic_recovery"):
                                       "discovery": "tmdb_person_profiles", "qa_checks": ["alpha", "color", "face_crop", "head_chop"],
                                       "required_qa": ["alpha", "color", "head_chop"]}}
     lease = {"manifest": manifest, "manifest_sha256": hashlib.sha256(worker.canonical(manifest)).hexdigest(),
-             "worker_id": "a" * 32, "lease_token": "d" * 43, "attempt": 1}
+             "worker_id": "a" * 32, "lease_token": "d" * 43, "attempt": 1, "expires_at": time.time() + 300}
     return lease, ServerClient(server[0], lease, sources, data)
 
 
@@ -192,3 +193,107 @@ def test_all_verified_candidates_rejected_without_outputs(server, tmp_path, monk
     assert evidence["processing_outcome"] == "exhausted"
     assert len(evidence["candidate_evaluations"]) == 2
     assert "original" not in parts and "transparent" not in parts
+
+
+def test_stage_budget_exhaustion_yields_review_before_lease_expiry(server, tmp_path, monkeypatch):
+    import threading
+    lease, client = lease_and_client(server)
+    class ImmediateBudget:
+        def __init__(self, *args):
+            self.expired, self.cancel = threading.Event(), threading.Event()
+            self.expired.set()
+            self.cancel.set()
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+    monkeypatch.setattr(worker, "ProcessingBudget", ImmediateBudget)
+    def processing(sources, work, cache, **kwargs):
+        png_jpeg_outputs(work)
+        return {"face_check_available": False, "face_issues": []}
+    worker.process_lease(client, lease, tmp_path / "scratch", tmp_path / "cache", pipeline=processing)
+    evidence, parts, _ = client.results[0]
+    assert evidence["processing_outcome"] == "requires_review"
+    assert evidence["candidate_evaluations"][0]["reason"] == "qa_unavailable"
+    assert "original" not in parts and "transparent" not in parts
+
+
+def test_expired_initial_lease_cannot_process_or_upload(server, tmp_path):
+    lease, client = lease_and_client(server)
+    lease["expires_at"] = time.time() - 1
+    with pytest.raises(worker.ProtocolError, match="expired"):
+        worker.process_lease(client, lease, tmp_path / "scratch", tmp_path / "cache",
+                             pipeline=lambda *args, **kwargs: pytest.fail("expired lease processed"))
+    assert not client.results
+
+
+def test_result_retry_is_identical_after_lost_acknowledgement(server, tmp_path, monkeypatch):
+    lease, client = lease_and_client(server)
+    real = client.request
+    payloads = []
+    def request(method, path, **kwargs):
+        if path.endswith("/result"):
+            payloads.append(kwargs["body"])
+            if len(payloads) == 1:
+                real(method, path, **kwargs)  # Server commits; only the acknowledgement is lost.
+                raise worker.ProtocolError("simulated transport loss")
+        return real(method, path, **kwargs)
+    monkeypatch.setattr(client, "request", request)
+    def process(sources, work, cache, **kwargs):
+        png_jpeg_outputs(work)
+        return {"face_check_available": False, "face_issues": []}
+    worker.process_lease(client, lease, tmp_path / "scratch", tmp_path / "cache", pipeline=process)
+    assert len(payloads) == 2 and payloads[0] == payloads[1] and len(client.results) == 2
+    assert client.results[0][2]["revision"] == client.results[1][2]["revision"]
+
+
+def test_real_server_fences_expired_attempt(server):
+    store_cls, error = server
+    token = "d" * 43
+    row = {"worker": "a" * 32, "token": hashlib.sha256(token.encode()).hexdigest(),
+           "status": "leased", "expires": time.time() - 1, "started": time.time() - 301}
+    class Cursor:
+        def fetchone(self): return row
+    class DB:
+        def execute(self, *args): return Cursor()
+    class Store:
+        def worker(self, db, credential): return {"id": "a" * 32}
+    with pytest.raises(error, match="stale"):
+        store_cls.leased(Store(), DB(), "c" * 32, "credential", token)
+
+
+def test_v2_worker_through_local_http_to_logscan_validator(server, tmp_path, monkeypatch):
+    import http.client
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    import threading
+
+    lease, backend = lease_and_client(server)
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args): pass
+        def do_GET(self):
+            body = backend.request("GET", self.path)
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(body)
+        def do_POST(self):
+            content = self.rfile.read(int(self.headers["Content-Length"]))
+            if self.path.endswith("/heartbeat"):
+                body = json.dumps(backend.json(self.path, {})).encode()
+            else:
+                body = backend.request("POST", self.path, body=content, content_type=self.headers["Content-Type"])
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(body)
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    monkeypatch.setattr(worker, "PublicTLS", lambda *args, **kwargs: http.client.HTTPConnection("127.0.0.1", httpd.server_port, timeout=5))
+    client = worker.Client("https://example.com", backend.token)
+    def process(sources, work, cache, **kwargs):
+        png_jpeg_outputs(work)
+        return {"face_check_available": False, "face_issues": []}
+    try:
+        worker.process_lease(client, lease, tmp_path / "scratch", tmp_path / "cache", pipeline=process)
+        assert backend.results[0][2]["outcome"] == "succeeded"
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+        thread.join(timeout=5)
