@@ -26,6 +26,7 @@ sys.path[:0] = [str(ROOT.parent), str(ROOT)]
 from create_people_posters.people_diagnostics import register_secret
 from create_people_posters.people_workspaces import reject_links
 from create_people_posters.remote_worker_pipeline import CONTRACT, PINS, run_pipeline, sha256
+from create_people_posters.worker_lease_gate import lease_gate
 
 MAX_IMAGE = 20 * 1024 * 1024
 MAX_SCRATCH = 2 * 1024**3
@@ -370,6 +371,7 @@ def main():
     parser.add_argument("--credential-file", type=Path, required=True)
     parser.add_argument("--cache", type=Path, required=True)
     parser.add_argument("--scratch", type=Path, required=True)
+    parser.add_argument("--control-dir", type=Path)
     parser.add_argument("--once", action="store_true")
     args = parser.parse_args()
     memory_preflight()
@@ -382,10 +384,12 @@ def main():
     while True:
         try:
             prepare_scratch(args.scratch)
-            response = client.json("/api/people-worker/lease", {})
-            if response.get("lease") is not None:
-                process_lease(client, response["lease"], args.scratch, args.cache)
-                print("People processing recorded; not approved or published", flush=True)
+            with lease_gate(args.control_dir) as may_poll:
+                if may_poll:
+                    response = client.json("/api/people-worker/lease", {})
+                    if response.get("lease") is not None:
+                        process_lease(client, response["lease"], args.scratch, args.cache)
+                        print("People processing recorded; not approved or published", flush=True)
             failures = 0
         except KeyboardInterrupt:
             return

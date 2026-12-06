@@ -139,7 +139,7 @@ def run_pipeline(sources, work, cache, *, cancel_event=None):
             stages.append({"operation": operation, "seconds": time.monotonic() - started, **record})
         final = stages[-1]
         history.append({"source_sha256": sha256(source), "stages": stages, "edge_issues": final["edge_issues"]})
-        if not final["edge_issues"] or index == len(sources) - 1:
+        if not final["edge_issues"]:
             for kind, extension in (("original", "jpg"), ("transparent", "png")):
                 shutil.copyfile(candidate / f"{kind}.{extension}", work / f"{kind}.{extension}")
             return {
@@ -158,7 +158,7 @@ def run_pipeline(sources, work, cache, *, cancel_event=None):
                 "face_issues": final["face_issues"],
                 "edge_issues": final["edge_issues"],
             }
-    raise RuntimeError("No usable source")
+    raise ValueError("No source passed the required edge checks")
 
 
 def offline_stage(args):

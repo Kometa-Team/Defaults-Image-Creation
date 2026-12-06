@@ -414,7 +414,13 @@ def test_existing_edge_warnings_use_only_manifest_selected_recovery_sources(tmp_
     import people_process as script_process
 
     monkeypatch.setattr(script_process, "run_process", stage)
-    result = pipeline.run_pipeline(sources, tmp_path / "work", tmp_path / "cache")
-    assert len(calls) == 8 and result["selected_input_sha256"] == pipeline.sha256(sources[1])
-    assert result["recovery_exhausted"] is not recovered
-    assert len(result["recovery"]) == 2 and not result["face_check_available"]
+    if recovered:
+        result = pipeline.run_pipeline(sources, tmp_path / "work", tmp_path / "cache")
+        assert result["selected_input_sha256"] == pipeline.sha256(sources[1])
+        assert len(result["recovery"]) == 2 and not result["face_check_available"]
+    else:
+        with pytest.raises(ValueError, match="No source passed"):
+            pipeline.run_pipeline(sources, tmp_path / "work", tmp_path / "cache")
+        assert not (tmp_path / "work" / "original.jpg").exists()
+        assert not (tmp_path / "work" / "transparent.png").exists()
+    assert len(calls) == 8
