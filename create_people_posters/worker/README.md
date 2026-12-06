@@ -77,6 +77,17 @@ resolves and pins public IP addresses per connection and rejects mixed private
 DNS answers. Proxy environment variables are not consumed. Jobs can select only
 fixed authenticated Logscan artifact endpoints.
 
+For isolated staging qualification only, the explicit `--staging-ssh-tunnel`
+flag permits exactly `http://127.0.0.1:18001`; it cannot be combined with a
+TMDb credential. The worker probes that endpoint without credentials before
+polling. Production HTTPS validation and TLS verification are unchanged. The
+separate Unraid qualification package uses host networking to reach an existing
+loopback-only SSH forward, checks that the listener belongs to SSH and returns
+HTTP 200, and requires the operator to verify the SSH destination and host key.
+An HTTP probe cannot authenticate the remote service or prove staging isolation;
+host networking also provides the container access to the host network stack.
+Never use this exception with a production credential or production queue.
+
 For a separately authorized bounded test, use `--once` with the existing CLI:
 
 ```text

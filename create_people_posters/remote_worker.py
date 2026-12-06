@@ -32,6 +32,7 @@ from create_people_posters.remote_worker_v2_contract import validate_v2_lease
 MAX_IMAGE = 20 * 1024 * 1024
 MAX_SCRATCH = 2 * 1024**3
 HEARTBEAT_INTERVAL = 60
+STAGING_TUNNEL_ORIGIN = "http://127.0.0.1:18001"
 SHA = re.compile(r"[0-9a-f]{64}\Z")
 JOB = re.compile(r"[0-9a-f]{32}\Z")
 
@@ -84,7 +85,13 @@ class PublicTLS(http.client.HTTPSConnection):
 
 
 class Client:
-    def __init__(self, origin, token):
+    def __init__(self, origin, token, *, staging_ssh_tunnel=False):
+        self.staging_ssh_tunnel = staging_ssh_tunnel
+        if staging_ssh_tunnel:
+            if origin != STAGING_TUNNEL_ORIGIN:
+                raise ValueError("Staging SSH tunnel requires the exact loopback origin")
+            self.host, self.token = "127.0.0.1", token
+            return
         parsed = urlsplit(origin)
         if (
             parsed.scheme != "https"
@@ -105,6 +112,20 @@ class Client:
                 raise
         self.host, self.token = parsed.hostname, token
 
+    def check_staging_tunnel(self):
+        """Probe the fixed loopback endpoint without sending worker credentials."""
+        if not self.staging_ssh_tunnel:
+            raise ValueError("Staging SSH tunnel mode is not enabled")
+        connection = http.client.HTTPConnection("127.0.0.1", 18001, timeout=5)
+        try:
+            connection.request("GET", "/", headers={"Connection": "close"})
+            if connection.getresponse().status != 200:
+                raise ProtocolError("Staging SSH tunnel health check failed")
+        except (OSError, http.client.HTTPException):
+            raise ProtocolError("Staging SSH tunnel unavailable") from None
+        finally:
+            connection.close()
+
     def request(self, method, suffix, *, lease=None, body=None, content_type="application/json", limit=65536):
         if not re.fullmatch(
             r"/api/people-worker/(?:lease|jobs/[0-9a-f]{32}/(?:heartbeat|failure|result|candidates|inputs/(?:[0-9]|1[0-2])))", suffix
@@ -113,7 +134,8 @@ class Client:
         headers = {"Authorization": "Bearer " + self.token, "Content-Type": content_type, "Accept": "application/json"}
         if lease:
             headers["X-People-Lease"] = lease["lease_token"]
-        connection = PublicTLS(self.host, timeout=20, context=ssl.create_default_context())
+        connection = (http.client.HTTPConnection("127.0.0.1", 18001, timeout=20)
+                      if self.staging_ssh_tunnel else PublicTLS(self.host, timeout=20, context=ssl.create_default_context()))
         try:
             connection.request(method, suffix, body=body, headers=headers)
             response = connection.getresponse()
@@ -547,6 +569,8 @@ def process_lease(client, lease, scratch, cache, *, pipeline=run_pipeline, tmdb_
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--origin", required=True)
+    parser.add_argument("--staging-ssh-tunnel", action="store_true",
+                        help="Qualification only: allow the fixed SSH tunnel at http://127.0.0.1:18001")
     parser.add_argument("--credential-file", type=Path, required=True)
     parser.add_argument("--cache", type=Path, required=True)
     parser.add_argument("--scratch", type=Path, required=True)
@@ -554,6 +578,8 @@ def main():
     parser.add_argument("--tmdb-key-file", type=Path)
     parser.add_argument("--once", action="store_true")
     args = parser.parse_args()
+    if args.staging_ssh_tunnel and args.tmdb_key_file:
+        parser.error("Staging SSH tunnel qualification does not allow a TMDb credential")
     memory_preflight()
     from create_people_posters.remote_worker_pipeline import verify_cache
 
@@ -568,7 +594,9 @@ def main():
             raise ValueError("TMDb credential must be a private regular file")
         tmdb_key = path.read_text(encoding="ascii").strip()
         register_secret(tmdb_key)
-    client = Client(args.origin, token)
+    client = Client(args.origin, token, staging_ssh_tunnel=args.staging_ssh_tunnel)
+    if args.staging_ssh_tunnel:
+        client.check_staging_tunnel()
     failures = 0
     while True:
         delay = 15
