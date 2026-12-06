@@ -51,6 +51,13 @@ def test_exact_lease_and_manifest_are_accepted(lease):
     assert worker.validate_lease(lease, "a" * 32)["tmdb_id"] == 777
 
 
+def test_held_authorization_preserves_server_poll_delay():
+    assert worker.polling_delay({"lease": None, "held": "reauthorization_required", "retry_after": 60}) == 60
+    for invalid in (None, 0, -1, 301, True, "60"):
+        with pytest.raises(worker.ProtocolError):
+            worker.polling_delay({"retry_after": invalid})
+
+
 @pytest.mark.parametrize(
     "change",
     [

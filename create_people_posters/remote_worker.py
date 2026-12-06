@@ -43,6 +43,14 @@ def canonical(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
 
 
+def polling_delay(response):
+    """Honor the server's bounded polling delay, including held authorizations."""
+    delay = response.get("retry_after")
+    if type(delay) not in {int, float} or not 0 < delay <= 300:
+        raise ProtocolError("Invalid polling delay")
+    return delay
+
+
 def credential_file(path):
     path = Path(path).absolute()
     reject_links(path)
@@ -98,7 +106,7 @@ class Client:
 
     def request(self, method, suffix, *, lease=None, body=None, content_type="application/json", limit=65536):
         if not re.fullmatch(
-            r"/api/people-worker/(?:lease|jobs/[0-9a-f]{32}/(?:heartbeat|failure|result|inputs/[012]))", suffix
+            r"/api/people-worker/(?:lease|jobs/[0-9a-f]{32}/(?:heartbeat|failure|result|candidates|inputs/(?:[0-9]|1[0-2])))", suffix
         ):
             raise ValueError("Only fixed People worker routes are permitted")
         headers = {"Authorization": "Bearer " + self.token, "Content-Type": content_type, "Accept": "application/json"}
@@ -382,11 +390,13 @@ def main():
     client = Client(args.origin, token)
     failures = 0
     while True:
+        delay = 15
         try:
             prepare_scratch(args.scratch)
             with lease_gate(args.control_dir) as may_poll:
                 if may_poll:
                     response = client.json("/api/people-worker/lease", {})
+                    delay = polling_delay(response)
                     if response.get("lease") is not None:
                         process_lease(client, response["lease"], args.scratch, args.cache)
                         print("People processing recorded; not approved or published", flush=True)
@@ -397,12 +407,13 @@ def main():
             # Native diagnostics are already sanitized by the shared subprocess
             # guard. Do not print token-bearing HTTP exceptions or server bodies.
             failures += 1
+            delay = min(300, 15 * 2**failures)
             print("People worker attempt stopped; inspect server job state", flush=True)
             if failures >= 5:
                 raise SystemExit("Worker stopped after bounded failures") from None
         if args.once:
             return
-        time.sleep(min(300, 15 * 2**failures) + random.uniform(0, 5))
+        time.sleep(delay + random.uniform(0, 5))
 
 
 if __name__ == "__main__":
