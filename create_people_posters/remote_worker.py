@@ -434,6 +434,8 @@ def process_v2_lease(client, lease, scratch, cache, *, pipeline=run_pipeline, tm
                         options = {"cancel_event": budget.cancel}
                         if pipeline is run_pipeline:
                             options["quality_evidence"] = True
+                        if manifest["processing_policy"].get("head_chop_override"):
+                            options["allow_head_chop"] = True
                         try:
                             result = pipeline([path], work, cache, **options)
                         except DiagnosticError:
@@ -453,8 +455,11 @@ def process_v2_lease(client, lease, scratch, cache, *, pipeline=run_pipeline, tm
                         index += 1
                         continue
                     face = "unavailable" if not result["face_check_available"] else ("failed" if result["face_issues"] else "passed")
-                    qa = {"head_chop": "passed", "color": "passed", "alpha": "passed", "face_crop": face}
-                    evaluations.append({"source_sha256": source["sha256"], "decision": "accepted", "reason": "qa_passed", "qa": qa})
+                    head_chop = bool(result.get("edge_issues"))
+                    if head_chop and not manifest["processing_policy"].get("head_chop_override"):
+                        raise ProtocolError("Unapproved head-chop output")
+                    qa = {"head_chop": "failed" if head_chop else "passed", "color": "passed", "alpha": "passed", "face_crop": face}
+                    evaluations.append({"source_sha256": source["sha256"], "decision": "accepted", "reason": "head_chop_override" if head_chop else "qa_passed", "qa": qa})
                     candidate_details.append({"source_sha256": source["sha256"], "processing": result})
                     selected = source["sha256"]
                     outputs = {kind: work / filename for kind, filename in (("original", "original.jpg"), ("transparent", "transparent.png"))}

@@ -125,6 +125,25 @@ def test_invalid_evidence_rejected_by_real_server_validator(server):
         server[0].validate_evaluations(Fake(), None, client.row, {"processing_outcome": "succeeded", "candidate_evaluations": []})
 
 
+def test_explicit_head_chop_override_runs_worker_and_real_server_validator(server, tmp_path):
+    lease, client = lease_and_client(server, "strict_source")
+    manifest = lease["manifest"]
+    manifest["processing_policy"]["head_chop_override"] = {"revision": "e" * 64, "source_sha256": manifest["input"]["sha256"]}
+    manifest["required_capabilities"].append("people-headchop-review-v1")
+    lease["manifest_sha256"] = hashlib.sha256(worker.canonical(manifest)).hexdigest()
+    client.row["manifest"] = worker.canonical(manifest).decode()
+    client.row["override_of"] = "f" * 32
+    def process(sources, work, cache, **kwargs):
+        assert kwargs["allow_head_chop"] is True
+        png_jpeg_outputs(work)
+        return {"face_check_available": False, "face_issues": [], "edge_issues": ["top"]}
+    worker.process_lease(client, lease, tmp_path / "scratch", tmp_path / "cache", pipeline=process)
+    evidence, parts, _ = client.results[0]
+    assert evidence["candidate_evaluations"][0]["reason"] == "head_chop_override"
+    assert evidence["candidate_evaluations"][0]["qa"]["head_chop"] == "failed"
+    assert "original" in parts and "transparent" in parts
+
+
 def test_verified_alternate_succeeds(server, tmp_path, monkeypatch):
     from create_people_posters import remote_worker_tmdb as tmdb
     lease, client = lease_and_client(server)

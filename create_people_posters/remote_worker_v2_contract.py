@@ -5,6 +5,7 @@ import json
 import re
 
 CAPABILITIES = {"cpu", "high-memory", "people-source-only", "people-candidate-recovery-v2"}
+OVERRIDE_CAPABILITY = "people-headchop-review-v1"
 QA = {"head_chop", "color", "alpha", "face_crop"}
 REQUIRED_QA = {"head_chop", "color", "alpha"}
 SHA = re.compile(r"[0-9a-f]{64}\Z")
@@ -19,6 +20,15 @@ def validate_v2_lease(lease, worker_id, models, contract, targets):
         sources = [manifest["input"], *manifest["alternates"]]
         encoded = json.dumps(manifest, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
         mode = policy["mode"]
+        override = policy.get("head_chop_override")
+        expected_capabilities = CAPABILITIES | ({OVERRIDE_CAPABILITY} if override is not None else set())
+        if override is not None and (
+            not isinstance(override, dict) or set(override) != {"revision", "source_sha256"}
+            or not isinstance(override["revision"], str) or not SHA.fullmatch(override["revision"])
+            or override["source_sha256"] != manifest["input"]["sha256"]
+            or mode != "strict_source"
+        ):
+            raise ValueError
         if (
             type(manifest["version"]) is not int or manifest["version"] != 2
             or lease["worker_id"] != worker_id
@@ -29,8 +39,8 @@ def validate_v2_lease(lease, worker_id, models, contract, targets):
             or hashlib.sha256(encoded).hexdigest() != lease["manifest_sha256"]
             or manifest["contract"] != contract or manifest["models"] != models or manifest["targets"] != targets
             or not isinstance(manifest["required_capabilities"], list)
-            or len(manifest["required_capabilities"]) != len(CAPABILITIES)
-            or set(manifest["required_capabilities"]) != CAPABILITIES
+            or len(manifest["required_capabilities"]) != len(expected_capabilities)
+            or set(manifest["required_capabilities"]) != expected_capabilities
             or mode not in {"strict_source", "automatic_recovery"}
             or type(policy["max_candidates"]) is not int
             or policy["max_candidates"] != (1 if mode == "strict_source" else 13)

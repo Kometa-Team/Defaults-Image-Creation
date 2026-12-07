@@ -54,3 +54,20 @@ def test_reject_mismatched_contract(lease, change):
     value["manifest_sha256"] = digest(manifest) if change != "digest" else "0" * 64
     with pytest.raises(ValueError, match="Invalid v2"):
         validate(value)
+
+
+@pytest.mark.parametrize("change", ["none", "capability", "revision", "source", "mode"])
+def test_head_chop_exception_requires_exact_source_revision_capability_and_strict_policy(lease, change):
+    manifest = lease["manifest"]
+    policy = manifest["processing_policy"]
+    policy.update(mode="strict_source", max_candidates=1, head_chop_override={"revision": "e" * 64, "source_sha256": manifest["input"]["sha256"]})
+    manifest["required_capabilities"].append("people-headchop-review-v1")
+    if change == "capability": manifest["required_capabilities"].remove("people-headchop-review-v1")
+    if change == "revision": policy["head_chop_override"]["revision"] = "bad"
+    if change == "source": policy["head_chop_override"]["source_sha256"] = "f" * 64
+    if change == "mode": policy.update(mode="automatic_recovery", max_candidates=13)
+    lease["manifest_sha256"] = digest(manifest)
+    if change == "none":
+        assert validate(lease)["processing_policy"]["head_chop_override"]["revision"] == "e" * 64
+    else:
+        with pytest.raises(ValueError): validate(lease)

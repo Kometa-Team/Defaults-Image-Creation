@@ -67,8 +67,9 @@ def test_processing_budget_stops_running_subprocess(tmp_path):
         assert budget.expired.is_set() and not cancel.is_set()
 
 
+@pytest.mark.parametrize("allow_head_chop", [False, True])
 @pytest.mark.parametrize("stage,reason,failed", [("ddcolor", "noncolor", "color"), ("rembg", "invalid_alpha", "alpha")])
-def test_v2_quality_failure_is_candidate_rejection(tmp_path, monkeypatch, stage, reason, failed):
+def test_v2_quality_failure_is_candidate_rejection(tmp_path, monkeypatch, stage, reason, failed, allow_head_chop):
     from types import SimpleNamespace
     from create_people_posters import people_process
     source = tmp_path / "source.jpg"
@@ -81,7 +82,7 @@ def test_v2_quality_failure_is_candidate_rejection(tmp_path, monkeypatch, stage,
         return SimpleNamespace(returncode=0)
     monkeypatch.setattr(people_process, "run_process", fake_process)
     with pytest.raises(pipeline.CandidateRejected) as failure:
-        pipeline.run_pipeline([source], tmp_path / "work", tmp_path / "cache", quality_evidence=True)
+        pipeline.run_pipeline([source], tmp_path / "work", tmp_path / "cache", quality_evidence=True, allow_head_chop=allow_head_chop)
     assert failure.value.reason == reason and failure.value.qa[failed] == "failed"
 
 
@@ -460,3 +461,28 @@ def test_existing_edge_warnings_use_only_manifest_selected_recovery_sources(tmp_
         assert not (tmp_path / "work" / "original.jpg").exists()
         assert not (tmp_path / "work" / "transparent.png").exists()
     assert len(calls) == 8
+
+
+def test_head_chop_exception_keeps_failed_qa_and_never_waives_colour_or_alpha(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from create_people_posters import people_process
+    source = tmp_path / "source.jpg"
+    source.write_bytes(b"source")
+    pins = {"files": {"ddcolor/pytorch_model.bin": "d", "rembg/models/birefnet-portrait/birefnet-portrait.onnx": "b"}, "processing_source": "fixture"}
+    monkeypatch.setattr(pipeline, "verify_cache", lambda _: pins)
+    def fake_process(argv, **kwargs):
+        operation = argv[argv.index("--stage") + 1]
+        work = worker.Path(argv[argv.index("--work") + 1])
+        record = {"edge_issues": ["top"], "face_check_available": False, "face_issues": []} if operation == "render" else {}
+        (work / f"{operation}.json").write_text(json.dumps(record))
+        if operation == "render":
+            (work / "original.jpg").write_bytes(b"jpeg")
+            (work / "transparent.png").write_bytes(b"png")
+        return SimpleNamespace(returncode=0)
+    monkeypatch.setattr(people_process, "run_process", fake_process)
+    with pytest.raises(pipeline.CandidateRejected):
+        pipeline.run_pipeline([source], tmp_path / "normal", tmp_path / "cache", quality_evidence=True)
+    result = pipeline.run_pipeline([source], tmp_path / "exception", tmp_path / "cache", quality_evidence=True, allow_head_chop=True)
+    assert result["edge_issues"] == ["top"]
+    assert (tmp_path / "exception" / "original.jpg").read_bytes() == b"jpeg"
+    assert (tmp_path / "exception" / "transparent.png").read_bytes() == b"png"

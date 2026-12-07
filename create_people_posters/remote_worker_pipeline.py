@@ -94,7 +94,7 @@ def stage_environment(work, cache):
     return env
 
 
-def run_pipeline(sources, work, cache, *, cancel_event=None, quality_evidence=False):
+def run_pipeline(sources, work, cache, *, cancel_event=None, quality_evidence=False, allow_head_chop=False):
     from create_people_posters.people_process import run_process
     from create_people_posters.people_workspaces import reject_links
 
@@ -153,7 +153,7 @@ def run_pipeline(sources, work, cache, *, cancel_event=None, quality_evidence=Fa
             stages.append({"operation": operation, "seconds": time.monotonic() - started, **record})
         final = stages[-1]
         history.append({"source_sha256": sha256(source), "stages": stages, "edge_issues": final["edge_issues"]})
-        if not final["edge_issues"]:
+        if not final["edge_issues"] or (quality_evidence and allow_head_chop and set(final["edge_issues"]) <= {"top"}):
             for kind, extension in (("original", "jpg"), ("transparent", "png")):
                 shutil.copyfile(candidate / f"{kind}.{extension}", work / f"{kind}.{extension}")
             return {
