@@ -386,7 +386,12 @@ def process_v2_lease(client, lease, scratch, cache, *, pipeline=run_pipeline, tm
             while True:
                 check()
                 if index >= len(sources):
-                    if manifest["processing_policy"]["mode"] == "strict_source" or len(sources) >= 13:
+                    if manifest["processing_policy"]["mode"] == "strict_source":
+                        break
+                    if len(sources) >= manifest["processing_policy"]["max_candidates"]:
+                        # Hitting the protocol limit does not establish that TMDb
+                        # has no further photos. Preserve that uncertainty.
+                        incomplete = True
                         break
                     if not tmdb_key or time.monotonic() >= end:
                         incomplete = True

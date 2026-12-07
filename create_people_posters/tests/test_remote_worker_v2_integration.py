@@ -297,3 +297,25 @@ def test_v2_worker_through_local_http_to_logscan_validator(server, tmp_path, mon
         httpd.shutdown()
         httpd.server_close()
         thread.join(timeout=5)
+
+
+def test_candidate_limit_does_not_claim_all_tmdb_photos_exhausted(server, tmp_path, monkeypatch):
+    from create_people_posters import remote_worker_tmdb as tmdb
+    lease, client = lease_and_client(server)
+    paths = [f"/candidate{i}.jpg" for i in range(20)]
+    monkeypatch.setattr(tmdb, "discover", lambda person, key: paths)
+    def register(_client, _lease, path):
+        image = path.encode()
+        source = {"sha256": hashlib.sha256(image).hexdigest(), "bytes": len(image), "format": "JPEG",
+                  "provenance": {"kind": "tmdb", "tmdb_id": 777, "path": path}}
+        client.sources.append(source)
+        client.data.append(image)
+        return len(client.sources) - 1, source, image
+    monkeypatch.setattr(tmdb, "register_and_fetch", register)
+    def reject(*args, **kwargs):
+        raise pipeline.CandidateRejected("noncolor", {"head_chop": "unavailable", "color": "failed", "alpha": "unavailable", "face_crop": "unavailable"})
+    worker.process_lease(client, lease, tmp_path / "scratch", tmp_path / "cache", pipeline=reject, tmdb_key="a" * 32)
+    evidence, parts, _ = client.results[0]
+    assert len(evidence["candidate_evaluations"]) == 13
+    assert evidence["processing_outcome"] == "requires_review"
+    assert "original" not in parts and "transparent" not in parts
