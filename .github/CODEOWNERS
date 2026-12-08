@@ -1,0 +1,7 @@
+# Changes to CI and the trusted PR integrity verifier are requested from these owners.
+# pr-integrity.yml runs via pull_request_target and loads tools/pr_integrity.py from main,
+# so these files define what every PR is checked against.
+
+/.github/workflows/       @meisnate12 @chazlarson @bullmoose20 @YozoraXCII @badja-dev
+/.github/CODEOWNERS       @meisnate12 @chazlarson @bullmoose20 @YozoraXCII @badja-dev
+/tools/pr_integrity.py    @meisnate12 @chazlarson @bullmoose20 @YozoraXCII @badja-dev
