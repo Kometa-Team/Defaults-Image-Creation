@@ -26,7 +26,11 @@ def guard_cli():
     config = Path(os.getenv("PEOPLE_CONFIG_DIR") or ROOT / "config")
     path = config / ".env"
     if path.is_file():register_environment(dotenv_values(path))
-    result = run_process([sys.executable, *sys.argv], cwd=Path.cwd(), tee=True)
+    # Resolve a relative script against the caller's working directory before
+    # secure_argv maps repository CLIs through the guarded worker. Otherwise a
+    # relative path containing the package directory is joined to ROOT twice.
+    script = str(Path(sys.argv[0]).absolute())
+    result = run_process([sys.executable, script, *sys.argv[1:]], cwd=Path.cwd(), tee=True)
     raise SystemExit(result.returncode)
 
 
@@ -47,7 +51,7 @@ def secure_argv(argv):
     return list(argv)
 
 
-def run_process(argv, *, cwd=ROOT, env=None, tee=False, log_path=None, timeout=None):
+def run_process(argv, *, cwd=ROOT, env=None, tee=False, log_path=None, timeout=None, cancel_event=None):
     register_environment(env)
     command = secure_argv(argv)
     # Pipes disable Python's terminal line buffering. Every guarded launch,
@@ -101,6 +105,17 @@ def run_process(argv, *, cwd=ROOT, env=None, tee=False, log_path=None, timeout=N
             threads = [threading.Thread(target=read, args=(getattr(process, name), name), daemon=True)
                        for name in ("stdout", "stderr")]
             for thread in threads:thread.start()
+            if cancel_event is not None:
+                def cancel_when_fenced():
+                    while process.poll() is None:
+                        if cancel_event.wait(.25):
+                            try:
+                                process.terminate()
+                                try:process.wait(timeout=5)
+                                except subprocess.TimeoutExpired:process.kill()
+                            except OSError:pass
+                            return
+                threading.Thread(target=cancel_when_fenced, daemon=True).start()
             try:
                 code = process.wait(timeout=timeout)
             except subprocess.TimeoutExpired:
@@ -110,6 +125,8 @@ def run_process(argv, *, cwd=ROOT, env=None, tee=False, log_path=None, timeout=N
                 except subprocess.TimeoutExpired:process.kill();process.wait(timeout=5)
                 code = 124
             for thread in threads:thread.join(timeout=5)
+            if cancel_event is not None and cancel_event.is_set():
+                failure = Diagnostic("process", "subprocess", "cancelled", endpoint="process")
             if errors or any(thread.is_alive() for thread in threads):
                 failure = Diagnostic("process", "subprocess", "internal_error", endpoint="process")
         except OSError:

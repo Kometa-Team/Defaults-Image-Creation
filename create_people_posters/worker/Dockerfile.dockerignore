@@ -1,0 +1,5 @@
+**
+!create_people_posters/
+!create_people_posters/*.py
+!create_people_posters/requirements-worker.txt
+!create_people_posters/remote_worker_models.json
