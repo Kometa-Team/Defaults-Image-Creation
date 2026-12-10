@@ -40,6 +40,20 @@ JOB = re.compile(r"[0-9a-f]{32}\Z")
 class ProtocolError(Exception):
     """Bounded diagnostics never contain credentials or server response bodies."""
 
+    def __init__(self, message, *, category="protocol"):
+        super().__init__(message)
+        self.category = category
+
+
+def worker_diagnostic(job, attempt, phase, category):
+    """Emit only fixed categories and a validated job identity, never exception text."""
+    if (not isinstance(job, str) or not JOB.fullmatch(job) or type(attempt) is not int or not 1 <= attempt <= 3
+            or phase not in {"heartbeat", "discovery", "finalization", "processing"}
+            or category not in {"fenced", "unavailable", "protocol", "processing", "interrupted", "timeout", "oom", "invalid_output", "failed", "recorded", "unacknowledged"}):
+        return
+    print(json.dumps({"event": "people_worker_attempt", "job_id": job, "attempt": attempt,
+                      "phase": phase, "category": category}, separators=(",", ":")), flush=True)
+
 
 def canonical(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
@@ -141,13 +155,14 @@ class Client:
             response = connection.getresponse()
             if response.status != 200:
                 # Never follow redirects or propagate untrusted diagnostics.
-                raise ProtocolError(f"Logscan request rejected (HTTP {response.status})")
+                category = "unavailable" if response.status == 429 or 500 <= response.status <= 599 else "protocol"
+                raise ProtocolError(f"Logscan request rejected (HTTP {response.status})", category=category)
             value = response.read(limit + 1)
             if len(value) > limit:
                 raise ProtocolError("Logscan response exceeds its bound")
             return value
         except (OSError, http.client.HTTPException):
-            raise ProtocolError("Logscan TLS/transport unavailable") from None
+            raise ProtocolError("Logscan TLS/transport unavailable", category="unavailable") from None
         finally:
             connection.close()
 
@@ -230,12 +245,14 @@ class Heartbeat:
             next_renewal = time.monotonic() + HEARTBEAT_INTERVAL
             while not self.stop.wait(0.25):
                 if time.monotonic() >= self.deadline:
+                    worker_diagnostic(self.lease["manifest"]["job_id"], self.lease["attempt"], "heartbeat", "fenced")
                     self.cancel.set()
                     return
                 if time.monotonic() >= next_renewal:
                     try:
                         self.renew()
                     except Exception:  # noqa: BLE001 - any ambiguity fences the model process
+                        worker_diagnostic(self.lease["manifest"]["job_id"], self.lease["attempt"], "heartbeat", "fenced")
                         self.cancel.set()
                         return
                     next_renewal = time.monotonic() + HEARTBEAT_INTERVAL
@@ -410,7 +427,21 @@ def process_v2_lease(client, lease, scratch, cache, *, pipeline=run_pipeline, tm
                         if found != len(sources):
                             raise ProtocolError("Candidate order mismatch")
                         sources.append(source)
-                    except DiscoveryError:
+                    except (DiscoveryError, ProtocolError):
+                        # Registration may have committed even if its response or
+                        # subsequent fetch was lost. Re-read the authoritative
+                        # order before reporting incomplete recovery.
+                        worker_diagnostic(job, lease["attempt"], "discovery", "unavailable")
+                        check()
+                        current = json.loads(client.request("GET", root + "/candidates", lease=lease))["sources"]
+                        if (not isinstance(current, list) or not len(sources) <= len(current) <= manifest["processing_policy"]["max_candidates"]
+                                or any(current[i].get("sha256") != source["sha256"] for i, source in enumerate(sources))):
+                            raise ProtocolError("Candidate list changed unexpectedly")
+                        for source in current[index:]:
+                            evaluations.append({"source_sha256": source["sha256"], "decision": "rejected", "reason": "qa_unavailable",
+                                                "qa": dict.fromkeys(("head_chop", "color", "alpha", "face_crop"), "unavailable")})
+                            candidate_details.append({"source_sha256": source["sha256"], "detail": "discovery_unavailable"})
+                        sources = current
                         incomplete = True
                         break
                 source = sources[index]
@@ -488,6 +519,30 @@ def process_v2_lease(client, lease, scratch, cache, *, pipeline=run_pipeline, tm
                     check()
                     if attempt:
                         raise
+        except BaseException as error:
+            from create_people_posters.people_diagnostics import DiagnosticError
+            from create_people_posters.remote_worker_pipeline import ProcessingError
+
+            outcome = "interrupted" if isinstance(error, (KeyboardInterrupt, InterruptedError)) else "failed"
+            if isinstance(error, ProcessingError):
+                outcome = error.outcome
+            elif isinstance(error, MemoryError):
+                outcome = "oom"
+            elif isinstance(error, DiagnosticError) and error.diagnostic.category == "timeout":
+                outcome = "timeout"
+            elif isinstance(error, ProtocolError) and error.category == "unavailable":
+                outcome = "interrupted"
+            worker_diagnostic(job, lease["attempt"], "processing", outcome)
+            if not heartbeat.cancel.is_set():
+                try:
+                    response = client.json(root + "/failure", {"outcome": outcome}, lease=lease)
+                    if response.get("recorded") is not True:
+                        raise ProtocolError("Invalid failure acknowledgement")
+                    acknowledged = True
+                    worker_diagnostic(job, lease["attempt"], "finalization", "recorded")
+                except Exception:  # noqa: BLE001 - failure is ambiguous; retain scratch and preserve the original exception
+                    worker_diagnostic(job, lease["attempt"], "finalization", "unacknowledged")
+            raise
         finally:
             if acknowledged:
                 (run / "acknowledged.json").write_bytes(canonical({"worker_owned_terminal": True, "job_id": job, "attempt": lease["attempt"]}))
