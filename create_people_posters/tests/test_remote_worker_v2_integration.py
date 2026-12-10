@@ -25,6 +25,7 @@ def server(monkeypatch):
     monkeypatch.syspath_prepend(source)
     support = types.ModuleType("logscan_web.support")
     support.PeopleAuthorizationError = type("PeopleAuthorizationError", (Exception,), {})
+    support.people_cached_member = lambda *args, **kwargs: None
     support.people_job_member = lambda *args: None
     support.people_session_member = lambda *args: None
     monkeypatch.setitem(sys.modules, "logscan_web.support", support)
@@ -46,6 +47,7 @@ class ServerClient:
         self.token = lease["worker_id"] + "." + "b" * 43
         self.lease, self.sources, self.data = lease, sources, data
         self.results = []
+        self.failures = []
         self.row = {"attempts": 1, "tmdb_id": lease["manifest"]["tmdb_id"], "input_sha": sources[0]["sha256"],
                     "manifest": worker.canonical(lease["manifest"]).decode(), "worker": lease["worker_id"],
                     "status": "leased", "result": None}
@@ -54,6 +56,9 @@ class ServerClient:
     def json(self, path, value, **kwargs):
         if path.endswith("/heartbeat"):
             return {"lease_seconds": 300}
+        if path.endswith("/failure"):
+            self.failures.append(value)
+            return {"recorded": True}
         raise AssertionError(path)
 
     def request(self, method, path, **kwargs):
@@ -170,6 +175,68 @@ def test_verified_alternate_succeeds(server, tmp_path, monkeypatch):
     evidence, _, _ = client.results[0]
     assert [item["decision"] for item in evidence["candidate_evaluations"]] == ["rejected", "accepted"]
     assert evidence["selected_input_sha256"] == alternate["sha256"]
+
+
+@pytest.mark.parametrize("registered", [False, True])
+def test_recovery_registration_unavailable_preserves_rejection_for_review(server, tmp_path, monkeypatch, registered):
+    from create_people_posters import remote_worker_tmdb as tmdb
+    lease, client = lease_and_client(server)
+    alternate_data = b"alternate"
+    alternate = {"sha256": hashlib.sha256(alternate_data).hexdigest(), "bytes": len(alternate_data), "format": "JPEG",
+                 "provenance": {"kind": "tmdb", "tmdb_id": 777, "path": "/photo.jpg"}}
+    monkeypatch.setattr(tmdb, "discover", lambda *args: ["/photo.jpg"])
+    def register(*args):
+        if registered:
+            client.sources.append(alternate)
+            client.data.append(alternate_data)
+        raise worker.ProtocolError("sensitive upstream detail", category="unavailable")
+    monkeypatch.setattr(tmdb, "register_and_fetch", register)
+    def reject(*args, **kwargs):
+        raise pipeline.CandidateRejected("head_chop", {"head_chop": "failed", "color": "passed", "alpha": "passed", "face_crop": "unavailable"}, {"edge_issues": ["top"]})
+    worker.process_lease(client, lease, tmp_path / "scratch", tmp_path / "cache", pipeline=reject, tmdb_key="a" * 32)
+    evidence, parts, _ = client.results[0]
+    assert evidence["processing_outcome"] == "requires_review"
+    assert evidence["candidate_evaluations"][0]["reason"] == "head_chop"
+    assert evidence["candidate_details"][0]["processing"]["edge_issues"] == ["top"]
+    assert len(evidence["candidate_evaluations"]) == 1 + registered
+    assert "original" not in parts and "transparent" not in parts
+    assert not client.failures
+
+
+def test_v2_unexpected_failure_is_recorded_without_sensitive_diagnostics(server, tmp_path, capsys):
+    lease, client = lease_and_client(server)
+    def fail(*args, **kwargs):
+        raise RuntimeError("sensitive credential must not be printed")
+    with pytest.raises(RuntimeError):
+        worker.process_lease(client, lease, tmp_path / "scratch", tmp_path / "cache", pipeline=fail)
+    assert client.failures == [{"outcome": "failed"}]
+    assert "sensitive credential" not in capsys.readouterr().out
+
+
+def test_v2_transient_transport_failure_uses_bounded_retry(server, tmp_path):
+    lease, client = lease_and_client(server)
+    def fail(*args, **kwargs):
+        raise worker.ProtocolError("transport unavailable", category="unavailable")
+    with pytest.raises(worker.ProtocolError):
+        worker.process_lease(client, lease, tmp_path / "scratch", tmp_path / "cache", pipeline=fail)
+    assert client.failures == [{"outcome": "interrupted"}]
+
+
+def test_v2_fenced_attempt_never_submits_failure(server, tmp_path, monkeypatch):
+    import threading
+    lease, client = lease_and_client(server)
+    class FencedHeartbeat:
+        def __init__(self, *args): self.cancel = threading.Event()
+        def __enter__(self): return self
+        def __exit__(self, *args): pass
+    instance = FencedHeartbeat()
+    monkeypatch.setattr(worker, "Heartbeat", lambda *args: instance)
+    def fail(*args, **kwargs):
+        instance.cancel.set()
+        raise InterruptedError("fenced")
+    with pytest.raises(InterruptedError):
+        worker.process_lease(client, lease, tmp_path / "scratch", tmp_path / "cache", pipeline=fail)
+    assert not client.failures and not client.results
 
 
 def test_strict_source_never_discovers(server, tmp_path, monkeypatch):
