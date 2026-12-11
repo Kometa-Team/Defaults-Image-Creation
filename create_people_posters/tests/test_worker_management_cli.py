@@ -104,7 +104,9 @@ esac
         path.chmod(0o755)
 
     def invoke(self, *args, check=True):
-        result = subprocess.run(["bash", str(TOOL), *args], env=self.env, text=True, capture_output=True, timeout=20)
+        installed = self.bin / "people-worker"
+        script = installed if installed.exists() and args[0] != "install" else TOOL
+        result = subprocess.run(["bash", str(script), *args], env=self.env, text=True, capture_output=True, timeout=20)
         if check and result.returncode:
             self.fail(result.stderr + result.stdout)
         return result
@@ -169,10 +171,11 @@ esac
         self.invoke("install")
         started, release = multiprocessing.Event(), multiprocessing.Event()
         worker = multiprocessing.Process(target=hold_lease, args=(self.home / "control", started, release))
+        update = None
         worker.start()
         try:
             self.assertTrue(started.wait(5))
-            update = subprocess.Popen(["bash", str(TOOL), "update"], env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            update = subprocess.Popen(["bash", str(self.bin / "people-worker"), "update"], env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             marker = self.home / "control" / "drain"
             for _ in range(150):
                 if marker.exists():
@@ -185,4 +188,7 @@ esac
             self.assertEqual(update.returncode, 0, (stdout, stderr))
         finally:
             release.set()
+            if update is not None and update.poll() is None:
+                update.kill()
+                update.communicate(timeout=5)
             worker.join(5)
