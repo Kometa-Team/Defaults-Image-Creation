@@ -19,8 +19,11 @@ class ReadinessTest(unittest.TestCase):
         response.read.return_value = json.dumps({"error": "The worker does not own this processing attempt."}).encode()
         connection = Mock()
         connection.getresponse.return_value = response
-        argv = ["python", "/opt/kometa/create_people_posters/remote_worker.py", "--origin", "https://example.com", "--credential-file", "/secret", "--cache", "/models"]
+        argv = ["python", "/opt/kometa/create_people_posters/remote_worker.py", "--origin", "https://example.com", "--credential-file", "/secret", "--cache", "/models", "--scratch", "/scratch"]
         with patch.object(readiness, "worker_arguments", return_value=argv), patch.object(readiness, "verify_cache"), \
+             patch.object(readiness, "memory_preflight"), patch.object(readiness, "reject_links"), \
+             patch.object(readiness.Path, "is_dir", return_value=True), patch.object(readiness.Path, "iterdir", return_value=[]), \
+             patch.object(readiness.os, "access", return_value=True), patch.object(readiness.shutil, "disk_usage", return_value=Mock(free=readiness.MAX_SCRATCH)), \
              patch.object(readiness, "credential_file", return_value="private-token"), \
              patch.object(readiness, "PublicTLS", return_value=connection):
             readiness.main()
