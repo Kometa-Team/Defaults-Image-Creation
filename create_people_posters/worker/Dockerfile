@@ -8,5 +8,6 @@ RUN pip install --requirement /tmp/requirements-worker.txt \
 COPY --chmod=0644 create_people_posters/*.py create_people_posters/
 COPY --chmod=0644 create_people_posters/remote_worker_models.json create_people_posters/
 COPY --chmod=0644 create_people_posters/worker/readiness.py create_people_posters/worker/readiness.py
+RUN chmod 0755 /opt/kometa /opt/kometa/create_people_posters /opt/kometa/create_people_posters/worker
 USER 10001:10001
 ENTRYPOINT ["python", "-I", "-B", "/opt/kometa/create_people_posters/remote_worker.py"]
