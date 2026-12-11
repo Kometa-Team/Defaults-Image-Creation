@@ -18,8 +18,8 @@ jobs:
         run: |
           set -euo pipefail
           cp qualification/bootstrap_models.py "$RUNNER_TEMP/bootstrap_models.py"
-          git checkout --detach ef879bbff18503866da794bc9bd2b2a282d9934b
-          test "$(git rev-parse HEAD)" = ef879bbff18503866da794bc9bd2b2a282d9934b
+          git checkout --detach 8f6afa01953ef81513a820195ed04e9c2393fccf
+          test "$(git rev-parse HEAD)" = 8f6afa01953ef81513a820195ed04e9c2393fccf
           git show fc8b4406f5a24930560c344d0e386c45755eceb8:create_people_posters/remote_worker_models.json > /tmp/legacy-pins.json
           git show fc8b4406f5a24930560c344d0e386c45755eceb8:create_people_posters/worker_lease_gate.py > /tmp/legacy-gate.py
           cmp /tmp/legacy-pins.json create_people_posters/remote_worker_models.json
