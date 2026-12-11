@@ -5,7 +5,8 @@ COPY create_people_posters/requirements-worker.txt /tmp/requirements-worker.txt
 RUN pip install --requirement /tmp/requirements-worker.txt \
     && useradd --uid 10001 --create-home worker \
     && mkdir /scratch /models && chown 10001:10001 /scratch
-COPY create_people_posters/*.py create_people_posters/
-COPY create_people_posters/remote_worker_models.json create_people_posters/
+COPY --chmod=0644 create_people_posters/*.py create_people_posters/
+COPY --chmod=0644 create_people_posters/remote_worker_models.json create_people_posters/
+COPY --chmod=0644 create_people_posters/worker/readiness.py create_people_posters/worker/readiness.py
 USER 10001:10001
 ENTRYPOINT ["python", "-I", "-B", "/opt/kometa/create_people_posters/remote_worker.py"]

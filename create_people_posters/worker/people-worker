@@ -1,0 +1,222 @@
+#!/usr/bin/env bash
+# Host-side management of one existing People worker Compose deployment.
+set -Eeuo pipefail
+umask 077
+
+DEPLOY=${PEOPLE_WORKER_HOME:-/mnt/user/appdata/people-worker-production}
+MODEL=${PEOPLE_WORKER_MODELS:-/mnt/user/appdata/people-worker-qualification/models}
+CONTROL=${PEOPLE_WORKER_CONTROL:-$DEPLOY/control}
+CONTAINER=${PEOPLE_WORKER_CONTAINER:-logscan-people-worker}
+SERVICE=${PEOPLE_WORKER_SERVICE:-people-worker}
+TIMEOUT=${PEOPLE_WORKER_DRAIN_TIMEOUT:-1800}
+KEEP=${PEOPLE_WORKER_BACKUP_KEEP:-10}
+BIN_DIR=${PEOPLE_WORKER_BIN_DIR:-/usr/local/bin}
+LIB_DIR=${PEOPLE_WORKER_LIB_DIR:-/usr/local/lib/people-worker}
+REPOSITORY=${PEOPLE_WORKER_REPOSITORY:-https://github.com/Kometa-Team/Defaults-Image-Creation.git}
+STATE=$DEPLOY/.people-worker-management
+COMPOSE=$DEPLOY/compose.yml
+BACKUPS=$STATE/backups
+SELF=$(readlink -f -- "${BASH_SOURCE[0]}")
+SOURCE_DIR=$(dirname -- "$SELF")
+HELPER=$SOURCE_DIR/with-drain
+PROBE=$SOURCE_DIR/readiness.py
+
+fail() { printf '%s\n' "$*" >&2; exit 1; }
+require_environment() {
+  [[ -d $DEPLOY && ! -L $DEPLOY && -f $COMPOSE && ! -L $COMPOSE ]] || fail 'Deployment or Compose file missing or unsafe.'
+  [[ -d $CONTROL && ! -L $CONTROL && -d $MODEL && ! -L $MODEL ]] || fail 'Control directory or model cache missing or unsafe.'
+  [[ $TIMEOUT =~ ^[0-9]+$ && $KEEP =~ ^[1-9][0-9]*$ && $SERVICE =~ ^[a-zA-Z0-9_-]+$ && $CONTAINER =~ ^[a-zA-Z0-9_.-]+$ ]] || fail 'Invalid management configuration.'
+  if docker compose version >/dev/null 2>&1; then COMPOSE_CMD=(docker compose); elif command -v docker-compose >/dev/null; then COMPOSE_CMD=(docker-compose); else fail 'Docker Compose is unavailable.'; fi
+  [[ ! -L $STATE && ! -L $BACKUPS ]] || fail 'Unsafe management directory.'
+  mkdir -p -- "$STATE" "$BACKUPS"
+  chmod 700 "$STATE" "$BACKUPS"
+}
+lock_management() { exec {management_fd}>"$STATE/management.lock"; flock -n "$management_fd" || fail 'Another management operation is running.'; }
+compose() { "${COMPOSE_CMD[@]}" --project-directory "$DEPLOY" -f "$COMPOSE" -f "$1" "${@:2}"; }
+write_override() {
+  [[ $2 =~ ^(sha256:[0-9a-f]{64}|kometa-people-worker:git-[0-9a-f]{40})$ ]] || fail 'Invalid worker image reference.'
+  printf 'services:\n  %s:\n    image: "%s"\n' "$SERVICE" "$2" > "$1"
+}
+runtime_check() {
+  local mount secrets args image_hash expected_hash
+  [[ -f $CONTROL/lease.lock && ! -L $CONTROL/lease.lock ]] || fail 'Worker lease lock is missing or unsafe.'
+  mount=$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/control"}}{{.Source}}{{end}}{{end}}' "$CONTAINER")
+  [[ $(realpath -- "$mount") == "$(realpath -- "$CONTROL")" ]] || fail 'Running worker is not using the expected control directory.'
+  secrets=$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/run/worker-secrets"}}{{.Source}}{{end}}{{end}}' "$CONTAINER")
+  [[ -d $DEPLOY/secrets && $(realpath -- "$secrets") == "$(realpath -- "$DEPLOY/secrets")" ]] || fail 'Worker secrets are not in the backed-up deployment secrets directory.'
+  args=$(docker inspect --format '{{range .Config.Cmd}}{{println .}}{{end}}' "$CONTAINER")
+  printf '%s\n' "$args" | awk 'p && $0=="/control" {ok=1} {p=($0=="--control-dir")} END {exit !ok}' || fail 'Running worker is not configured for the lease gate.'
+  expected_hash=$(sha256sum "$STATE/repo/create_people_posters/worker_lease_gate.py" | cut -d' ' -f1)
+  image_hash=$(docker exec "$CONTAINER" sha256sum /opt/kometa/create_people_posters/worker_lease_gate.py | cut -d' ' -f1)
+  [[ $image_hash == "$expected_hash" ]] || fail 'Running worker lease gate is unknown; stop and arrange a controlled migration.'
+  docker exec "$CONTAINER" python -I -c 'import os,sys; sys.exit(0 if os.access("/control/lease.lock", os.W_OK) else 1)' || fail 'Worker cannot write its lease lock.'
+}
+readiness() {
+  local n
+  for n in {1..12}; do
+    if [[ $(docker inspect --format '{{.State.Running}}' "$CONTAINER" 2>/dev/null) == true ]] && docker exec -i "$CONTAINER" python -I -B - < "$PROBE"; then return 0; fi
+    sleep 5
+  done
+  return 1
+}
+verify_image() {
+  docker run --rm --network none --read-only --mount "type=bind,src=$MODEL,dst=/models,readonly" --entrypoint python "$1" -I -B -c \
+    'import sys; sys.path[:0] = ["/opt/kometa", "/opt/kometa/create_people_posters"]; from create_people_posters.remote_worker_pipeline import verify_cache; verify_cache("/models")' >/dev/null
+  docker run --rm --network none "$1" --help >/dev/null
+}
+verify_backup() {
+  local target=$1
+  [[ -d $target && ! -L $target && -f $target/backup.tar && -f $target/SHA256SUMS && ! -L $target/backup.tar && ! -L $target/SHA256SUMS ]] || fail 'Invalid backup directory.'
+  [[ $(cat "$target/SHA256SUMS") =~ ^[0-9a-f]{64}\ \ backup.tar$ ]] || fail 'Invalid backup checksum.'
+  (cd "$target" && sha256sum -c SHA256SUMS >/dev/null && tar -tf backup.tar >/dev/null) || fail 'Backup verification failed.'
+}
+backup() {
+  local dir item count=0
+  local paths=(compose.yml)
+  for item in .env secrets; do [[ ! -e $DEPLOY/$item ]] || paths+=("$item"); done
+  [[ ! -L $DEPLOY/.env && ! -L $DEPLOY/secrets ]] || fail 'Configuration contains a symbolic link.'
+  [[ ! -d $DEPLOY/secrets ]] || ! find "$DEPLOY/secrets" -type l -print -quit | grep -q . || fail 'Secrets directory contains a symbolic link.'
+  [[ ! -e $STATE/current.yml ]] || paths+=(.people-worker-management/current.yml)
+  [[ ! -e $STATE/previous.yml ]] || paths+=(.people-worker-management/previous.yml)
+  [[ ! -e $STATE/source-sha ]] || paths+=(.people-worker-management/source-sha)
+  [[ ! -e $STATE/image-id ]] || paths+=(.people-worker-management/image-id)
+  dir=$(mktemp -d "$BACKUPS/backup-$(date -u +%Y%m%dT%H%M%SZ)-XXXXXXXX")
+  chmod 700 "$dir"
+  tar -C "$DEPLOY" -cf "$dir/backup.tar" -- "${paths[@]}"
+  (cd "$dir" && sha256sum backup.tar > SHA256SUMS)
+  verify_backup "$dir"
+  printf '%s\n' people-worker-managed-v1 > "$dir/managed"
+  printf 'Verified private backup: %s\n' "$dir"
+  while IFS= read -r -d '' item; do
+    [[ -f $item/managed && ! -L $item && $(cat "$item/managed") == people-worker-managed-v1 ]] || continue
+    (verify_backup "$item") >/dev/null 2>&1 || continue
+    count=$((count + 1))
+    if (( count > KEEP )); then rm -rf -- "$item"; fi
+  done < <(find "$BACKUPS" -mindepth 1 -maxdepth 1 -type d -name 'backup-*' -print0 | sort -zr)
+}
+install_cli() {
+  local source=$1 release link installed
+  bash -n "$source/people-worker"
+  bash -n "$source/with-drain"
+  mkdir -p "$BIN_DIR" "$LIB_DIR/releases"
+  [[ ! -L $LIB_DIR && ! -L $LIB_DIR/releases ]] || fail 'Unsafe CLI installation directory.'
+  if [[ -L $BIN_DIR/people-worker ]]; then
+    installed=$(readlink -f "$BIN_DIR/people-worker")
+    [[ $installed == "$LIB_DIR"/releases/*/people-worker ]] || fail 'Refusing to replace an unmanaged CLI link.'
+  elif [[ -e $BIN_DIR/people-worker ]]; then
+    fail 'Refusing to replace an unmanaged CLI.'
+  fi
+  release=$(mktemp -d "$LIB_DIR/releases/release-XXXXXXXX")
+  for name in people-worker with-drain readiness.py; do cp -- "$source/$name" "$release/$name"; chmod 755 "$release/$name"; cmp -s "$source/$name" "$release/$name" || fail 'CLI installation verification failed.'; done
+  link=$(mktemp -u "$BIN_DIR/.people-worker.XXXXXXXX")
+  ln -s -- "$release/people-worker" "$link"
+  mv -Tf -- "$link" "$BIN_DIR/people-worker"
+}
+fetch_source() {
+  local revision=${1:-origin/main} sha
+  if [[ ! -d $STATE/repo/.git ]]; then git clone --no-checkout "$REPOSITORY" "$STATE/repo"; fi
+  git -C "$STATE/repo" fetch origin main
+  sha=$(git -C "$STATE/repo" rev-parse --verify "$revision^{commit}")
+  [[ $sha =~ ^[0-9a-f]{40}$ ]] || fail 'Invalid source revision.'
+  git -C "$STATE/repo" merge-base --is-ancestor "$sha" origin/main || fail 'Revision is not contained in approved main.'
+  git -C "$STATE/repo" checkout --detach "$sha" >/dev/null
+  [[ -z $(git -C "$STATE/repo" status --porcelain --untracked-files=all) && -z $(git -C "$STATE/repo" clean -ndx) ]] || fail 'Managed source checkout contains unexpected files.'
+  SOURCE_SHA=$sha
+}
+deploy_locked() {
+  local target=$1 previous=$2 source_sha=${3:-} reference expected actual
+  reference=$(sed -n 's/^[[:space:]]*image: "\([^"]*\)"$/\1/p' "$target")
+  expected=$(docker image inspect --format '{{.Id}}' "$reference")
+  if ! compose "$target" up -d --no-deps --force-recreate "$SERVICE" ||
+     ! actual=$(docker inspect --format '{{.Image}}' "$CONTAINER") ||
+     [[ $actual != "$expected" ]] || ! readiness; then
+    echo 'Deployment or readiness failed; attempting to restore the previous image.' >&2
+    compose "$previous" up -d --no-deps --force-recreate "$SERVICE" || true
+    return 1
+  fi
+  cp -- "$previous" "$STATE/previous.yml.tmp"
+  mv -f -- "$STATE/previous.yml.tmp" "$STATE/previous.yml"
+  cp -- "$target" "$STATE/current.yml.tmp"
+  mv -f -- "$STATE/current.yml.tmp" "$STATE/current.yml"
+  docker inspect --format '{{.Image}}' "$CONTAINER" > "$STATE/image-id.tmp"
+  mv -f -- "$STATE/image-id.tmp" "$STATE/image-id"
+  if [[ -n $source_sha ]]; then
+    [[ $source_sha =~ ^[0-9a-f]{40}$ ]] || return 1
+    printf '%s\n' "$source_sha" > "$STATE/source-sha.tmp"
+    mv -f -- "$STATE/source-sha.tmp" "$STATE/source-sha"
+  else
+    rm -f -- "$STATE/source-sha"
+  fi
+}
+
+case ${1:-} in
+  install)
+    require_environment; lock_management
+    [[ -f $SOURCE_DIR/with-drain && -f $SOURCE_DIR/readiness.py ]] || fail 'Run install from the reviewed worker source directory.'
+    install_cli "$SOURCE_DIR"
+    echo 'Installed. Existing deployment and credentials were not changed.'
+    ;;
+  backup) require_environment; lock_management; backup ;;
+  verify) require_environment; [[ $# == 2 ]] || fail 'Usage: people-worker verify BACKUP_DIRECTORY'; verify_backup "$2"; echo 'Backup checksum and archive verified.' ;;
+  status)
+    require_environment
+    docker inspect --format 'image={{.Image}} running={{.State.Running}} restarts={{.RestartCount}}' "$CONTAINER"
+    if [[ -f $STATE/source-sha && -f $STATE/image-id ]] && [[ $(docker inspect --format '{{.Image}}' "$CONTAINER") == "$(cat "$STATE/image-id")" ]]; then printf 'source='; cat "$STATE/source-sha"; else echo 'source=unknown'; fi
+    [[ ! -f $CONTROL/drain ]] || echo 'Worker is drained.'
+    readiness || fail 'Worker readiness could not be verified.'
+    ;;
+  logs)
+    require_environment
+    # Only fixed worker messages are displayed; do not relay arbitrary output.
+    docker logs --tail 500 "$CONTAINER" 2>&1 | grep -E '^(People processing recorded; not approved or published|People worker attempt stopped; inspect server job state|Worker stopped after bounded failures)$' || true
+    ;;
+  update)
+    require_environment; lock_management
+    [[ $# -le 2 ]] || fail 'Usage: people-worker update [REVISION]'
+    [[ -x $HELPER && -f $PROBE ]] || fail 'Install the management CLI first.'
+    fetch_source "${2:-origin/main}"
+    tag=kometa-people-worker:git-$SOURCE_SHA
+    docker build --label "org.opencontainers.image.revision=$SOURCE_SHA" -t "$tag" -f "$STATE/repo/create_people_posters/worker/Dockerfile" "$STATE/repo"
+    verify_image "$tag"
+    runtime_check
+    backup
+    old=$(docker inspect --format '{{.Image}}' "$CONTAINER")
+    docker tag "$old" kometa-people-worker:management-rollback
+    write_override "$STATE/target.yml" "$tag"
+    write_override "$STATE/old.yml" "$old"
+    compose "$STATE/target.yml" config >/dev/null
+    compose "$STATE/old.yml" config >/dev/null
+    export PEOPLE_WORKER_HOME="$DEPLOY" PEOPLE_WORKER_MODELS="$MODEL" PEOPLE_WORKER_CONTROL="$CONTROL" PEOPLE_WORKER_CONTAINER="$CONTAINER" PEOPLE_WORKER_SERVICE="$SERVICE" PEOPLE_WORKER_BIN_DIR="$BIN_DIR" PEOPLE_WORKER_LIB_DIR="$LIB_DIR"
+    bash "$HELPER" "$CONTROL" "$TIMEOUT" -- bash "$SELF" __deploy "$STATE/target.yml" "$STATE/old.yml" "$SOURCE_SHA"
+    install_cli "$STATE/repo/create_people_posters/worker"
+    echo 'Worker updated and readiness verified.'
+    ;;
+  rollback)
+    require_environment; lock_management
+    [[ ${2:-} == --confirm-compatible && $# == 2 ]] || fail 'Review server protocol compatibility, then run: people-worker rollback --confirm-compatible'
+    [[ -f $STATE/previous.yml && -f $STATE/current.yml ]] || fail 'No recorded rollback image.'
+    image=$(sed -n 's/^[[:space:]]*image: "\([^"]*\)"$/\1/p' "$STATE/previous.yml")
+    verify_image "$image"
+    runtime_check
+    backup
+    docker tag "$image" kometa-people-worker:management-rollback-target
+    old=$(docker inspect --format '{{.Image}}' "$CONTAINER")
+    docker tag "$old" kometa-people-worker:management-rollback
+    cp "$STATE/previous.yml" "$STATE/rollback-target.yml"
+    cp "$STATE/current.yml" "$STATE/rollback-old.yml"
+    compose "$STATE/rollback-target.yml" config >/dev/null
+    compose "$STATE/rollback-old.yml" config >/dev/null
+    export PEOPLE_WORKER_HOME="$DEPLOY" PEOPLE_WORKER_MODELS="$MODEL" PEOPLE_WORKER_CONTROL="$CONTROL" PEOPLE_WORKER_CONTAINER="$CONTAINER" PEOPLE_WORKER_SERVICE="$SERVICE" PEOPLE_WORKER_BIN_DIR="$BIN_DIR" PEOPLE_WORKER_LIB_DIR="$LIB_DIR"
+    bash "$HELPER" "$CONTROL" "$TIMEOUT" -- bash "$SELF" __deploy "$STATE/rollback-target.yml" "$STATE/rollback-old.yml"
+    echo 'Previous image restored and readiness verified.'
+    ;;
+  __deploy)
+    require_environment
+    [[ -f $CONTROL/drain && ! -L $CONTROL/drain ]] || fail 'Deployment requires a drained worker.'
+    exec {test_fd}>>"$CONTROL/lease.lock"
+    if flock -n "$test_fd"; then fail 'Deployment requires the worker lease lock.'; fi
+    docker exec "$CONTAINER" python -I -c $'import fcntl,os,sys\nfd=os.open("/control/lease.lock", os.O_RDWR | getattr(os,"O_NOFOLLOW",0))\ntry:\n fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\nexcept BlockingIOError:\n sys.exit(0)\nsys.exit(1)' >/dev/null || fail 'Host and worker do not share the expected lease lock.'
+    deploy_locked "$2" "$3" "${4:-}"
+    ;;
+  *) echo 'Usage: people-worker {install|update|backup|verify|status|logs|rollback}' >&2; exit 2 ;;
+esac
