@@ -1,0 +1,44 @@
+name: PR 88 isolated image qualification
+on:
+  push:
+    branches: [codex/pr88-image-qualification]
+permissions:
+  contents: read
+jobs:
+  qualify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 1575ad046a95ca0a9aa3bce1aea9eff9dc555a53
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify exact PR commit and legacy compatibility inputs
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 1575ad046a95ca0a9aa3bce1aea9eff9dc555a53
+          git show fc8b4406f5a24930560c344d0e386c45755eceb8:create_people_posters/remote_worker_models.json > /tmp/legacy-pins.json
+          git show fc8b4406f5a24930560c344d0e386c45755eceb8:create_people_posters/worker_lease_gate.py > /tmp/legacy-gate.py
+          cmp /tmp/legacy-pins.json create_people_posters/remote_worker_models.json
+          cmp /tmp/legacy-gate.py create_people_posters/worker_lease_gate.py
+      - name: Build complete image with pinned dependencies
+        run: docker build --no-cache -t people-worker-pr88-ci -f create_people_posters/worker/Dockerfile .
+      - name: Check entrypoint and non-root readability
+        run: |
+          set -euo pipefail
+          docker run --rm --network none people-worker-pr88-ci --help
+          docker run --rm --network none --entrypoint python people-worker-pr88-ci -I -c 'import os,pathlib; assert os.getuid()==10001; root=pathlib.Path("/opt/kometa/create_people_posters"); files=list(root.glob("*.py"))+[root/"remote_worker_models.json",root/"worker/readiness.py"]; assert files and all(os.access(f,os.R_OK) for f in files)'
+      - name: Verify missing model cache is rejected
+        run: |
+          set -euo pipefail
+          if docker run --rm --network none --entrypoint python people-worker-pr88-ci -I -c 'import sys; sys.path[:0]=["/opt/kometa", "/opt/kometa/create_people_posters"]; from create_people_posters.remote_worker_pipeline import verify_cache; verify_cache("/models")'; then
+            echo 'Empty model cache was accepted' >&2
+            exit 1
+          fi
+      - name: Exercise management and lease integration
+        run: |
+          set -euo pipefail
+          bash -n create_people_posters/worker/people-worker
+          bash -n create_people_posters/worker/with-drain
+          PYTHONDONTWRITEBYTECODE=1 python3 -m unittest create_people_posters.tests.test_worker_management_cli create_people_posters.tests.test_worker_readiness create_people_posters.tests.test_worker_host_drain create_people_posters.tests.test_worker_lease_gate_linux -v
