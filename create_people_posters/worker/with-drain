@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# Run a deployment command only after the worker's current lease finishes.
+set -Eeuo pipefail
+umask 077
+
+if (( $# < 4 )) || [[ $3 != -- || ! $2 =~ ^[0-9]+$ ]]; then
+    echo 'Usage: with-drain CONTROL_DIRECTORY TIMEOUT_SECONDS -- COMMAND [ARG...]' >&2
+    exit 2
+fi
+control=$1
+timeout=$2
+shift 3
+if [[ ! -d $control || -L $control || -L $control/lease.lock || -L $control/drain ]]; then
+    echo 'Unsafe or missing worker control directory.' >&2
+    exit 1
+fi
+# Never remove a marker left by a previous interrupted deployment.
+if ! (set -o noclobber; : > "$control/drain") 2>/dev/null; then
+    echo 'Worker is already drained or its drain marker cannot be created.' >&2
+    exit 1
+fi
+echo 'Waiting for the current worker attempt to finish.' >&2
+exec {lockfd}>>"$control/lease.lock"
+if ! flock -w "$timeout" "$lockfd"; then
+    echo 'Drain timed out; the drain marker remains in place for operator review.' >&2
+    exit 1
+fi
+if "$@"; then
+    rm -- "$control/drain"
+else
+    echo 'Deployment failed; the drain marker remains in place for operator review.' >&2
+    exit 1
+fi

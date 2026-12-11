@@ -1,5 +1,8 @@
 # Remote People CPU worker
 
+For host installation, verified configuration backups, upgrades and rollback,
+see [People worker host management](MANAGEMENT.md).
+
 This worker belongs to Defaults-Image-Creation. Logscan owns queue admission,
 Discord identity, leases, artifact intake and human review. Logscan PR #130 is
 required for this protocol. This image never publishes, approves or claims work.
