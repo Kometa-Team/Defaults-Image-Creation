@@ -7,16 +7,18 @@ permissions:
 jobs:
   qualify:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 1575ad046a95ca0a9aa3bce1aea9eff9dc555a53
+          ref: codex/pr88-image-qualification
           fetch-depth: 0
           persist-credentials: false
-      - name: Verify exact PR commit and legacy compatibility inputs
+      - name: Select exact PR commit and preserve model bootstrap helper
         run: |
           set -euo pipefail
+          cp qualification/bootstrap_models.py "$RUNNER_TEMP/bootstrap_models.py"
+          git checkout --detach 1575ad046a95ca0a9aa3bce1aea9eff9dc555a53
           test "$(git rev-parse HEAD)" = 1575ad046a95ca0a9aa3bce1aea9eff9dc555a53
           git show fc8b4406f5a24930560c344d0e386c45755eceb8:create_people_posters/remote_worker_models.json > /tmp/legacy-pins.json
           git show fc8b4406f5a24930560c344d0e386c45755eceb8:create_people_posters/worker_lease_gate.py > /tmp/legacy-gate.py
@@ -36,6 +38,13 @@ jobs:
             echo 'Empty model cache was accepted' >&2
             exit 1
           fi
+      - name: Download and verify pinned model cache
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/people-models"
+          docker run --rm --user 0:0 --mount "type=bind,src=$RUNNER_TEMP/people-models,dst=/models" --mount "type=bind,src=$RUNNER_TEMP/bootstrap_models.py,dst=/tmp/bootstrap_models.py,readonly" --entrypoint python people-worker-pr88-ci -I /tmp/bootstrap_models.py
+          sudo chmod -R a+rX "$RUNNER_TEMP/people-models"
+          docker run --rm --network none --mount "type=bind,src=$RUNNER_TEMP/people-models,dst=/models,readonly" --entrypoint python people-worker-pr88-ci -I -c 'import os,sys; assert os.getuid()==10001; sys.path[:0]=["/opt/kometa", "/opt/kometa/create_people_posters"]; from create_people_posters.remote_worker_pipeline import verify_cache; verify_cache("/models"); print("Pinned cache verified as UID 10001")'
       - name: Exercise management and lease integration
         run: |
           set -euo pipefail
