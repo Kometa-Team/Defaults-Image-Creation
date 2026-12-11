@@ -32,10 +32,22 @@ class WorkerManagementIntegration(unittest.TestCase):
         self.lib = self.root / "lib"
         for path in (self.home / "control", self.home / "secrets", self.home / "scratch", self.model, self.bin):
             path.mkdir(parents=True)
-        (self.home / "compose.yml").write_text("services:\n  people-worker:\n    image: old\n")
+        (self.home / "compose.yml").write_text(
+            'services:\n  people-worker:\n    image: kometa-people-worker:pr85-fc8b440-fixed\n'
+            '    container_name: logscan-people-worker\n    restart: "no"\n    mem_limit: 16g\n'
+            '    user: "10001:10001"\n    command:\n      - --origin\n      - https://example.invalid\n'
+            '      - --credential-file\n      - /run/worker-secrets/worker-token\n'
+            '      - --tmdb-key-file\n      - /run/worker-secrets/tmdb-key\n'
+            '      - --cache\n      - /models\n      - --scratch\n      - /scratch\n'
+            '      - --control-dir\n      - /control\n    volumes:\n'
+            f'      - {self.model}:/models:ro\n      - {self.home}/secrets:/run/worker-secrets:ro\n'
+            f'      - {self.home}/scratch:/scratch\n      - {self.home}/control:/control\n'
+        )
         (self.home / "secrets" / "worker-token").write_text("secret-placeholder")
+        (self.home / "secrets" / "tmdb-key").write_text("tmdb-placeholder")
         (self.home / "control" / "lease.lock").touch()
         (self.home / "scratch" / "evidence").write_text("retain")
+        (self.model / "model-data").write_text("retain-model")
         self.image = self.root / "image"
         self.image.write_text("sha256:" + "b" * 64)
         self.docker_log = self.root / "docker-log"
@@ -98,6 +110,9 @@ esac
         return result
 
     def test_install_update_backup_verify_and_rollback(self):
+        original_compose = (self.home / "compose.yml").read_bytes()
+        original_token = (self.home / "secrets" / "worker-token").read_bytes()
+        original_tmdb = (self.home / "secrets" / "tmdb-key").read_bytes()
         self.invoke("install")
         self.assertTrue((self.bin / "people-worker").is_file())
         installed = subprocess.run(["bash", str(self.bin / "people-worker"), "update"], env=self.env, text=True, capture_output=True, timeout=20)
@@ -109,6 +124,10 @@ esac
         self.invoke("rollback", "--confirm-compatible")
         self.assertEqual(self.image.read_text().strip(), "sha256:" + "b" * 64)
         self.assertEqual((self.home / "scratch" / "evidence").read_text(), "retain")
+        self.assertEqual((self.home / "compose.yml").read_bytes(), original_compose)
+        self.assertEqual((self.home / "secrets" / "worker-token").read_bytes(), original_token)
+        self.assertEqual((self.home / "secrets" / "tmdb-key").read_bytes(), original_tmdb)
+        self.assertEqual((self.model / "model-data").read_text(), "retain-model")
         self.assertFalse((self.home / "control" / "drain").exists())
 
     def test_failed_update_restores_old_image_and_preserves_drain(self):
