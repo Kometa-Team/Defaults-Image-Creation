@@ -399,6 +399,14 @@ def test_invalid_binding_and_missing_revision_never_reach_github():
     assert not gh.calls
 
 
+def test_person_name_with_dot_bucket_is_rejected_before_github():
+    logscan, gh = Logscan(images()), Github()
+    logscan.item["name"] = ".Verified Person"
+    with pytest.raises(publisher.PublisherError, match="invalid_person_name"):
+        publisher.process_once(logscan, gh)
+    assert gh.calls == []
+
+
 def test_reconciliation_refuses_changed_pull_request_content():
     logscan, gh = Logscan(images()), Github()
     publisher.process_once(logscan, gh)

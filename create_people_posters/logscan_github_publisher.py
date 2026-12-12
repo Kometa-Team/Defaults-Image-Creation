@@ -116,7 +116,7 @@ def validate_lease(item):
     ):
         raise PublisherError("invalid_person_name")
     safe = re.sub(r'[\\/:*?"<>|]+', "_", unicodedata.normalize("NFC", name))
-    if not safe.strip() or safe in (".", "..") or len(safe.encode("utf-8")) > 251:
+    if not safe.strip() or safe.startswith(".") or len(safe.encode("utf-8")) > 251:
         raise PublisherError("invalid_person_name")
 
     paths = {}
