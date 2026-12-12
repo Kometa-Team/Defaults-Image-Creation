@@ -1204,3 +1204,244 @@ def test_batch_fence_rejects_unsealed_writes_tampered_scope_and_expired_lease(
             "GET", f"{base}/artifacts/{person}/original", lease=token, binary=True
         )
     assert expired.value.status == 409
+
+
+def pilot_batches(client, db):
+    selection = {"person_ids": [1]}
+    plan = client.post("/api/people/publications/plan", json=selection).json
+    assert plan["eligible"] == 1
+    result = client.post(
+        "/api/people/publications/confirm",
+        json={"selection": selection, "fingerprint": plan["fingerprint"]},
+    )
+    assert result.status_code == 200 and result.json["pr_count"] == 2
+    person = db.execute("SELECT id FROM people_publications").fetchone()[0]
+    batches = {
+        row["kind"]: row["id"]
+        for row in db.execute("SELECT id,kind FROM people_publication_batches")
+    }
+    return person, batches
+
+
+@pytest.mark.parametrize("previous_split", [False, True])
+def test_pilot_write_rejection_preserves_paired_batch_and_retry_history(
+    batch_console, monkeypatch, previous_split
+):
+    from urllib.error import HTTPError
+
+    from publisher_batches import API, process_batch
+
+    client, logscan, db = batch_console
+    person, batches = pilot_batches(client, db)
+    gh = BatchGithub()
+    real_request = gh.request
+    original, transparent = batches["original"], batches["transparent"]
+
+    class RulesRejection:
+        def open(self, req, timeout):
+            raise HTTPError(
+                req.full_url,
+                422,
+                "synthetic provider text",
+                {},
+                io.BytesIO(b'{"message":"GH013: synthetic policy detail"}'),
+            )
+
+    transport = publisher.Transport(
+        "https://api.github.com", "synthetic-token", github=True
+    )
+    transport.opener = RulesRejection()
+
+    def reject_ref(method, path, payload=None):
+        if method == "POST" and path.endswith("/git/refs"):
+            return transport.request(method, path, payload)
+        return real_request(method, path, payload)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(gh, "request", reject_ref)
+        with pytest.raises(publisher.PublisherError) as failed:
+            process_batch(logscan, gh, expected_batch=original)
+    assert (failed.value.status, failed.value.endpoint, failed.value.reason) == (
+        422,
+        "github.ref_create",
+        "repository_rules_rejected",
+    )
+    assert gh.opens == []
+    assert (
+        "logscan/batches/" + original + "/original"
+        not in gh.repos[publisher.REPOS["original"]]["refs"]
+    )
+
+    if previous_split:
+        batch = logscan.request("POST", API + "/lease")["batch"]
+        assert batch["id"] == transparent
+        # Reproduce the second transition already persisted by the old pilot image.
+        logscan.request(
+            "POST",
+            f"{API}/{transparent}/split",
+            {
+                "files": 100,
+                "bytes": 1_500_000_000,
+                "exclude": {person: "publication_member_unavailable"},
+            },
+            lease=batch["lease"],
+        )
+    else:
+        with pytest.raises(
+            publisher.PublisherError, match="paired_batch_needs_attention"
+        ) as blocked:
+            process_batch(logscan, gh, expected_batch=transparent)
+        assert blocked.value.defer
+        assert (
+            db.execute(
+                "SELECT count(*) FROM people_publication_assignments WHERE error IS NOT NULL"
+            ).fetchone()[0]
+            == 1
+        )
+    states = {
+        row["id"]: (row["status"], row["sealed"])
+        for row in db.execute("SELECT id,status,sealed FROM people_publication_batches")
+    }
+    assert states == {
+        original: ("attention", 1),
+        transparent: ("split" if previous_split else "queued", 0),
+    }
+    events = db.execute(
+        "SELECT count(*) FROM people_publication_events WHERE event='failed'"
+    ).fetchone()[0]
+
+    retried = client.post(
+        f"/api/people/publications/{person}/retry", json={"confirmation": "retry"}
+    )
+    assert retried.status_code == 200
+    assignments = dict(
+        db.execute("SELECT kind,batch FROM people_publication_assignments")
+    )
+    assert assignments["original"] == original
+    assert (assignments["transparent"] != transparent) == previous_split
+    assert (
+        db.execute(
+            "SELECT count(*) FROM people_publication_events WHERE event='failed'"
+        ).fetchone()[0]
+        == events
+    )
+    # Simulate time passing for a blocked batch whose lease was left to expire.
+    with db:
+        db.execute(
+            "UPDATE people_publication_batches SET lease_until=0 WHERE id=?",
+            (transparent,),
+        )
+    assert process_batch(logscan, gh, expected_batch=original)
+    assert process_batch(logscan, gh, expected_batch=assignments["transparent"])
+    assert len(gh.opens) == 2
+    assert (
+        db.execute(
+            "SELECT count(*) FROM people_publication_targets WHERE state='pr_open'"
+        ).fetchone()[0]
+        == 2
+    )
+
+
+@pytest.mark.parametrize("lost_endpoint,visible_prs", [("/git/refs", 0), ("/pulls", 1)])
+def test_resume_partial_git_write_without_recreating_ref_or_pr(
+    batch_console, monkeypatch, lost_endpoint, visible_prs
+):
+    from publisher_batches import process_batch
+
+    client, logscan, db = batch_console
+    _, batches = pilot_batches(client, db)
+    batch = batches["original"]
+    gh = BatchGithub()
+    real_request = gh.request
+
+    def lose_response(method, path, payload=None):
+        response = real_request(method, path, payload)
+        if method == "POST" and path.endswith(lost_endpoint):
+            raise publisher.PublisherError("remote_unavailable", defer=True)
+        return response
+
+    with monkeypatch.context() as patch:
+        patch.setattr(gh, "request", lose_response)
+        with pytest.raises(publisher.PublisherError, match="remote_unavailable"):
+            process_batch(logscan, gh, expected_batch=batch)
+    assert len(gh.opens) == visible_prs
+
+    with db:
+        db.execute(
+            "UPDATE people_publication_batches SET lease_until=0,observed=0 WHERE id=?",
+            (batch,),
+        )
+    previous_writes = len(gh.writes)
+    assert process_batch(logscan, gh, expected_batch=batch)
+    assert len(gh.opens) == 1 and len(gh.writes) - previous_writes == 1 - visible_prs
+    assert gh.writes.count((publisher.REPOS["original"], "git/refs")) == 1
+    assert (
+        db.execute(
+            "SELECT state FROM people_publication_targets WHERE kind='original'"
+        ).fetchone()[0]
+        == "pr_open"
+    )
+
+
+def test_expected_batch_mismatch_stops_before_github(batch_console):
+    from publisher_batches import process_batch
+
+    client, logscan, db = batch_console
+    _, batches = pilot_batches(client, db)
+    gh = BatchGithub()
+    with pytest.raises(
+        publisher.PublisherError, match="expected_batch_not_leased"
+    ) as failure:
+        process_batch(logscan, gh, expected_batch=batches["transparent"])
+    assert failure.value.defer and gh.writes == [] and gh.opens == []
+    assert (
+        db.execute(
+            "SELECT count(*) FROM people_publication_batches WHERE sealed=1"
+        ).fetchone()[0]
+        == 0
+    )
+
+
+@pytest.mark.parametrize("status", [400, 409])
+def test_logscan_write_check_rejection_is_diagnosed_before_github_writes(
+    batch_console, monkeypatch, status
+):
+    from urllib.error import HTTPError
+
+    from publisher_batches import process_batch
+
+    client, logscan, db = batch_console
+    _, batches = pilot_batches(client, db)
+    original = batches["original"]
+    gh = BatchGithub()
+    actual_open = logscan.opener.open
+    reason = (
+        "invalid_write_check_payload"
+        if status == 400
+        else "paired_batch_needs_attention"
+    )
+
+    def reject_write_check(req, timeout):
+        if req.full_url.endswith("/write-check"):
+            response = {
+                400: b'{"error":"Identify whether this write exposes the batch on GitHub."}',
+                409: b'{"error":"A paired target needs attention before creating a new GitHub ref or PR."}',
+            }[status]
+            raise HTTPError(
+                req.full_url, status, "synthetic rejection", {}, io.BytesIO(response)
+            )
+        return actual_open(req, timeout)
+
+    monkeypatch.setattr(logscan.opener, "open", reject_write_check)
+    with pytest.raises(publisher.PublisherError) as denied:
+        process_batch(logscan, gh, expected_batch=original)
+    assert (
+        denied.value.method == "POST"
+        and denied.value.endpoint == "logscan.batch.write_check"
+    )
+    assert denied.value.status == status and denied.value.reason == reason
+    assert gh.writes == []
+    batch = db.execute(
+        "SELECT status,sealed FROM people_publication_batches WHERE id=?", (original,)
+    ).fetchone()
+    assert tuple(batch) == ("attention" if status == 400 else "queued", 1)

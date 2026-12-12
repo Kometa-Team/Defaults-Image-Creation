@@ -70,6 +70,29 @@ def ref_commit(gh, repo, branch):
     return obj["sha"]
 
 
+def find_branch_head(gh, repo, branch):
+    try:
+        return ref_commit(gh, repo, branch)
+    except PublisherError as error:
+        if error.status != 404:
+            raise
+        return None
+
+
+def create_branch(gh, repo, branch, head, write):
+    try:
+        write("/git/refs", {"ref": "refs/heads/" + branch, "sha": head})
+    except PublisherError as error:
+        if error.defer or error.status not in (409, 422):
+            raise
+        observed = find_branch_head(gh, repo, branch)
+        if observed is None:
+            # An absent ref cannot explain a rejected create. Preserve its diagnosis.
+            raise
+        return observed
+    return ref_commit(gh, repo, branch)
+
+
 def commit_tree(gh, repo, commit):
     obj = get(gh, repo, "/git/commits/" + commit)
     tree = obj["tree"]["sha"]
@@ -395,12 +418,7 @@ def inspect_pending(gh, current, publication_id, target, kind, path, data):
 
     check_destination(inventory(gh, repo, current.tree), path)
     sha = git_blob(data)
-    try:
-        head = ref_commit(gh, repo, branch)
-    except PublisherError as error:
-        if error.status != 404:
-            raise
-        head = None
+    head = find_branch_head(gh, repo, branch)
     if head:
         verify_branch(gh, current, branch, head, path, sha)
     return branch, head, None
@@ -443,14 +461,7 @@ def create_target(gh, check, current, plan, path, data):
         )
         if not matches(GIT, new_commit["sha"]):
             raise PublisherError("invalid_github_commit")
-        try:
-            write(
-                "/git/refs", {"ref": "refs/heads/" + branch, "sha": new_commit["sha"]}
-            )
-        except PublisherError as error:
-            if error.status != 422:
-                raise
-        head = ref_commit(gh, repo, branch)
+        head = create_branch(gh, repo, branch, new_commit["sha"], write)
         verify_branch(gh, current, branch, head, path, sha)
 
     # The draft requires a human review step before a maintainer merges.
