@@ -80,10 +80,8 @@ class Logscan:
                 raise KeyboardInterrupt()
             for kind, receipt in payload["targets"].items():
                 prior = self.item["targets"][kind]["receipt"]
-                if prior is None or prior["state"] == "pr_closed":
-                    assert receipt["state"] == "pr_open"
-                elif receipt["state"] in {"pr_closed", "merged_verified"}:
-                    assert prior["state"] == "pr_open" and prior["pr"] == receipt["pr"]
+                if prior and prior["state"] != "pr_closed":
+                    assert prior["pr"] == receipt["pr"]
             self.receipts.append(payload)
             for kind, receipt in payload["targets"].items():
                 self.item["targets"][kind]["state"] = receipt["state"]
@@ -421,15 +419,34 @@ def test_reconciliation_refuses_changed_pull_request_content():
     )
 
 
-def test_merged_pr_without_prior_receipt_stops_without_fabricating_receipt():
+@pytest.mark.parametrize("terminal_state", ["pr_closed", "merged_verified"])
+def test_terminal_pr_without_prior_receipt_recovers_current_observation(terminal_state):
     logscan, gh = Logscan(images()), Github()
     logscan.crash = True
     with pytest.raises(KeyboardInterrupt):
         publisher.process_once(logscan, gh)
-    gh.merge(publisher.REPOS["original"])
-    with pytest.raises(
-        publisher.PublisherError, match="unrecorded_pr_closed_or_merged"
-    ):
+    repo = publisher.REPOS["original"]
+    if terminal_state == "merged_verified":
+        gh.merge(repo)
+    else:
+        next(iter(gh.repos[repo]["pulls"].values()))["state"] = "closed"
+
+    assert publisher.process_once(logscan, gh)
+    assert len(logscan.receipts) == gh.pr_creations == 1
+    assert logscan.receipts[0]["targets"]["original"]["state"] == terminal_state
+
+
+def test_unrecorded_merge_with_wrong_main_bytes_is_rejected():
+    logscan, gh = Logscan(images()), Github()
+    logscan.crash = True
+    with pytest.raises(KeyboardInterrupt):
+        publisher.process_once(logscan, gh)
+    repo = publisher.REPOS["original"]
+    gh.merge(repo)
+    original = gh.repos[repo]
+    original["main"]["V/Images/Verified Person.jpg"] = b"changed"
+    original["blobs"][git_blob(b"changed")] = b"changed"
+    with pytest.raises(publisher.PublisherError, match="published_file_conflict"):
         publisher.process_once(logscan, gh)
     assert not logscan.receipts and gh.pr_creations == 1
 
@@ -515,7 +532,10 @@ def test_merge_can_be_verified_after_main_advances():
     assert recorded["default_commit"] == "e" * 40
 
 
-def test_pinned_logscan_routes_with_synthetic_artifacts(monkeypatch, tmp_path):
+@pytest.mark.parametrize("recover_unrecorded", [False, True])
+def test_pinned_logscan_routes_with_synthetic_artifacts(
+    monkeypatch, tmp_path, recover_unrecorded
+):
     """Run the actual Flask routes from the pinned source against an in-memory store."""
     import importlib.util
     import json
@@ -525,16 +545,17 @@ def test_pinned_logscan_routes_with_synthetic_artifacts(monkeypatch, tmp_path):
     from contextlib import contextmanager
     from pathlib import Path
     from types import ModuleType
+    from urllib.error import HTTPError, URLError
 
     contract_path = os.environ.get("LOGSCAN_PUBLICATION_CONTRACT")
     if not contract_path:
         pytest.skip(
             "Set LOGSCAN_PUBLICATION_CONTRACT to the pinned people_publication.py"
         )
-    source = Path(contract_path).read_bytes()
+    source = Path(contract_path).read_bytes().replace(b"\r\n", b"\n")
     assert (
         hashlib.sha256(source).hexdigest()
-        == "6774ca48d38530fc0d9eb23db746fcd56e31f2b8dc6f206499c02caa1b08e1c8"
+        == "1c4ee70e0a56eb523601ac242b286a6d6cc708c1ff1197ec7138f0ae07fef2d0"
     )
     from flask import Blueprint, Flask, jsonify
 
@@ -621,23 +642,48 @@ def test_pinned_logscan_routes_with_synthetic_artifacts(monkeypatch, tmp_path):
     )
     app.register_blueprint(routes)
     secret = tmp_path / "logscan-token"
-    secret.write_text("a" * 48)
+    secret.write_text("  " + "a" * 48 + "\n")
     monkeypatch.setenv("PEOPLE_PUBLISHER_TOKEN_FILE", str(secret))
     client = app.test_client()
 
-    class LogscanRoutes:
-        def request(self, method, path, payload=None, lease=None, binary=False):
-            headers = {"Authorization": "Bearer " + secret.read_text()}
-            if lease:
-                headers["X-Publication-Lease"] = lease
-            reply = client.open(path, method=method, json=payload, headers=headers)
+    class FlaskOpener:
+        lose_receipt = False
+
+        def open(self, req, timeout):
+            assert req.full_url.startswith("https://logscan.example.org/")
+            if self.lose_receipt and req.full_url.endswith("/receipts"):
+                self.lose_receipt = False
+                raise URLError("receipt request interrupted")
+            reply = client.open(
+                urlsplit(req.full_url).path,
+                method=req.get_method(),
+                data=req.data,
+                headers=dict(req.header_items()),
+            )
+            data = io.BytesIO(reply.data)
             if reply.status_code != 200:
-                raise publisher.PublisherError("remote_http_error", reply.status_code)
-            return reply.data if binary else reply.json
+                raise HTTPError(
+                    req.full_url,
+                    reply.status_code,
+                    "test response",
+                    reply.headers,
+                    data,
+                )
+            return data
 
     def status():
         response = client.get(f"/api/people/jobs/{item['job_id']}/publication")
         return response.json["publication"]["status"]
+
+    def interrupt_receipt(logscan, gh, pub):
+        logscan.opener.lose_receipt = True
+        with pytest.raises(publisher.PublisherError, match="remote_unavailable"):
+            publisher.process_once(logscan, gh)
+        assert status() == "publishing"
+        with db:
+            db.execute(
+                "UPDATE people_publications SET lease_until=0 WHERE id=?", (pub,)
+            )
 
     try:
         response = client.post(
@@ -649,20 +695,35 @@ def test_pinned_logscan_routes_with_synthetic_artifacts(monkeypatch, tmp_path):
         )
         assert response.status_code == 200
         assert status() == "queued"
-        gh, logscan = Github(), LogscanRoutes()
-        publisher.process_once(logscan, gh)
-        assert status() == "queued"
-        publisher.process_once(logscan, gh)
-        assert status() == "awaiting_merge"
-        gh.merge(publisher.REPOS["original"])
-        publisher.process_once(logscan, gh)
-        assert status() == "partially_merged"
+        pub = response.json["publications"][0]["id"]
+        gh = Github()
+        logscan = publisher.Transport(
+            "https://logscan.example.org", publisher.read_secret(secret)
+        )
+        logscan.opener = FlaskOpener()
         transparent = gh.repos[publisher.REPOS["transparent"]]
+
+        if recover_unrecorded:
+            interrupt_receipt(logscan, gh, pub)
+            gh.merge(publisher.REPOS["original"])
+            publisher.process_once(logscan, gh)
+            assert status() == "partially_merged"
+            assert gh.pr_creations == 1
+            interrupt_receipt(logscan, gh, pub)
+        else:
+            publisher.process_once(logscan, gh)
+            assert status() == "queued"
+            publisher.process_once(logscan, gh)
+            assert status() == "awaiting_merge"
+            gh.merge(publisher.REPOS["original"])
+            publisher.process_once(logscan, gh)
+            assert status() == "partially_merged"
+
         next(iter(transparent["pulls"].values()))["state"] = "closed"
         publisher.process_once(logscan, gh)
         assert status() == "needs_attention"
+        assert gh.pr_creations == 2
         assert not publisher.process_once(logscan, gh)
-        pub = response.json["publications"][0]["id"]
         retry = client.post(
             f"/api/people/publications/{pub}/retry", json={"confirmation": "retry"}
         )
@@ -672,5 +733,7 @@ def test_pinned_logscan_routes_with_synthetic_artifacts(monkeypatch, tmp_path):
         gh.merge(publisher.REPOS["transparent"])
         publisher.process_once(logscan, gh)
         assert status() == "published"
+        assert gh.pr_creations == 3
+        assert not publisher.process_once(logscan, gh)
     finally:
         db.close()

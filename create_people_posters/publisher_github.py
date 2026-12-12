@@ -294,23 +294,31 @@ def reconcile_target(gh, current, target, kind, path, publication_id, data):
     ):
         raise PublisherError("pull_request_identity_changed")
     verify_pr(pr, repo, branch, old["pr"])
+
+    return observe_pr(gh, current, pr, path, data, previous=old)
+
+
+def observe_pr(gh, current, pr, path, data, *, previous=None):
+    repo, number = current.repo, pr["number"]
+    branch = pr["head"]["ref"]
+    was_verified = previous is not None and previous["state"] == "merged_verified"
     sha = git_blob(data)
     if pr["changed_files"] != 1:
         raise PublisherError("pull_request_content_changed")
-    files = get(gh, repo, "/pulls/" + str(old["pr"]) + "/files?per_page=100")
+    files = get(gh, repo, "/pulls/" + str(number) + "/files?per_page=100")
     check_file_diff(files, path, sha, "pull_request_content_changed")
     if pr["state"] == "open" and pr["merged"] is False and pr["merged_at"] is None:
-        if old["state"] == "merged_verified":
+        if was_verified:
             raise PublisherError("previously_verified_target_changed")
         check_destination(inventory(gh, repo, current.tree), path)
         verify_branch(gh, current, branch, pr["head"]["sha"], path, sha)
-        return old
+        return receipt(repo, path, number, "pr_open")
     if pr["state"] != "closed":
         raise PublisherError("invalid_pull_request_state")
     if pr["merged"] is False and pr["merged_at"] is None:
-        if old["state"] == "merged_verified":
+        if was_verified:
             raise PublisherError("previously_verified_target_changed")
-        return receipt(repo, path, old["pr"], "pr_closed")
+        return receipt(repo, path, number, "pr_closed")
     merge_commit, merged_at = pr["merge_commit_sha"], pr["merged_at"]
     if (
         pr["merged"] is not True
@@ -318,9 +326,9 @@ def reconcile_target(gh, current, target, kind, path, publication_id, data):
         or not matches(MERGE_TIME, merged_at)
     ):
         raise PublisherError("invalid_merge_evidence")
-    if old["state"] == "merged_verified" and (merge_commit, merged_at) != (
-        old["merge_commit"],
-        old["merged_at"],
+    if was_verified and (merge_commit, merged_at) != (
+        previous["merge_commit"],
+        previous["merged_at"],
     ):
         raise PublisherError("previously_verified_target_changed")
     if merge_commit != current.commit:
@@ -335,12 +343,12 @@ def reconcile_target(gh, current, target, kind, path, publication_id, data):
     if path not in entries or entries[path][0] != "100644":
         raise PublisherError("published_file_missing")
     digest = hashlib.sha256(read_blob(gh, repo, entries[path][1])).hexdigest()
-    if digest != target["sha256"]:
+    if digest != hashlib.sha256(data).hexdigest():
         raise PublisherError("published_file_conflict")
     return receipt(
         repo,
         path,
-        old["pr"],
+        number,
         "merged_verified",
         merge_commit=merge_commit,
         merged_at=merged_at,
@@ -370,18 +378,10 @@ def inspect_pending(gh, current, publication_id, target, kind, path, data):
     pr = find_pr(gh, repo, branch)
     if pr:
         verify_pr(pr, repo, branch)
-        if (
-            pr["state"] != "open"
-            or pr["merged_at"] is not None
-            or pr["merged"] is not False
-        ):
-            raise PublisherError("unrecorded_pr_closed_or_merged")
-    check_destination(inventory(gh, repo, current.tree), path)
+        return branch, pr["head"]["sha"], observe_pr(gh, current, pr, path, data)
 
+    check_destination(inventory(gh, repo, current.tree), path)
     sha = git_blob(data)
-    if pr:
-        verify_branch(gh, current, branch, pr["head"]["sha"], path, sha)
-        return branch, pr["head"]["sha"], receipt(repo, path, pr["number"], "pr_open")
     try:
         head = ref_commit(gh, repo, branch)
     except PublisherError as error:
@@ -440,7 +440,7 @@ def create_target(gh, check, current, plan, path, data):
         head = ref_commit(gh, repo, branch)
         verify_branch(gh, current, branch, head, path, sha)
 
-    # The draft blocks merges while the first Logscan receipt is outstanding.
+    # The draft requires a human review step before a maintainer merges.
     check()
     if ref_commit(gh, repo, branch) != head:
         raise PublisherError("publisher_branch_changed", defer=True)
@@ -466,13 +466,6 @@ def create_target(gh, check, current, plan, path, data):
     # The create response can omit fields returned by the individual PR endpoint.
     pr = get(gh, repo, "/pulls/" + str(pr["number"]))
     verify_pr(pr, repo, branch)
-    if (
-        pr["state"] != "open"
-        or pr["merged_at"] is not None
-        or pr["merged"] is not False
-    ):
-        raise PublisherError("unrecorded_pr_closed_or_merged")
     if pr["head"]["sha"] != head:
         raise PublisherError("publisher_branch_changed", defer=True)
-    verify_branch(gh, current, branch, head, path, sha)
-    return receipt(repo, path, pr["number"], "pr_open")
+    return observe_pr(gh, current, pr, path, data)

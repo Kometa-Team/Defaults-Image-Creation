@@ -241,8 +241,15 @@ def work_publication(gh, guard, publication, paths):
             for kind in KINDS
             if targets[kind]["state"] in {"pending", "pr_closed"}
         }
-        # Persist each new PR before attempting a write for the other target.
-        if plans:
+        recovered = {
+            kind: plan[2]
+            for kind, plan in plans.items()
+            if plan[2] is not None and plan[2]["state"] != "pr_open"
+        }
+        changed.update(recovered)
+        # Persist recovered terminal observations and each new PR before
+        # attempting a write for the other target.
+        if plans and not recovered:
             kind = next(iter(plans))
             changed[kind] = create_target(
                 gh, check, current[kind], plans[kind], paths[kind], data[kind]
@@ -300,7 +307,7 @@ def read_secret(path):
             raw = handle.read(515)
     except (OSError, ValueError):
         raise PublisherError("credential_file_unavailable") from None
-    value = raw.rstrip("\r\n")
+    value = raw.strip()
     if len(raw) > 514 or not 32 <= len(value) <= 512:
         raise PublisherError("invalid_credential")
     return value
