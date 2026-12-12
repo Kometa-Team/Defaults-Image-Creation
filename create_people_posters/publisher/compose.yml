@@ -1,0 +1,21 @@
+﻿services:
+  people-publisher:
+    image: kometa-people-publisher:local
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 64
+    mem_limit: 512m
+    user: "10001:10001"
+    command:
+      - --logscan-origin
+      - ${LOGSCAN_ORIGIN:?Set the HTTPS Logscan origin}
+      - --logscan-token-file
+      - /run/secrets/logscan-publisher-token
+      - --github-token-file
+      - /run/secrets/github-publisher-token
+    volumes:
+      - ${LOGSCAN_PUBLISHER_TOKEN_FILE:?Set the Logscan token path}:/run/secrets/logscan-publisher-token:ro
+      - ${GITHUB_PUBLISHER_TOKEN_FILE:?Set the GitHub token path}:/run/secrets/github-publisher-token:ro
