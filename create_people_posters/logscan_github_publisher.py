@@ -20,7 +20,7 @@ from publisher_github import (
     reconcile_target,
     snapshot,
 )
-from publisher_http import PublisherError, Transport
+from publisher_http import PublisherError, Transport, log_failure
 
 KINDS = tuple(REPOS)
 HEX = re.compile(r"[0-9a-f]{64}\Z")
@@ -144,7 +144,7 @@ class LeaseGuard:
         self.path = f"{api}/{publication['id']}"
         self.token = publication["lease"]
         self.stop = threading.Event()
-        self.failed = threading.Event()
+        self.failure = None
         self.thread = threading.Thread(target=self._run, daemon=True)
 
     def request(self, method, suffix, payload=None, *, binary=False):
@@ -154,7 +154,11 @@ class LeaseGuard:
             )
         except PublisherError as error:
             if error.status == 409:
-                raise PublisherError("publication_lease_lost", defer=True) from None
+                if suffix == "/heartbeat" or error.reason == "lease_invalid":
+                    code = "publication_lease_lost"
+                else:
+                    code = "publication_request_conflict"
+                raise error.reclassify(code, defer=True) from None
             raise
 
     def heartbeat(self):
@@ -162,8 +166,8 @@ class LeaseGuard:
             value = self.request("POST", "/heartbeat")
             if not isinstance(value, dict) or not live_expiry(value.get("expires")):
                 raise PublisherError("publication_lease_lost", defer=True)
-        except PublisherError:
-            self.failed.set()
+        except PublisherError as error:
+            self.failure = error
             raise
 
     def _run(self):
@@ -179,11 +183,11 @@ class LeaseGuard:
         return self
 
     def check(self):
-        if self.failed.is_set():
-            raise PublisherError("publication_lease_lost", defer=True)
+        if self.failure:
+            raise self.failure
         self.heartbeat()
-        if self.failed.is_set():
-            raise PublisherError("publication_lease_lost", defer=True)
+        if self.failure:
+            raise self.failure
 
     def __exit__(self, *args):
         self.stop.set()
@@ -297,8 +301,8 @@ def process_once(logscan, gh):
                     {"code": failure.code},
                     publication["lease"],
                 )
-            except PublisherError:
-                pass
+            except PublisherError as reporting_error:
+                log_failure(reporting_error)
         raise failure from None
 
 
@@ -327,7 +331,17 @@ def main():
     parser.add_argument("--max-batch-files", type=int, default=MAX_FILES)
     parser.add_argument("--max-batch-bytes", type=int, default=MAX_BYTES)
     parser.add_argument("--once", action="store_true")
+    parser.add_argument(
+        "--expected-batch",
+        help="Process only if the next lease is this exact batch (requires --once)",
+    )
     args = parser.parse_args()
+    if args.expected_batch is not None and (
+        not args.once or not matches(IDENT, args.expected_batch)
+    ):
+        parser.error(
+            "--expected-batch requires --once and an exact 32-character batch ID"
+        )
     if not 10 <= args.poll_seconds <= 3600:
         parser.error("poll-seconds must be between 10 and 3600")
     if (
@@ -343,16 +357,23 @@ def main():
             "https://api.github.com", read_secret(args.github_token_file), github=True
         )
     except PublisherError as error:
-        print(error.code, file=sys.stderr, flush=True)
+        log_failure(error)
         return 2
     while True:
         try:
-            if process_batch(
-                logscan, github, args.max_batch_files, args.max_batch_bytes
-            ) or process_once(logscan, github):
+            worked = process_batch(
+                logscan,
+                github,
+                args.max_batch_files,
+                args.max_batch_bytes,
+                expected_batch=args.expected_batch,
+            )
+            if worked or (
+                args.expected_batch is None and process_once(logscan, github)
+            ):
                 print("publication_checked", flush=True)
         except PublisherError as error:
-            print(error.code, file=sys.stderr, flush=True)
+            log_failure(error)
             if args.once:
                 return 1
         if args.once:

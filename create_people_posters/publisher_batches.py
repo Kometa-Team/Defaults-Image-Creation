@@ -20,6 +20,8 @@ from publisher_github import (
     REPOS,
     check_destination,
     check_file_set,
+    create_branch,
+    find_branch_head,
     find_pr,
     get,
     git_blob,
@@ -34,7 +36,7 @@ from publisher_github import (
     verify_files_branch,
     verify_pr,
 )
-from publisher_http import MAX_IMAGE_BYTES, PublisherError
+from publisher_http import MAX_IMAGE_BYTES, PublisherError, log_failure
 
 API = "/api/people-publisher/batches"
 MAX_FILES = 100
@@ -198,8 +200,8 @@ def preflight(gh, guard, batch, current, files, size):
         pub = item["publication"]
         person = item["person"]
         try:
-            if item["blocked"]:
-                raise PublisherError("publication_member_unavailable")
+            if person.get("invalid"):
+                raise PublisherError("approval_integrity_failed")
             if item["bytes"] > size:
                 raise PublisherError("publisher_batch_limit")
             for target in KINDS:
@@ -212,6 +214,10 @@ def preflight(gh, guard, batch, current, files, size):
                 check_destination(
                     inventory(gh, state.repo, state.tree), item["paths"][target]
                 )
+            if item["blocked"]:
+                # A paired operational failure does not invalidate this member.
+                # An expired lease lets Logscan revisit the same batch after retry.
+                raise PublisherError("paired_batch_needs_attention", defer=True)
             data = {
                 target: guard.request("GET", f"/artifacts/{pub}/{target}", binary=True)
                 for target in KINDS
@@ -253,7 +259,7 @@ def preflight(gh, guard, batch, current, files, size):
     return {item["path"]: item["blob"] for item in batch["members"]}
 
 
-def create_batch_pr(gh, guard, batch, current, branch, expected):
+def create_batch_pr(gh, guard, batch, current, branch, expected, head):
     kind = batch["kind"]
     state = current[kind]
 
@@ -267,12 +273,6 @@ def create_batch_pr(gh, guard, batch, current, branch, expected):
         check(visible=path == "/git/refs")
         return gh.request("POST", github_path(state.repo, path), value)
 
-    try:
-        head = ref_commit(gh, state.repo, branch)
-    except PublisherError as error:
-        if error.status != 404:
-            raise
-        head = None
     if not head:
         for item in batch["members"]:
             data = guard.request(
@@ -315,12 +315,7 @@ def create_batch_pr(gh, guard, batch, current, branch, expected):
         )
         if not matches(GIT, commit.get("sha")):
             raise PublisherError("invalid_github_commit")
-        try:
-            write("/git/refs", {"ref": "refs/heads/" + branch, "sha": commit["sha"]})
-        except PublisherError as error:
-            if error.status != 422:
-                raise
-        head = ref_commit(gh, state.repo, branch)
+        head = create_branch(gh, state.repo, branch, commit["sha"], write)
     verify_files_branch(gh, state, branch, head, expected)
     check(visible=True)
     if ref_commit(gh, state.repo, branch) != head:
@@ -465,25 +460,35 @@ def work_batch(gh, guard, batch, files, size):
     kind = batch["kind"]
     branch = f"logscan/batches/{batch['id']}/{kind}"
     pr = find_pr(gh, batch["repository"], branch)
+    expected = {item["path"]: item["blob"] for item in batch["members"]}
     if pr:
         if not batch["sealed"]:
             raise PublisherError("unsealed_batch_branch_conflict")
-        expected = {item["path"]: item["blob"] for item in batch["members"]}
     else:
         if batch["pr"] is not None:
             raise PublisherError("recorded_pull_request_missing")
+        head = find_branch_head(gh, batch["repository"], branch)
+        if head is not None:
+            if not batch["sealed"]:
+                raise PublisherError("unsealed_batch_branch_conflict")
+            # Reconcile a prior ref before sealing, splitting or posting Git objects.
+            verify_files_branch(gh, current[kind], branch, head, expected)
         expected = preflight(gh, guard, batch, current, files, size)
         if expected is None:
             return
-        pr = create_batch_pr(gh, guard, batch, current, branch, expected)
+        pr = create_batch_pr(gh, guard, batch, current, branch, expected, head)
     report_batch(gh, guard, batch, current, pr, expected, branch)
 
 
-def process_batch(logscan, gh, files=MAX_FILES, size=MAX_BYTES):
+def process_batch(logscan, gh, files=MAX_FILES, size=MAX_BYTES, *, expected_batch=None):
     response = logscan.request("POST", API + "/lease")
     if not isinstance(response, dict) or "batch" not in response:
         raise PublisherError("invalid_batch_lease_response")
     batch = response["batch"]
+    if expected_batch is not None and (
+        not isinstance(batch, dict) or batch.get("id") != expected_batch
+    ):
+        raise PublisherError("expected_batch_not_leased", defer=True)
     if batch is None:
         return False
     try:
@@ -516,6 +521,6 @@ def process_batch(logscan, gh, files=MAX_FILES, size=MAX_BYTES):
                     {"code": failure.code},
                     lease=batch["lease"],
                 )
-            except PublisherError:
-                pass
+            except PublisherError as reporting_error:
+                log_failure(reporting_error)
         raise failure from None
