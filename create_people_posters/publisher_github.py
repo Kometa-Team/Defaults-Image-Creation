@@ -242,18 +242,24 @@ def verify_pr(pr, repo, branch, number=None):
         raise PublisherError("pull_request_identity_changed")
 
 
-def check_file_diff(files, path, sha, code):
+def check_file_set(files, expected, code):
     if (
         not isinstance(files, list)
-        or len(files) != 1
-        or files[0].get("filename") != path
-        or files[0].get("status") != "added"
-        or files[0].get("sha") != sha
+        or len(files) != len(expected)
+        or any(
+            not isinstance(item, dict) or item.get("status") != "added"
+            for item in files
+        )
+        or {item.get("filename"): item.get("sha") for item in files} != expected
     ):
         raise PublisherError(code)
 
 
-def verify_branch(gh, current, branch, head, path, sha):
+def check_file_diff(files, path, sha, code):
+    check_file_set(files, {path: sha}, code)
+
+
+def verify_files_branch(gh, current, branch, head, expected):
     repo = current.repo
     if ref_commit(gh, repo, branch) != head:
         raise PublisherError("publisher_branch_changed", defer=True)
@@ -264,25 +270,32 @@ def verify_branch(gh, current, branch, head, path, sha):
         or diff["commits"][0]["sha"] != head
     ):
         raise PublisherError("publisher_branch_conflict")
-    check_file_diff(diff["files"], path, sha, "publisher_branch_conflict")
-    tree = commit_tree(gh, repo, head)
-    *folders, filename = path.split("/")
-    for folder in folders:
-        entry = next(
-            (item for item in tree_entries(gh, repo, tree) if item["path"] == folder),
-            None,
-        )
-        if not entry or entry["type"] != "tree":
+    check_file_set(diff["files"], expected, "publisher_branch_conflict")
+    root = commit_tree(gh, repo, head)
+    trees = {}
+
+    def entry_at(tree, name):
+        if tree not in trees:
+            trees[tree] = {item["path"]: item for item in tree_entries(gh, repo, tree)}
+        return trees[tree].get(name)
+
+    for path, sha in expected.items():
+        tree = root
+        *folders, filename = path.split("/")
+        for folder in folders:
+            entry = entry_at(tree, folder)
+            if not entry or entry["type"] != "tree":
+                raise PublisherError("publisher_branch_conflict")
+            tree = entry["sha"]
+        entry = entry_at(tree, filename)
+        if not entry or entry["mode"] != "100644" or entry["sha"] != sha:
             raise PublisherError("publisher_branch_conflict")
-        tree = entry["sha"]
-    entry = next(
-        (item for item in tree_entries(gh, repo, tree) if item["path"] == filename),
-        None,
-    )
-    if not entry or entry["mode"] != "100644" or entry["sha"] != sha:
-        raise PublisherError("publisher_branch_conflict")
     if ref_commit(gh, repo, branch) != head:
         raise PublisherError("publisher_branch_changed", defer=True)
+
+
+def verify_branch(gh, current, branch, head, path, sha):
+    verify_files_branch(gh, current, branch, head, {path: sha})
 
 
 def reconcile_target(gh, current, target, kind, path, publication_id, data):

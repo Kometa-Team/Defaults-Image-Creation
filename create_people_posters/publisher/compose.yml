@@ -22,6 +22,10 @@ services:
       - /run/secrets/github-publisher-token
       - --poll-seconds
       - ${PUBLISHER_POLL_SECONDS:-60}
+      - --max-batch-files
+      - ${PUBLISHER_MAX_BATCH_FILES:-100}
+      - --max-batch-bytes
+      - ${PUBLISHER_MAX_BATCH_BYTES:-1500000000}
     volumes:
       - type: bind
         source: ${LOGSCAN_PUBLISHER_TOKEN_FILE:?Set the Logscan token path}

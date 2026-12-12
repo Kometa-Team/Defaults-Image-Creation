@@ -3,7 +3,7 @@ RUN pip install --no-cache-dir --only-binary=:all: Pillow==13.0.0 \
     && groupadd --gid 10001 publisher \
     && useradd --system --uid 10001 --gid 10001 --no-create-home publisher
 WORKDIR /opt/publisher
-COPY create_people_posters/logscan_github_publisher.py create_people_posters/logscan_publication_artifacts.py create_people_posters/publisher_github.py create_people_posters/publisher_http.py ./
+COPY create_people_posters/logscan_github_publisher.py create_people_posters/logscan_publication_artifacts.py create_people_posters/publisher_github.py create_people_posters/publisher_http.py create_people_posters/publisher_batches.py ./
 USER 10001:10001
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 ENTRYPOINT ["python", "/opt/publisher/logscan_github_publisher.py"]

@@ -4,3 +4,4 @@
 !create_people_posters/logscan_publication_artifacts.py
 !create_people_posters/publisher_github.py
 !create_people_posters/publisher_http.py
+!create_people_posters/publisher_batches.py

@@ -53,7 +53,8 @@ def validate_receipt(target, path):
     if (
         state == "pending"
         or not isinstance(old, dict)
-        or set(old) != RECEIPT_FIELDS
+        or set(old) not in (RECEIPT_FIELDS, RECEIPT_FIELDS | {"batch_id"})
+        or ("batch_id" in old and not matches(IDENT, old["batch_id"]))
         or old["repository"] != target["repository"]
         or old["path"] != path
         or type(old["pr"]) is not int
@@ -138,9 +139,9 @@ def validate_lease(item):
 
 
 class LeaseGuard:
-    def __init__(self, logscan, publication):
+    def __init__(self, logscan, publication, *, api=API):
         self.logscan = logscan
-        self.path = f"{API}/{publication['id']}"
+        self.path = f"{api}/{publication['id']}"
         self.token = publication["lease"]
         self.stop = threading.Event()
         self.failed = threading.Event()
@@ -314,6 +315,8 @@ def read_secret(path):
 
 
 def main():
+    from publisher_batches import MAX_BYTES, MAX_FILES, process_batch
+
     parser = argparse.ArgumentParser(
         description="Publish approved Logscan People artwork via GitHub draft PRs"
     )
@@ -321,10 +324,19 @@ def main():
     parser.add_argument("--logscan-token-file", required=True)
     parser.add_argument("--github-token-file", required=True)
     parser.add_argument("--poll-seconds", type=int, default=60)
+    parser.add_argument("--max-batch-files", type=int, default=MAX_FILES)
+    parser.add_argument("--max-batch-bytes", type=int, default=MAX_BYTES)
     parser.add_argument("--once", action="store_true")
     args = parser.parse_args()
     if not 10 <= args.poll_seconds <= 3600:
         parser.error("poll-seconds must be between 10 and 3600")
+    if (
+        not 1 <= args.max_batch_files <= MAX_FILES
+        or not 1 <= args.max_batch_bytes <= MAX_BYTES
+    ):
+        parser.error(
+            f"batch limits must be 1 to {MAX_FILES} files and 1 to {MAX_BYTES} bytes"
+        )
     try:
         logscan = Transport(args.logscan_origin, read_secret(args.logscan_token_file))
         github = Transport(
@@ -335,7 +347,9 @@ def main():
         return 2
     while True:
         try:
-            if process_once(logscan, github):
+            if process_batch(
+                logscan, github, args.max_batch_files, args.max_batch_bytes
+            ) or process_once(logscan, github):
                 print("publication_checked", flush=True)
         except PublisherError as error:
             print(error.code, file=sys.stderr, flush=True)

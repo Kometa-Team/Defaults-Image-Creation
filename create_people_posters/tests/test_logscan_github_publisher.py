@@ -532,20 +532,15 @@ def test_merge_can_be_verified_after_main_advances():
     assert recorded["default_commit"] == "e" * 40
 
 
-@pytest.mark.parametrize("recover_unrecorded", [False, True])
-def test_pinned_logscan_routes_with_synthetic_artifacts(
-    monkeypatch, tmp_path, recover_unrecorded
-):
+@pytest.fixture
+def pinned_publication(monkeypatch):
     """Run the actual Flask routes from the pinned source against an in-memory store."""
     import importlib.util
     import json
     import os
-    import sqlite3
     import sys
-    from contextlib import contextmanager
     from pathlib import Path
     from types import ModuleType
-    from urllib.error import HTTPError, URLError
 
     contract_path = os.environ.get("LOGSCAN_PUBLICATION_CONTRACT")
     if not contract_path:
@@ -555,9 +550,18 @@ def test_pinned_logscan_routes_with_synthetic_artifacts(
     source = Path(contract_path).read_bytes().replace(b"\r\n", b"\n")
     assert (
         hashlib.sha256(source).hexdigest()
-        == "1c4ee70e0a56eb523601ac242b286a6d6cc708c1ff1197ec7138f0ae07fef2d0"
+        == "f66e173a1a76e53c928a34f9f9279b9b58de05ef469da1c4a5a7b1d47f1f33c5"
     )
-    from flask import Blueprint, Flask, jsonify
+    batches = (
+        Path(contract_path)
+        .with_name("people_publication_batch.py")
+        .read_bytes()
+        .replace(b"\r\n", b"\n")
+    )
+    assert (
+        hashlib.sha256(batches).hexdigest()
+        == "b6688ec4f1d1f652bdf727672630f338aa40ac8b9a28eac936e16c9b07680260"
+    )
 
     class JobError(Exception):
         def __init__(self, message, status=409):
@@ -570,9 +574,10 @@ def test_pinned_logscan_routes_with_synthetic_artifacts(
     # Load only the publication module. Its parent application supplies
     # authorization, verified results and blob storage at these seams.
     package = ModuleType("pinned_logscan")
-    package.__path__ = []
+    package.__path__ = [str(Path(contract_path).parent)]
     jobs = ModuleType("pinned_logscan.people_jobs")
     jobs.JobError = JobError
+    jobs.MAX_IMAGE_BYTES = 20 * 1024 * 1024
     jobs.encoded = encoded
     monkeypatch.setitem(sys.modules, package.__name__, package)
     monkeypatch.setitem(sys.modules, jobs.__name__, jobs)
@@ -580,8 +585,29 @@ def test_pinned_logscan_routes_with_synthetic_artifacts(
         "pinned_logscan.people_publication", contract_path
     )
     contract = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, contract.__name__, contract)
     spec.loader.exec_module(contract)
+    batch_spec = importlib.util.spec_from_file_location(
+        "pinned_logscan.people_publication_batch",
+        Path(contract_path).with_name("people_publication_batch.py"),
+    )
+    batch_module = importlib.util.module_from_spec(batch_spec)
+    monkeypatch.setitem(sys.modules, batch_spec.name, batch_module)
+    batch_spec.loader.exec_module(batch_module)
+    return contract, JobError, encoded
 
+
+@pytest.mark.parametrize("recover_unrecorded", [False, True])
+def test_pinned_logscan_routes_with_synthetic_artifacts(
+    monkeypatch, tmp_path, recover_unrecorded, pinned_publication
+):
+    import sqlite3
+    from contextlib import contextmanager
+    from urllib.error import HTTPError, URLError
+
+    from flask import Blueprint, Flask, jsonify
+
+    contract, JobError, encoded = pinned_publication
     data = images()
     item = Logscan(data).item
     result = {
@@ -627,7 +653,7 @@ def test_pinned_logscan_routes_with_synthetic_artifacts(
                 if value["sha256"] == sha
             )
 
-    def verify(conn, job):
+    def verify(conn, job, **options):
         return conn.execute(
             "SELECT * FROM people_jobs WHERE id=?", (job,)
         ).fetchone(), result
@@ -737,3 +763,444 @@ def test_pinned_logscan_routes_with_synthetic_artifacts(
         assert not publisher.process_once(logscan, gh)
     finally:
         db.close()
+
+
+class BatchGithub:
+    """In-memory GitHub trees, immutable commits and draft PR observations."""
+
+    def __init__(self):
+        self.repos = {}
+        self.opens = []
+        self.writes = []
+        self.next_pr = 1
+        for repo in publisher.REPOS.values():
+            r = self.repos[repo] = {
+                "trees": {},
+                "commits": {},
+                "refs": {},
+                "blobs": {},
+                "pulls": {},
+            }
+            r["refs"]["main"] = self.commit(r, self.tree(r, {}), None)
+
+    @staticmethod
+    def oid(value):
+        import json
+
+        return hashlib.sha1(json.dumps(value, sort_keys=True).encode()).hexdigest()
+
+    def tree(self, repo, files):
+        sha = self.oid(files)
+        repo["trees"][sha] = files.copy()
+        return sha
+
+    def commit(self, repo, tree, parent):
+        sha = self.oid([tree, parent])
+        repo["commits"][sha] = {"sha": sha, "tree": {"sha": tree}, "parent": parent}
+        return sha
+
+    def files(self, repo, commit):
+        return repo["trees"][repo["commits"][commit]["tree"]["sha"]]
+
+    def diff(self, repo, base, head):
+        old, new = self.files(repo, base), self.files(repo, head)
+        return [
+            {
+                "filename": name,
+                "status": "modified" if name in old else "added",
+                "sha": sha,
+            }
+            for name, sha in sorted(new.items())
+            if old.get(name) != sha
+        ]
+
+    def request(self, method, path, payload=None):
+        parsed = urlsplit(path)
+        _, owner, repository, *parts = parsed.path.strip("/").split("/")
+        name = f"{owner}/{repository}"
+        repo = self.repos[name]
+        suffix = "/".join(parts)
+        if method == "POST":
+            self.writes.append((name, suffix))
+        if not suffix:
+            return {"full_name": name, "default_branch": "main"}
+        if suffix.startswith("git/ref/heads/"):
+            branch = suffix.removeprefix("git/ref/heads/")
+            if branch not in repo["refs"]:
+                raise publisher.PublisherError("remote_http_error", 404)
+            return {
+                "ref": f"refs/heads/{branch}",
+                "object": {"type": "commit", "sha": repo["refs"][branch]},
+            }
+        if suffix.startswith("git/commits/"):
+            return repo["commits"][parts[-1]]
+        if suffix.startswith("git/trees/"):
+            sha = parts[-1]
+            entries, directories = [], {}
+            for name, oid in repo["trees"][sha].items():
+                head, sep, rest = name.partition("/")
+                if sep:
+                    directories.setdefault(head, {})[rest] = oid
+                else:
+                    entries.append(
+                        {"path": head, "type": "blob", "mode": "100644", "sha": oid}
+                    )
+            for directory, paths in directories.items():
+                entries.append(
+                    {
+                        "path": directory,
+                        "type": "tree",
+                        "mode": "040000",
+                        "sha": self.tree(repo, paths),
+                    }
+                )
+            return {"sha": sha, "truncated": False, "tree": entries}
+        if suffix == "git/blobs":
+            data = base64.b64decode(payload["content"])
+            sha = git_blob(data)
+            repo["blobs"][sha] = data
+            return {"sha": sha}
+        if suffix.startswith("git/blobs/"):
+            sha = parts[-1]
+            data = repo["blobs"][sha]
+            return {
+                "sha": sha,
+                "encoding": "base64",
+                "size": len(data),
+                "content": base64.b64encode(data).decode(),
+            }
+        if suffix == "git/trees":
+            base = repo["trees"][payload["base_tree"]]
+            additions = {item["path"]: item["sha"] for item in payload["tree"]}
+            assert not base.keys() & additions.keys()
+            return {"sha": self.tree(repo, {**base, **additions})}
+        if suffix == "git/commits":
+            return {"sha": self.commit(repo, payload["tree"], payload["parents"][0])}
+        if suffix == "git/refs":
+            branch = payload["ref"].removeprefix("refs/heads/")
+            assert branch != "main" and branch not in repo["refs"]
+            repo["refs"][branch] = payload["sha"]
+            return {}
+        if suffix.startswith("compare/"):
+            base, head = parts[-1].split("...")
+            current = head
+            while current and current != base:
+                current = repo["commits"][current]["parent"]
+            if head == repo["refs"]["main"]:
+                return {
+                    "status": "ahead" if current == base else "diverged",
+                    "merge_base_commit": {"sha": current},
+                }
+            return {
+                "total_commits": 1,
+                "commits": [{"sha": head}],
+                "files": self.diff(repo, repo["commits"][head]["parent"], head),
+            }
+        if suffix == "pulls" and method == "GET":
+            branch = parse_qs(parsed.query)["head"][0].split(":", 1)[1]
+            return [pr for pr in repo["pulls"].values() if pr["head"]["ref"] == branch]
+        if suffix == "pulls":
+            assert payload["draft"] and payload["base"] == "main"
+            branch = payload["head"]
+            head = repo["refs"][branch]
+            files = self.diff(repo, repo["commits"][head]["parent"], head)
+            pr = {
+                "number": self.next_pr,
+                "state": "open",
+                "merged": False,
+                "merged_at": None,
+                "files": files,
+                "changed_files": len(files),
+                "base": {"ref": "main", "repo": {"full_name": name}},
+                "head": {"ref": branch, "sha": head, "repo": {"full_name": name}},
+            }
+            self.next_pr += 1
+            self.opens.append((name, pr["number"], files))
+            repo["pulls"][pr["number"]] = pr
+            return copy.deepcopy(pr)
+        if parts[0] == "pulls":
+            pr = repo["pulls"][int(parts[1])]
+            return copy.deepcopy(pr["files"] if len(parts) == 3 else pr)
+        raise AssertionError((method, path))
+
+    def merge(self, name, number):
+        repo = self.repos[name]
+        pr = repo["pulls"][number]
+        prior = repo["refs"]["main"]
+        files = self.files(repo, prior)
+        updates = {file["filename"]: file["sha"] for file in pr["files"]}
+        assert not files.keys() & updates.keys()
+        commit = self.commit(repo, self.tree(repo, {**files, **updates}), prior)
+        repo["refs"]["main"] = commit
+        del repo["refs"][pr["head"]["ref"]]
+        pr.update(
+            state="closed",
+            merged=True,
+            merge_commit_sha=commit,
+            merged_at="2026-12-12T12:00:00Z",
+        )
+
+
+@pytest.fixture
+def batch_console(monkeypatch, tmp_path, pinned_publication):
+    import json
+    import sqlite3
+    from contextlib import contextmanager
+    from urllib.error import HTTPError, URLError
+
+    from flask import Blueprint, Flask, jsonify
+
+    contract, JobError, encoded = pinned_publication
+    db = sqlite3.connect(":memory:", check_same_thread=False)
+    db.row_factory = sqlite3.Row
+    db.row_factory = sqlite3.Row
+    blobs, results = {}, {}
+    with db:
+        db.execute(
+            "CREATE TABLE people_jobs (id TEXT, tmdb_id INTEGER, manifest TEXT, status TEXT, created INTEGER)"
+        )
+        db.execute(
+            "CREATE TABLE people_result_approvals (job TEXT, revision TEXT, binding TEXT)"
+        )
+        db.execute("CREATE TABLE people_result_rejections (job TEXT)")
+        for index, name in enumerate(("Ada", "Grace", "Katherine"), 1):
+            data = images()
+            template = Logscan(data).item
+            jid = str(index) * 32
+            for image in data.values():
+                blobs[hashlib.sha256(image).hexdigest()] = image
+            results[jid] = {
+                "revision": template["revision"],
+                "approval_binding": template["binding"],
+                "outputs": {
+                    kind: {
+                        "sha256": template["targets"][kind]["sha256"],
+                        "bytes": len(data[kind]),
+                    }
+                    for kind in publisher.KINDS
+                },
+            }
+            manifest = {
+                "name": name,
+                "inventory": {
+                    "primary": {"status": "missing"},
+                    "transparent": {"status": "missing"},
+                },
+            }
+            db.execute(
+                "INSERT INTO people_jobs VALUES (?,?,?,'processed',?)",
+                (jid, index, encoded(manifest), index),
+            )
+            db.execute(
+                "INSERT INTO people_result_approvals VALUES (?,?,?)",
+                (jid, template["revision"], encoded(template["binding"])),
+            )
+
+    class Store:
+        @contextmanager
+        def transaction(self, read=False):
+            with db:
+                yield db
+
+        def blob(self, sha):
+            return blobs[sha]
+
+    def verify(conn, job, **options):
+        return conn.execute(
+            "SELECT * FROM people_jobs WHERE id=?", (job,)
+        ).fetchone(), results[job]
+
+    app = Flask(__name__)
+    app.register_error_handler(
+        JobError, lambda err: (jsonify(error=str(err)), err.status)
+    )
+    routes = Blueprint("people", __name__)
+    contract.register_publication_routes(
+        routes, Store(), lambda: None, lambda **_: {"id": "maintainer"}, verify
+    )
+    app.register_blueprint(routes)
+    secret = tmp_path / "batch-token"
+    secret.write_text("a" * 48)
+    monkeypatch.setenv("PEOPLE_PUBLISHER_TOKEN_FILE", str(secret))
+    client = app.test_client()
+
+    class FlaskOpener:
+        lose_results = False
+
+        def open(self, req, timeout):
+            if self.lose_results and req.full_url.endswith("/results"):
+                self.lose_results = False
+                raise URLError("batch receipt interrupted")
+            reply = client.open(
+                urlsplit(req.full_url).path,
+                method=req.get_method(),
+                data=req.data,
+                headers=dict(req.header_items()),
+            )
+            body = io.BytesIO(reply.data)
+            if reply.status_code != 200:
+                raise HTTPError(
+                    req.full_url,
+                    reply.status_code,
+                    json.dumps(reply.json),
+                    reply.headers,
+                    body,
+                )
+            return body
+
+    logscan = publisher.Transport(
+        "https://logscan.example.org", publisher.read_secret(secret)
+    )
+    logscan.opener = FlaskOpener()
+    try:
+        yield client, logscan, db
+    finally:
+        db.close()
+
+
+def authorize_batch(client):
+    selected = {"person_ids": [3, 1, 2]}
+    preview = client.post("/api/people/publications/plan", json=selected)
+    assert preview.status_code == 200 and preview.json["eligible"] == 3
+    data = {"selection": selected, "fingerprint": preview.json["fingerprint"]}
+    confirmation = client.post("/api/people/publications/confirm", json=data)
+    assert confirmation.status_code == 200
+    assert (
+        client.post("/api/people/publications/confirm", json=data).json
+        == confirmation.json
+    )
+    return confirmation.json
+
+
+def test_shared_pr_restart_and_individual_retry(batch_console):
+    from publisher_batches import process_batch
+
+    client, logscan, db = batch_console
+    assert authorize_batch(client)["pr_count"] == 2
+    gh = BatchGithub()
+    logscan.opener.lose_results = True
+    with pytest.raises(publisher.PublisherError, match="remote_unavailable"):
+        process_batch(logscan, gh)
+    original, transparent = (publisher.REPOS[kind] for kind in publisher.KINDS)
+    assert len(gh.opens) == 1 and len(gh.opens[0][2]) == 3
+    gh.merge(original, gh.opens[0][1])
+    with db:
+        db.execute(
+            "UPDATE people_publication_batches SET lease_until=0,observed=0 WHERE sealed=1"
+        )
+    assert process_batch(logscan, gh)
+    assert len(gh.opens) == 1
+    assert [row[0] for row in db.execute("SELECT status FROM people_publications")] == [
+        "partially_merged"
+    ] * 3
+
+    assert process_batch(logscan, gh)
+    assert len(gh.opens) == 2 and len(gh.opens[1][2]) == 3
+    closed = gh.opens[1][1]
+    gh.repos[transparent]["pulls"][closed]["state"] = "closed"
+    assert process_batch(logscan, gh)
+    assert [row[0] for row in db.execute("SELECT status FROM people_publications")] == [
+        "needs_attention"
+    ] * 3
+    one = db.execute(
+        "SELECT id FROM people_publications ORDER BY tmdb_id LIMIT 1"
+    ).fetchone()[0]
+    assert (
+        client.post(
+            f"/api/people/publications/{one}/retry", json={"confirmation": "retry"}
+        ).status_code
+        == 200
+    )
+    assert process_batch(logscan, gh)
+    assert (
+        len(gh.opens) == 3
+        and gh.opens[2][0] == transparent
+        and len(gh.opens[2][2]) == 1
+    )
+    gh.merge(transparent, gh.opens[2][1])
+    assert process_batch(logscan, gh)
+    assert [
+        row[0]
+        for row in db.execute("SELECT status FROM people_publications ORDER BY tmdb_id")
+    ] == [
+        "published",
+        "needs_attention",
+        "needs_attention",
+    ]
+    assert not process_batch(logscan, gh)
+
+
+def test_publisher_splits_unsealed_batch_at_its_own_file_boundary(batch_console):
+    from publisher_batches import process_batch
+
+    client, logscan, db = batch_console
+    assert authorize_batch(client)["pr_count"] == 2
+    gh = BatchGithub()
+    assert process_batch(logscan, gh, files=1)
+    assert gh.writes == []
+    assert (
+        db.execute(
+            "SELECT COUNT(*) FROM people_publication_batches WHERE status='split'"
+        ).fetchone()[0]
+        == 1
+    )
+    for _ in range(7):
+        assert process_batch(logscan, gh, files=1)
+    assert len(gh.opens) == 6 and all(len(files) == 1 for _, _, files in gh.opens)
+
+
+def test_batch_collision_excludes_only_the_conflicting_person(batch_console):
+    from publisher_batches import process_batch
+
+    client, logscan, db = batch_console
+    authorize_batch(client)
+    gh = BatchGithub()
+    original = publisher.REPOS["original"]
+    repo = gh.repos[original]
+    path = "A/Images/Ada.jpg"
+    existing = git_blob(b"existing")
+    repo["refs"]["main"] = gh.commit(
+        repo, gh.tree(repo, {path: existing}), repo["refs"]["main"]
+    )
+    for _ in range(4):
+        assert process_batch(logscan, gh)
+    assert len(gh.opens) == 2 and all(len(files) == 2 for _, _, files in gh.opens)
+    assert all(file["filename"] != path for _, _, files in gh.opens for file in files)
+    assert (
+        db.execute("SELECT status FROM people_publications WHERE tmdb_id=1").fetchone()[
+            0
+        ]
+        == "needs_attention"
+    )
+
+
+def test_batch_fence_rejects_unsealed_writes_tampered_scope_and_expired_lease(
+    batch_console,
+):
+    from publisher_batches import API
+
+    client, logscan, db = batch_console
+    authorize_batch(client)
+    batch = logscan.request("POST", API + "/lease")["batch"]
+    base = f"{API}/{batch['id']}"
+    token = batch["lease"]
+    with pytest.raises(publisher.PublisherError) as unauthorized:
+        logscan.request("POST", base + "/write-check", {"visible": True}, lease=token)
+    assert unauthorized.value.status == 409
+    wrong = {member["publication"]: "f" * 40 for member in batch["members"]}
+    with pytest.raises(publisher.PublisherError) as mismatch:
+        logscan.request("POST", base + "/seal", {"blobs": wrong}, lease=token)
+    assert mismatch.value.status == 409
+    with db:
+        db.execute(
+            "UPDATE people_publication_batches SET lease_until=0,observed=0 WHERE id=?",
+            (batch["id"],),
+        )
+    replacement = logscan.request("POST", API + "/lease")["batch"]
+    assert replacement["id"] == batch["id"] and replacement["lease"] != token
+    person = batch["members"][0]["publication"]
+    with pytest.raises(publisher.PublisherError) as expired:
+        logscan.request(
+            "GET", f"{base}/artifacts/{person}/original", lease=token, binary=True
+        )
+    assert expired.value.status == 409
