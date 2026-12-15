@@ -8,7 +8,7 @@
   <link rel="icon" href="/static/favicon.png">
   <link rel="stylesheet" href="/static/styles.css">
   {% endif %}
-  <link rel="stylesheet" href="{{ url_for('static', filename='studio.css', v='logscan-navigation') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='studio.css', v='studio-page-navigation') }}">
 </head>
 <body>
   {% if config.POSTER_LOGSCAN_SIGN_IN %}
@@ -30,6 +30,7 @@
   {% endif %}
   <main>
     {% if config.POSTER_LOGSCAN_SIGN_IN and g.user %}
+    <p class="eyebrow studio-workspace-title">Poster Studio</p>
     <nav class="studio-nav studio-workspace-nav" aria-label="Poster Studio workspace">
       {% include '_studio_actions.html' %}
     </nav>
