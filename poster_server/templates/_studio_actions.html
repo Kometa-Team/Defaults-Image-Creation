@@ -1,0 +1,5 @@
+<a href="{{ url_for('index') }}"{% if request.endpoint in ('index', 'detail', 'destination_review') %} aria-current="page"{% endif %}>Submissions</a>
+<a href="{{ url_for('new') }}"{% if request.endpoint == 'new' %} aria-current="page"{% endif %}>New poster</a>
+{% if config.POSTER_LOGSCAN_SIGN_IN and g.user.role == 'maintainer' %}
+<a href="{{ url_for('publication') }}"{% if request.endpoint == 'publication' %} aria-current="page"{% endif %}>Publication</a>
+{% endif %}
