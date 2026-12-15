@@ -8,39 +8,46 @@
   <link rel="icon" href="/static/favicon.png">
   <link rel="stylesheet" href="/static/styles.css">
   {% endif %}
-  <link rel="stylesheet" href="{{ url_for('static', filename='studio.css', v='logscan-shell') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='studio.css', v='logscan-navigation') }}">
 </head>
 <body>
+  {% if config.POSTER_LOGSCAN_SIGN_IN %}
+    {% include '_logscan_header.html' %}
+  {% else %}
   <header class="studio-header">
-    {% if config.POSTER_LOGSCAN_SIGN_IN %}
-    <a class="brand" href="{{ url_for('index') }}">
-      <img class="brand-mark" src="/static/logscan.png" alt="">
-      Poster Studio
-    </a>
-    <a class="studio-return" href="/">Back to Logscan</a>
-    {% else %}
     <a class="brand" href="{{ url_for('index') }}"><b>K</b> Kometa <span>Poster Studio</span></a>
-    {% endif %}
     {% if g.user %}
-    <nav aria-label="Poster Studio">
-      <a href="{{ url_for('index') }}"{% if request.endpoint == 'index' %} aria-current="page"{% endif %}>Submissions</a>
-      <a href="{{ url_for('new') }}"{% if request.endpoint == 'new' %} aria-current="page"{% endif %}>New poster</a>
-      {% if config.POSTER_LOGSCAN_SIGN_IN and g.user.role == "maintainer" %}
-      <a href="{{ url_for('publication') }}"{% if request.endpoint == 'publication' %} aria-current="page"{% endif %}>Publication</a>
-      {% endif %}
+    <nav class="studio-nav" aria-label="Poster Studio">
+      {% include '_studio_actions.html' %}
       <span>{{ g.user.name }} · {{ g.user.role }}</span>
-      {% if not config.POSTER_LOGSCAN_SIGN_IN %}
       <form action="{{ url_for('logout') }}" method="post">
         <input type="hidden" name="csrf" value="{{ session.csrf }}">
         <button class="quiet">Sign out</button>
       </form>
-      {% endif %}
     </nav>
     {% endif %}
   </header>
-  <main>{% block content %}{% endblock %}</main>
-  {% if not config.POSTER_LOGSCAN_SIGN_IN %}
-  <footer>Private staging · Maintainer review · Publication is not enabled</footer>
+  {% endif %}
+  <main>
+    {% if config.POSTER_LOGSCAN_SIGN_IN and g.user %}
+    <nav class="studio-nav studio-workspace-nav" aria-label="Poster Studio workspace">
+      {% include '_studio_actions.html' %}
+    </nav>
+    {% endif %}
+    {% block content %}{% endblock %}
+  </main>
+  {% if config.POSTER_LOGSCAN_SIGN_IN %}
+  <footer>
+    <div class="footer-identity">
+      <a class="footer-brand" href="/" aria-label="Kometa Logscan home">
+        <img src="/static/logscan.png" alt="">
+        <span>Kometa Logscan</span>
+      </a>
+    </div>
+    <nav class="footer-links" aria-label="Help and community">{% include '_logscan_help_links.html' %}</nav>
+  </footer>
+  {% else %}
+  <footer class="studio-footer">Private staging · Maintainer review · Publication is not enabled</footer>
   {% endif %}
 </body>
 </html>

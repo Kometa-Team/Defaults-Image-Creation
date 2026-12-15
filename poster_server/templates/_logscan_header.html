@@ -1,0 +1,38 @@
+<header class="site-header">
+  <a class="brand" href="/" aria-label="Kometa Logscan home">
+    <img class="brand-mark" src="/static/logscan.png" alt="">
+    <span>Kometa Logscan</span>
+  </a>
+  {% if g.user %}
+  <a class="header-my-uploads" href="/support/logs?view=mine">My uploads</a>
+  {% else %}
+  <a class="header-my-uploads" href="{{ url_for('login') }}">Sign in with Discord</a>
+  {% endif %}
+  <details class="site-nav">
+    <summary aria-label="Open navigation">
+      <span class="site-nav-icon" aria-hidden="true"><i></i><i></i><i></i></span>
+    </summary>
+    <div class="site-nav-menu">
+      <nav aria-label="All utilities">
+        <a class="site-nav-primary-item" href="/">Log Scanner</a>
+        <a class="site-nav-primary-item" href="/people">People</a>
+        <a class="site-nav-primary-item" href="{{ url_for('index') }}" aria-current="page">Poster Studio</a>
+        <a class="site-nav-primary-item" href="/analytics">Analytics</a>
+        {% if g.user and g.user.role == 'maintainer' %}<a href="/support/logs?view=all">Support Console</a>{% endif %}
+      </nav>
+      <nav class="site-nav-external" aria-label="Kometa website">
+        <a href="https://utilities.kometa.wiki/" rel="external">Kometa Utilities Home <span aria-hidden="true">&#8599;</span></a>
+      </nav>
+      <nav class="site-nav-external" aria-label="Help and community">
+        <p class="site-nav-label">Help &amp; Community</p>
+        {% include '_logscan_help_links.html' %}
+      </nav>
+      {% if g.user %}
+      <div class="site-nav-account">
+        <span><small>Signed in as</small><strong>{{ g.user.name }}</strong></span>
+      </div>
+      <form method="post" action="/support/logout"><button class="site-nav-signout" type="submit">Sign out</button></form>
+      {% endif %}
+    </div>
+  </details>
+</header>
