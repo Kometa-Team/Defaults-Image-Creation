@@ -5,7 +5,7 @@
   </a>
   {% if g.user %}
   <img class="header-avatar" src="/support/avatar" alt="Signed in as {{ g.user.name }}">
-  {% else %}
+  {% elif not g.logscan_verification_unavailable %}
   <a class="header-my-uploads" href="{{ url_for('login') }}">Sign in with Discord</a>
   {% endif %}
   <details class="site-nav">

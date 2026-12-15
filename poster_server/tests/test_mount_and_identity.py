@@ -48,7 +48,7 @@ class MountAndIdentityTests(unittest.TestCase):
             actor = {'id': '111', 'name': 'Discord Reviewer', 'maintainer': True}
             with patch.object(LogscanIdentity, 'actor', return_value=(200, actor)) as fetch:
                 page = client.get('/posters/', base_url=base)
-                fetch.assert_called_once_with('test.actor')
+                fetch.assert_called_once_with('test.actor', read_only=True)
                 self.assertIn(b'Review queue', page.data)
                 self.assertIn(b'href="/static/styles.css"', page.data)
                 self.assertIn(b'src="/static/logscan.png"', page.data)
@@ -94,6 +94,35 @@ class MountAndIdentityTests(unittest.TestCase):
                 with patch.object(LogscanIdentity, 'actor', return_value=(status, None)):
                     self.assertEqual(client.get('/posters/', base_url=base).status_code, status)
 
+    def test_membership_cooldown_preserves_session_and_blocks_changes(self):
+        base = 'https://localhost'
+        actor = {'id': '111', 'name': 'Discord Reviewer', 'maintainer': True}
+        with self.app_client(url_prefix='/posters', secure_cookie=True, logscan_origin='https://logscan.example') as client:
+            client.set_cookie('session', 'test.actor')
+            with patch.object(LogscanIdentity, 'actor', return_value=(200, actor)):
+                self.assertEqual(client.get('/posters/', base_url=base).status_code, 200)
+            cookie = client.get_cookie('kometa_poster_session', path='/posters')
+            self.assertIsNotNone(cookie)
+
+            with patch.object(LogscanIdentity, 'actor', return_value=(429, 137)) as fetch:
+                response = client.get('/posters/', base_url=base)
+                self.assertEqual(response.status_code, 429)
+                self.assertEqual(response.headers['Retry-After'], '137')
+                self.assertIn(b'Try again in 137 seconds.', response.data)
+                self.assertNotIn(b'Sign in with Discord', response.data)
+                response = client.post('/posters/new', base_url=base)
+                self.assertEqual(response.status_code, 429)
+                self.assertEqual(fetch.call_args.kwargs, {'read_only': False})
+
+            with patch.object(LogscanIdentity, 'actor', return_value=(503, None)):
+                response = client.get('/posters/', base_url=base)
+                self.assertEqual(response.status_code, 503)
+                self.assertNotIn(b'Sign in with Discord', response.data)
+            self.assertEqual(client.get_cookie('kometa_poster_session', path='/posters'), cookie)
+
+            with patch.object(LogscanIdentity, 'actor', return_value=(200, actor)):
+                self.assertEqual(client.get('/posters/', base_url=base).status_code, 200)
+
     def test_requires_safe_hosting_and_identity_transport(self):
         with self.assertRaisesRegex(ValueError, 'absolute path'):
             next(self.make_app(url_prefix='//posters'))
@@ -111,3 +140,8 @@ class MountAndIdentityTests(unittest.TestCase):
             request = outbound.call_args.args[0]
             self.assertEqual(request.full_url, 'https://logscan.example/api/poster-studio/actor')
             self.assertEqual(request.get_header('Cookie'), 'session=test.actor')
+
+        error = HTTPError(source.endpoint, 429, 'Rate limited', {'Retry-After': '137'}, None)
+        with patch.object(source.client, 'open', side_effect=error) as outbound:
+            self.assertEqual(source.actor('test.actor', read_only=True), (429, 137))
+            self.assertEqual(outbound.call_args.args[0].full_url, source.endpoint + '?access=read')

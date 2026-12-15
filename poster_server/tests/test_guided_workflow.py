@@ -117,7 +117,7 @@ def studio(tmp_path,monkeypatch):
     monkeypatch.setenv('POSTER_PUBLICATION_ENABLED','1')
     for module in ('guided','publication_plan','replacement'):
         monkeypatch.setattr(f'poster_server.{module}.ReadOnlyGitHub',lambda **kwargs: remote)
-    monkeypatch.setattr(LogscanIdentity,'actor',lambda self,cookie: (
+    monkeypatch.setattr(LogscanIdentity,'actor',lambda self,cookie,*,read_only=False: (
         (200,MAINTAINER if cookie == 'reviewer' else {'id':'11','name':'Contributor','maintainer':False})
         if cookie in {'author','reviewer'} else (401,None)
     ))
