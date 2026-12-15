@@ -285,21 +285,25 @@ class Store:
         try:
             with self.db() as db:
                 self.recover(db)
-                result = db.execute("UPDATE revisions SET status='processing',updated=? WHERE id=? AND revision=? AND status='draft'",
-                                    (time.time(),identity,revision))
+                result = db.execute(
+                    "UPDATE revisions SET status='processing',updated=? WHERE id=? AND revision=? "
+                    "AND status IN ('draft','failed') AND artifact IS NULL AND artifact_hash IS NULL",
+                    (time.time(),identity,revision),
+                )
                 if result.rowcount != 1:
                     raise Invalid('This revision has already been processed')
         except sqlite3.IntegrityError as error:
             raise Invalid('Another image is processing. Try this draft again shortly.') from error
 
-    def finish(self, identity, revision, result=None):
+    def finish(self, identity, revision, result=None, *, failure=None):
         with self.db() as db:
             if result:
                 db.execute("UPDATE revisions SET status='preview',artifact=?,artifact_hash=?,report=?,updated=? WHERE id=? AND revision=? AND status='processing'",
                     (result['artifact'],result['artifact_hash'],json.dumps(result['validation']),time.time(),identity,revision))
             else:
+                report = failure or {'error': 'Processing or validation failed. Try generating the preview again.'}
                 db.execute("UPDATE revisions SET status='failed',report=?,updated=? WHERE id=? AND revision=? AND status='processing'",
-                    (json.dumps({'error':'Processing or validation failed. Check the source requirements and try a corrected revision.'}),time.time(),identity,revision))
+                    (json.dumps(report),time.time(),identity,revision))
 
     def decide(self, identity, user, decision, revision, binding, reason='', *, replacement=None):
         item = self.inspect(identity)

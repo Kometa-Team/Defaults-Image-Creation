@@ -17,22 +17,30 @@
       <input type="hidden" name="csrf" value="{{ session.csrf }}">
       <input type="hidden" name="selection" value="{{ selected.key }}">
       <input type="hidden" name="published_blob" value="{{ selected.blob }}">
-      <label>Transparent PNG logo<input type="file" name="source" accept="image/png" required></label>
-      {% if category == 'playlist' %}
+      {% if catalog_logo %}
+      <figure class="catalog-logo">
+        <img src="{{ url_for('replacement_logo', category=category, selection=selected.key) }}" alt="">
+        <figcaption>Catalog logo. Used unless you upload a replacement.</figcaption>
+      </figure>
+      {% endif %}
+      <label>{{ 'Upload a different transparent PNG logo (optional)' if catalog_logo else 'Transparent PNG logo' }}
+        <input type="file" name="source" accept="image/png"{% if not catalog_logo %} required{% endif %}>
+      </label>
       <label>Background color
         <input type="color" name="background" value="{{ color }}">
       </label>
       <label>Caption
+        {% if category == 'playlist' %}
         <select name="caption" required>
           {% for option in captions %}
           <option value="{{ option }}"{% if option == caption %} selected{% endif %}>{{ option }}</option>
           {% endfor %}
         </select>
+        {% else %}
+        <input type="text" name="caption" value="{{ caption }}" maxlength="200">
+        {% endif %}
       </label>
-      <p class="small muted">The caption changes the text on the poster. The playlist and repository filename stay the same. Studio uses the catalog font and layout.</p>
-      {% else %}
-      <p class="small muted">{{ policy.criteria }}</p>
-      {% endif %}
+      <p class="small muted">The caption is the text rendered on the poster. Studio uses the catalog font, layout, and repository filename.</p>
       <button>Save draft</button>
     </form>
   </section>
