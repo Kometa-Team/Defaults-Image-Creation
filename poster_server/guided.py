@@ -11,7 +11,7 @@ import requests
 import yaml
 
 from create_defaults.bulk.catalog import CATALOG, load_catalog
-from create_defaults.bulk.common import BulkError, SafeLoader, _mapping, relative_path
+from create_defaults.bulk.common import BulkError, SafeLoader, _mapping, confined, relative_path
 from create_defaults.bulk.config import CATEGORIES as DIC_CATEGORIES
 from create_defaults.bulk.definitions import Definition, merge
 from create_defaults.bulk.generators import GENERATORS
@@ -91,13 +91,24 @@ def invalidate_replacement_inventory():
 
 
 @lru_cache(maxsize=32)
-def playlist_defaults(selection):
+def replacement_defaults(category, selection):
     from create_defaults.bulk.translations import Translations
 
-    definition, = load_catalog(['Playlist'], posters=[selection])
+    definition, = load_catalog([CATEGORIES[category]['name']], posters=[selection])
     english = CATALOG.parents[1] / 'fixtures/english/en.yml'
     caption = Translations({'en': english}).resolve(definition.data['caption'], 'en').text
-    return definition.data['composer']['base_color'], caption
+    composer = definition.data['composer']
+    return composer['base_color'], caption, composer['logo']
+
+
+def catalog_logo(category, selection):
+    _, _, logo = replacement_defaults(category, selection)
+    if not logo or not logo.lower().endswith('.png'):
+        return None
+    try:
+        return confined(CATALOG.parents[1], logo, must_exist=True)
+    except (BulkError, OSError):
+        return None
 
 
 def targets(action, category):
@@ -134,15 +145,17 @@ def proposed_mapping(category, title):
     return preset, title, path
 
 
-def render_inputs(category, files, background):
-    if (set(files) != {'source'} or len(files.getlist('source')) != 1
-            or not (files['source'].filename or '').lower().endswith('.png')):
+def render_inputs(action, category, files, background):
+    if set(files) - {'source'} or len(files.getlist('source')) > 1:
+        raise Invalid('Choose one transparent PNG logo')
+    upload = files.get('source')
+    if (upload and not upload.filename.lower().endswith('.png')) or (not upload and action != 'replace'):
         raise Invalid('Upload one transparent PNG logo')
-    if category != 'playlist' and background:
-        raise Invalid('Genre uses the catalog background color')
+    if action != 'replace' and category != 'playlist' and background:
+        raise Invalid('Genre additions use the catalog background color')
     if background and not re.fullmatch(r'#[0-9A-Fa-f]{6}', background):
         raise Invalid('Enter a background color in #RRGGBB format')
-    return background.upper()
+    return upload if upload else None, background.upper()
 
 
 class CatalogMetadataLoader(getattr(yaml,'CSafeLoader',SafeLoader)):

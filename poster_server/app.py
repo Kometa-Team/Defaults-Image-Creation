@@ -1,9 +1,11 @@
 """Server-rendered authenticated contributor and maintainer interface."""
+from contextlib import ExitStack
 from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
 from io import BytesIO
 import json
+import logging
 import os
 import re
 from pathlib import Path
@@ -15,15 +17,28 @@ from urllib.parse import urlencode
 from flask import Flask, abort, g, redirect, render_template, request, send_file, session, url_for
 from itsdangerous import BadData, URLSafeTimedSerializer
 from werkzeug.security import check_password_hash, generate_password_hash
+from werkzeug.datastructures import FileStorage
 from werkzeug.exceptions import NotFound, SecurityError, TooManyRequests
 from werkzeug.middleware.dispatcher import DispatcherMiddleware
 
 from create_defaults.regular_files import regular
 from create_defaults.bulk.common import sha256
+from create_people_posters.people_diagnostics import DiagnosticError
 from create_people_posters.people_process import run_process
 from .adapters import ROOT, choices
 from .logscan_identity import LogscanIdentity
 from .storage import Store, Invalid, MAX_UPLOAD
+
+
+LOGGER = logging.getLogger(__name__)
+PREVIEW_FAILURES = {
+    'request_integrity': 'The saved request could not be verified. Create a corrected revision.',
+    'worker_unavailable': 'The preview worker could not run. Try generating the preview again.',
+    'timeout': 'Preview generation timed out. Try generating the preview again.',
+    'memory_limit': 'Preview generation reached the worker memory limit. Try a smaller source image.',
+    'render_failed': 'The renderer could not finish this preview. Retry or revise the artwork and caption.',
+    'result_integrity': 'The generated preview could not be verified. Try generating it again.',
+}
 
 
 def process(store, identity):
@@ -36,16 +51,20 @@ def process(store, identity):
     env = {k:v for k,v in os.environ.items() if k.upper() in {
         'PATH','SYSTEMROOT','WINDIR','TEMP','TMP','TMPDIR','LANG','LC_ALL'}}
     env['PYTHONDONTWRITEBYTECODE'] = '1'
+    failure = 'request_integrity'
     try:
         if json.loads(regular(folder,'request.json').read_bytes()) != item['request']:
             raise Invalid('Request identity changed')
         # The production guard treats PWD as a password alias on POSIX. Keep
         # the script argument fixed and relative to trusted source, rather than
         # weakening its credential filter to admit an absolute PWD-prefixed path.
+        failure = 'worker_unavailable'
         result = run_process([os.path.abspath(sys.executable),'-I','-B','poster_server/worker.py',str(folder)],
                              cwd=ROOT,env=env,timeout=90)
         if result.returncode != 0:
+            failure = 'memory_limit' if result.returncode == 70 else 'render_failed'
             raise Invalid('Processing failed')
+        failure = 'result_integrity'
         data = regular(folder,'result.json').read_bytes()
         if len(data) > 32_768:
             raise Invalid('Unexpected processing result')
@@ -57,8 +76,14 @@ def process(store, identity):
                 or sha256(regular(folder,value['artifact'])) != value['artifact_hash']):
             raise Invalid('Processing evidence changed')
         store.finish(identity,revision,value)
+        return
+    except DiagnosticError as error:
+        if failure == 'worker_unavailable' and error.diagnostic.category == 'timeout':
+            failure = 'timeout'
     except Exception:
-        store.finish(identity,revision)
+        pass
+    LOGGER.warning('Poster Studio preview failed [%s].', failure)
+    store.finish(identity, revision, failure={'code': failure, 'error': PREVIEW_FAILURES[failure]})
 
 
 def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_origin=None):
@@ -255,7 +280,7 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         if item and item['owner'] != g.user['id']:
             abort(403)
         if authority:
-            return guided_submission(previous)
+            return guided_submission(previous, item['request'] if item else None)
         if request.method == 'POST':
             parts = request.form.get('selection','').split(':',1)
             if len(parts) != 2 or 'source' not in request.files:
@@ -270,7 +295,7 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             return redirect(url_for('detail',identity=identity))
         return render_template('new.html',choices=choices(),item=item)
 
-    def guided_submission(previous):
+    def guided_submission(previous, prior_request):
         from . import guided
         from .replacement import current, image_from
 
@@ -283,7 +308,7 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         if proposing and (action != 'add' or category is None):
             abort(404)
         if request.method in {'GET', 'HEAD'} and action == 'replace' and category:
-            return replace_page(guided, category, previous)
+            return replace_page(guided, category, previous, prior_request)
         if request.method in {'GET', 'HEAD'}:
             return render_template('guided.html', actions=guided.ACTIONS, categories=guided.CATEGORIES,
                                    action=action, category=category, previous=previous, proposing=proposing,
@@ -305,13 +330,11 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         if action != 'delete' and category == 'playlist':
             fields.add('background')
         if action == 'replace':
-            fields.add('published_blob')
-            if category == 'playlist':
-                fields.add('caption')
+            fields.update(('published_blob', 'background', 'caption'))
         if set(request.form) - fields or any(len(request.form.getlist(k)) != 1 for k in request.form):
             raise Invalid('One or more inputs are unavailable for this action or category')
         caption = request.form.get('caption', '')
-        if caption and caption not in guided.PLAYLIST_CAPTIONS:
+        if category == 'playlist' and caption and caption not in guided.PLAYLIST_CAPTIONS:
             raise Invalid('Choose an approved playlist caption')
 
         if action == 'delete':
@@ -339,17 +362,24 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             details['reason'] = reason
             identity = store.create_deletion(g.user,details,image_from(observed),previous)
         else:
-            details['background'] = guided.render_inputs(category,request.files,request.form.get('background',''))
+            upload, details['background'] = guided.render_inputs(action, category, request.files, request.form.get('background', ''))
             metadata = dict(kind='default',template=selection,title=title,caption=caption)
             try:
-                identity = store.create(g.user,metadata,request.files['source'],previous,guided=details)
+                with ExitStack() as sources:
+                    if upload is None:
+                        logo = guided.catalog_logo(category, selection)
+                        if logo is None:
+                            raise Invalid('The catalog logo is unavailable. Upload a transparent PNG instead.')
+                        upload = FileStorage(sources.enter_context(logo.open('rb')), filename=logo.name)
+                        details['logo_source'] = 'catalog'
+                    identity = store.create(g.user,metadata,upload,previous,guided=details)
             except Invalid:
                 raise
             except (ValueError,OSError):
                 raise Invalid('That collection or its rendering resources are unavailable') from None
         return redirect(url_for('detail',identity=identity))
 
-    def replace_page(guided, category, previous):
+    def replace_page(guided, category, previous, prior_request):
         inventory = guided.replacement_inventory(category)
         query = request.args.get('q', '').strip()[:120]
         requested_page = request.args.get('page', 1, type=int)
@@ -358,10 +388,15 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             selected = next((item for item in inventory if item['key'] == key), None)
             if selected is None:
                 abort(404, description='Published poster is unavailable for replacement.')
-            color, caption = guided.playlist_defaults(key) if category == 'playlist' else (None, None)
+            color, caption, _ = guided.replacement_defaults(category, key)
+            if (prior_request and prior_request['template'] == key
+                    and prior_request.get('guided', {}).get('action') == 'replace'):
+                color = prior_request['guided']['background'] or color
+                caption = prior_request['caption'] or caption
             return render_template('replace.html', category=category, policy=guided.CATEGORIES[category],
                                    previous=previous, query=query, page=requested_page, selected=selected, color=color,
-                                   caption=caption, captions=guided.PLAYLIST_CAPTIONS)
+                                   caption=caption, captions=guided.PLAYLIST_CAPTIONS,
+                                   catalog_logo=guided.catalog_logo(category, key) is not None)
         matches = [item for item in inventory
                    if query.casefold() in (item['label'] + ' ' + item['path']).casefold()]
         page_size = 12
@@ -381,6 +416,17 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                 or not any(item['blob'] == blob for item in guided.replacement_inventory(category))):
             abort(404)
         return send_file(BytesIO(published_thumbnail(blob)), mimetype='image/jpeg', conditional=False, etag=False)
+
+    @app.get('/replacement-logo/<category>/<selection>.png')
+    def replacement_logo(category, selection):
+        from . import guided
+
+        if not authority or category not in guided.CATEGORIES or selection not in guided.catalog_targets(category):
+            abort(404)
+        logo = guided.catalog_logo(category, selection)
+        if logo is None:
+            abort(404)
+        return send_file(logo, mimetype='image/png', conditional=False, etag=False)
 
     @app.get('/examples/<category>.jpg')
     def example(category):

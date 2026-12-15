@@ -231,6 +231,58 @@ def test_replace_distinguishes_file_size_from_multipart_limits(studio):
     assert not studio.store.list(studio.store.logscan_user(MAINTAINER))
 
 
+@pytest.mark.parametrize(('category', 'path', 'color', 'caption', 'override'), [
+    ('genre', 'genre/Astronaut.jpg', '#773A54', 'ASTRONAUT', 'SPACE TRAVEL'),
+    ('playlist', PLAYLIST, '#2B8F40', 'TIMELINE ORDER', 'PROPER VIEWING ORDER'),
+])
+def test_replace_prefills_catalog_logo_and_saves_optional_overrides(studio, category, path, color, caption, override):
+    studio.remote.put(path, image_bytes('JPEG', 'green'))
+    key = next(key for key, (_, destination) in guided.catalog_targets(category).items() if destination == path)
+    root = f'/posters/new?action=replace&category={category}&poster={key}'
+    page = studio.author.get(root, base_url=ORIGIN)
+    assert f'value="{color}"'.encode() in page.data
+    assert f'value="{caption}"'.encode() in page.data
+    logo_url = f'/posters/replacement-logo/{category}/{key}.png'
+    assert logo_url.encode() in page.data
+    existing_logo = studio.author.get(logo_url, base_url=ORIGIN)
+    assert existing_logo.status_code == 200 and existing_logo.mimetype == 'image/png'
+    assert existing_logo.data == guided.catalog_logo(category, key).read_bytes()
+    assert studio.author.get(f'/posters/replacement-logo/{category}/unknown.png', base_url=ORIGIN).status_code == 404
+
+    draft = studio.create('replace', category, key, caption=override, background='#26354A', source=(BytesIO(), ''))
+    assert draft.status_code == 302, draft.text
+    identity = studio.submit(draft.location, render=True)
+    saved = studio.store.inspect(identity)
+    assert saved['source_hash'] == hashlib.sha256(existing_logo.data).hexdigest()
+    assert saved['request']['caption'] == override
+    assert saved['request']['guided']['background'] == '#26354A'
+    assert saved['request']['guided']['destination'] == path
+    assert saved['request']['guided']['logo_source'] == 'catalog'
+
+
+def test_failed_replacement_preview_can_retry_the_exact_source(studio):
+    studio.remote.put(ACTION, image_bytes('JPEG', 'green'))
+    key = next(key for key, (_, path) in guided.catalog_targets('genre').items() if path == ACTION)
+    draft = studio.create('replace', 'genre', key, source=logo())
+    assert draft.status_code == 302
+    identity = draft.location.rsplit('/', 1)[1]
+    before = studio.store.inspect(identity)
+    page = studio.author.get(draft.location, base_url=ORIGIN)
+    with patch('poster_server.app.run_process', return_value=SimpleNamespace(returncode=70, stderr='private value')):
+        failed = studio.author.post(draft.location + '/process', base_url=ORIGIN, data={'csrf': field(page, 'csrf')})
+    assert failed.status_code == 302
+    failed_page = studio.author.get(draft.location, base_url=ORIGIN)
+    assert b'Retry preview' in failed_page.data
+    assert b'worker memory limit' in failed_page.data
+    assert b'private value' not in failed_page.data
+
+    studio.submit(draft.location, render=True)
+    after = studio.store.inspect(identity)
+    assert 'artifact_hash' in after and after['artifact_hash']
+    assert after['revision'] == before['revision']
+    assert after['source_hash'] == before['source_hash']
+
+
 def test_guided_deletion_checks_preimage_and_verified_absence(studio):
     studio.remote.put(RETIRED,image_bytes('JPEG','green'))
     response = studio.create('delete','genre',RETIRED,reason='This collection was retired.')
