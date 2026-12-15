@@ -19,7 +19,7 @@ from werkzeug.security import generate_password_hash
 
 from create_defaults.bulk.common import atomic_bytes, reject_links, sha256
 from create_defaults.regular_files import regular
-from .adapters import ROOT, fingerprint, template
+from .adapters import ROOT, fingerprint, template, template_matches
 
 MAX_UPLOAD = 8 * 1024**2
 MAX_PIXELS = 24_000_000
@@ -172,10 +172,14 @@ class Store:
         if item['status'] in {'preview','ready_for_review','approved','superseded'} and item['artifact']:
             try:
                 folder = self.directory(identity, item['revision'])
+                request = item['request']
+                deleting = request.get('guided', {}).get('action') == 'delete'
+                matching = (fingerprint(request['template_snapshot']) == request['template_hash'] if deleting
+                            else template_matches(request, template(request['kind'],request['template'])))
                 if (json.loads(regular(folder,'request.json').read_bytes()) != item['request']
                         or sha256(regular(folder,'source')) != item['source_hash']
                         or sha256(regular(folder,item['artifact'])) != item['artifact_hash']
-                        or fingerprint(template(item['request']['kind'],item['request']['template'])) != item['request']['template_hash']):
+                        or not matching):
                     raise Invalid('Changed bytes or template')
             except (ValueError, OSError):
                 with self.db() as db:
@@ -184,7 +188,7 @@ class Store:
                 item['status'] = 'stale'
         return item
 
-    def create(self, user, metadata, upload, identity=None):
+    def create(self, user, metadata, upload, identity=None, *, guided=None):
         kind, selection = metadata.get('kind'), metadata.get('template')
         title, caption = metadata.get('title','').strip(), metadata.get('caption','').strip()
         if not 1 <= len(title) <= 120 or len(caption) > 200 or any(ord(c)<32 for c in title+caption):
@@ -206,11 +210,33 @@ class Store:
                     image.verify()
                 with Image.open(io.BytesIO(raw)) as image:
                     image.load()
+                    if guided:
+                        low, high = image.convert('RGBA').getchannel('A').getextrema()
+                        if image.format != 'PNG' or low == 255 or high == 0:
+                            raise Invalid('Use a transparent PNG logo with visible artwork')
+        except Invalid:
+            raise
         except Exception as error:
             raise Invalid('Upload a valid single-frame PNG or JPEG, at most 24 megapixels') from error
         request = dict(kind=kind,template=selection,title=title,caption=caption,
                        template_hash=fingerprint(selected),template_snapshot=selected,
                        source_hash=hashlib.sha256(raw).hexdigest())
+        if guided:
+            request['guided'] = guided
+        return self._save_revision(user, request, raw, identity)
+
+    def create_deletion(self, user, guided, raw, identity=None):
+        previous = guided['previous']
+        digest = hashlib.sha256(raw).hexdigest()
+        if digest != previous['sha256'] or len(raw) != previous['size']:
+            raise Invalid('Current artwork changed while saving the deletion target')
+        selected = {'kind':'default', 'target':guided['destination'], 'action':'delete'}
+        request = dict(kind='default', template='delete', title=Path(guided['destination']).stem, caption='',
+                       template_hash=fingerprint(selected), template_snapshot=selected,
+                       source_hash=digest, guided=guided)
+        return self._save_revision(user, request, raw, identity, deletion=True)
+
+    def _save_revision(self, user, request, raw, identity, *, deletion=False):
         with self.db() as db:
             total = db.execute('SELECT COUNT(*) FROM revisions').fetchone()[0]
             count = db.execute('SELECT COUNT(*) FROM revisions r JOIN submissions s ON s.id=r.id WHERE s.owner=?',(user['id'],)).fetchone()[0]
@@ -240,9 +266,20 @@ class Store:
             folder.mkdir(parents=True,exist_ok=False,mode=0o700)
             atomic_bytes(folder/'source',raw)
             atomic_bytes(folder/'request.json',json.dumps(request).encode())
-            db.execute('INSERT INTO revisions VALUES(?,?,?,?,NULL,NULL,NULL,?,?)',
-                       (identity,revision,json.dumps(request),request['source_hash'],'draft',time.time()))
+            artifact = 'source' if deletion else None
+            artifact_hash = request['source_hash'] if deletion else None
+            status = 'preview' if deletion else 'draft'
+            db.execute('INSERT INTO revisions VALUES(?,?,?,?,?,?,NULL,?,?)',
+                       (identity,revision,json.dumps(request),request['source_hash'],artifact,artifact_hash,status,time.time()))
         return identity
+
+    def publication_receipt(self, identity, revision):
+        with self.db() as db:
+            return db.execute("""
+                SELECT m.state,m.verified_head,b.pr,b.error
+                FROM poster_batch_members m JOIN poster_batches b ON b.id=m.batch
+                WHERE m.submission=? AND m.revision=? ORDER BY b.created DESC LIMIT 1
+            """,(identity,revision)).fetchone()
 
     def claim(self, identity, revision):
         try:

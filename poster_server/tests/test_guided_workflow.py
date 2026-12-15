@@ -1,0 +1,249 @@
+"""Guided submissions use exact approvals and the durable draft publisher."""
+
+import hashlib
+from io import BytesIO
+import re
+from types import SimpleNamespace
+
+from PIL import Image, ImageDraw
+import pytest
+
+from poster_server import guided
+from poster_server.adapters import fingerprint, template_matches
+from poster_server.app import create_app
+from poster_server.logscan_identity import LogscanIdentity
+from poster_server.publication_queue import receipts, retry
+from poster_server.publisher import run_once
+from poster_server.storage import Store
+
+from test_publisher import GitHubFixture, MERGE, image_bytes
+
+ORIGIN = 'https://localhost'
+ACTION = 'genre/Action.jpg'
+PLAYLIST = 'playlist/Arrowverse (Timeline Order).jpg'
+RETIRED = 'genre/Retired example.jpg'
+MAINTAINER = {'id': '22', 'name': 'Reviewer', 'maintainer': True}
+
+
+def field(response, name):
+    assert response.status_code == 200, response.text
+    return re.search(fr'name="{name}" value="([^"]+)"'.encode(),response.data)[1].decode()
+
+
+def logo(*, transparent=True):
+    out = BytesIO()
+    with Image.new('RGBA' if transparent else 'RGB',(640,320)) as image:
+        ImageDraw.Draw(image).ellipse((40,35,600,285),fill=(235,186,94,255))
+        image.save(out,'PNG')
+    out.seek(0)
+    return out,'logo.png'
+
+
+class Studio:
+    def __init__(self, app, remote):
+        self.store = app.extensions['poster_store']
+        self.remote = remote
+        self.author = app.test_client()
+        self.reviewer = app.test_client()
+        self.author.set_cookie('session','author')
+        self.reviewer.set_cookie('session','reviewer')
+
+    def create(self, action, category, selection, **data):
+        endpoint = f'/posters/new?action={action}&category={category}'
+        if selection == 'unmapped':
+            endpoint += '&propose=1'
+        page = self.author.get(endpoint,base_url=ORIGIN)
+        return self.author.post(endpoint,base_url=ORIGIN,data=dict(csrf=field(page,'csrf'),selection=selection,**data))
+
+    def submit(self, path, *, render=False):
+        identity = path.rsplit('/',1)[1]
+        if render:
+            # The hosted view always establishes a session CSRF token via the form.
+            page = self.author.get(path,base_url=ORIGIN)
+            outcome = self.author.post(path+'/process',base_url=ORIGIN,data={'csrf':field(page,'csrf')})
+            assert outcome.status_code == 302, outcome.text
+            assert self.store.inspect(identity)['status'] == 'preview', self.store.inspect(identity)['report']
+            artifact = self.author.get(path+'/1/poster',base_url=ORIGIN)
+            assert artifact.status_code == 200
+            with Image.open(BytesIO(artifact.data)) as image:
+                assert (image.format,image.size) == ('JPEG',(2000,3000))
+        page = self.author.get(path,base_url=ORIGIN)
+        data = {key:field(page,key) for key in ('csrf','revision','binding')}
+        outcome = self.author.post(path+'/decide',base_url=ORIGIN,data=dict(data,decision='submit'))
+        assert outcome.status_code == 302, outcome.text
+        return identity
+
+    def decision(self, path, *, page=None):
+        if page is None:
+            page = self.reviewer.get(path+'/destination',base_url=ORIGIN)
+        data = {key:field(page,key) for key in ('csrf','revision','binding','target')}
+        return self.reviewer.post(path+'/decide',base_url=ORIGIN,data=dict(data,decision='approved'))
+
+    def plan(self, identity):
+        page = self.reviewer.get('/posters/publication',base_url=ORIGIN)
+        self.fields = dict(csrf=field(page,'csrf'),scope='selected',poster=identity)
+        return self.reviewer.post('/posters/publication',base_url=ORIGIN,data=self.fields)
+
+    def confirm(self, page):
+        confirmed = self.reviewer.post('/posters/publication',base_url=ORIGIN,
+                                       data=dict(self.fields,confirm=field(page,'confirm')))
+        assert confirmed.status_code == 302, confirmed.text
+
+    def due(self):
+        with self.store.db() as db:
+            db.execute('UPDATE poster_batches SET available=0')
+
+    def draft_and_restart(self):
+        assert run_once(self.store,self.remote)
+        assert self.remote.pr_writes == 1
+        self.due()
+        self.store = Store(self.store.root)
+        assert run_once(self.store,self.remote)
+        assert (self.remote.pr_writes,self.remote.ref_writes) == (1,1)
+        record, = receipts(self.store)
+        assert record['state'] == 'pr_open' and record['pr'] == 3
+
+    def merge(self):
+        self.remote.default = MERGE
+        self.remote.pull.update(state='closed',merged=True,merged_at='2026-12-15T12:00:00Z',merge_commit_sha=MERGE)
+        self.due()
+        assert run_once(self.store,self.remote)
+        return receipts(self.store)[0]
+
+
+@pytest.fixture
+def studio(tmp_path,monkeypatch):
+    remote = GitHubFixture()
+    monkeypatch.setenv('POSTER_PUBLICATION_ENABLED','1')
+    for module in ('guided','publication_plan','replacement'):
+        monkeypatch.setattr(f'poster_server.{module}.ReadOnlyGitHub',lambda **kwargs: remote)
+    monkeypatch.setattr(LogscanIdentity,'actor',lambda self,cookie: (
+        (200,MAINTAINER if cookie == 'reviewer' else {'id':'11','name':'Contributor','maintainer':False})
+        if cookie in {'author','reviewer'} else (401,None)
+    ))
+    app = create_app(tmp_path/'studio',url_prefix='/posters',secure_cookie=True,logscan_origin='https://logscan.example')
+    return Studio(app,remote)
+
+
+@pytest.mark.parametrize(('action','category','path'),[('add','genre',ACTION),('replace','playlist',PLAYLIST)])
+def test_guided_render_draft_restart_and_merge(studio,action,category,path):
+    start = studio.author.get('/posters/new',base_url=ORIGIN)
+    assert b'What do you want to do?' in start.data
+    assert all(label.encode() in start.data for label in guided.ACTIONS.values())
+    if action == 'replace':
+        studio.remote.put(path,image_bytes('JPEG','green'))
+    selection = next(key for key,(_,destination) in guided.catalog_targets(category).items() if destination == path)
+    additions = {'background':'#274F42'} if category == 'playlist' else {}
+    response = studio.create(action,category,selection,source=logo(),**additions)
+    assert response.status_code == 302, response.text
+    identity = studio.submit(response.location,render=True)
+    review = studio.reviewer.get(response.location+'/destination',base_url=ORIGIN)
+    assert (b'Current artwork' in review.data) == (action == 'replace')
+    assert b'Proposed artwork' in review.data
+    assert studio.decision(response.location,page=review).status_code == 302
+    studio.confirm(studio.plan(identity))
+    studio.draft_and_restart()
+    approved = studio.store.inspect(identity)['artifact_hash']
+    studio.remote.default_files[path] = studio.remote.files[path]
+    assert hashlib.sha256(studio.remote.blobs[studio.remote.files[path]]).hexdigest() == approved
+    assert studio.merge()['state'] == 'published'
+    page = studio.author.get(response.location,base_url=ORIGIN)
+    assert b'GitHub PR #3' in page.data and b'Verified on Default-Images master' in page.data
+
+
+def test_guided_deletion_checks_preimage_and_verified_absence(studio):
+    studio.remote.put(RETIRED,image_bytes('JPEG','green'))
+    response = studio.create('delete','genre',RETIRED,reason='This collection was retired.')
+    assert response.status_code == 302, response.text
+    identity = studio.submit(response.location)
+    review = studio.reviewer.get(response.location+'/destination',base_url=ORIGIN)
+    assert b'This collection was retired.' in review.data and b'Current artwork' in review.data
+    original = studio.remote.default_files[RETIRED]
+    studio.remote.put(RETIRED,image_bytes('JPEG','red'))
+    assert studio.decision(response.location,page=review).status_code == 409
+    studio.remote.default_files[RETIRED] = original
+    assert studio.decision(response.location,page=review).status_code == 302
+    plan = studio.plan(identity)
+    assert plan.status_code == 200, plan.text
+    studio.confirm(plan)
+    studio.remote.put(RETIRED,image_bytes('JPEG','red'))
+    assert run_once(studio.store,studio.remote)
+    assert studio.remote.pr_writes == 0
+    batch, = receipts(studio.store)
+    assert batch['state'] == 'needs_attention'
+    studio.remote.default_files[RETIRED] = original
+    retry(studio.store,studio.store.logscan_user(MAINTAINER),batch['batch'])
+    studio.draft_and_restart()
+    assert studio.remote.files == {RETIRED:None}
+    assert studio.merge()['state'] == 'needs_attention'
+    del studio.remote.default_files[RETIRED]
+    retry(studio.store,studio.store.logscan_user(MAINTAINER),batch['batch'])
+    assert studio.merge()['state'] == 'published'
+    assert studio.remote.pr_writes == 1
+
+
+def test_invalid_category_input_alias_and_changed_replacement(studio):
+    key = next(key for key,(_,path) in guided.catalog_targets('genre').items() if path == ACTION)
+    invalid = studio.create('add','genre',key,source=logo(),font='unapproved.ttf')
+    assert invalid.status_code == 409 and b'unavailable' in invalid.data
+    invalid = studio.create('add','genre',key,source=logo(transparent=False))
+    assert invalid.status_code == 409 and b'transparent PNG' in invalid.data
+    studio.remote.put('genre/action.jpeg',image_bytes('JPEG'))
+    invalid = studio.create('add','genre',key,source=logo())
+    assert invalid.status_code == 409 and b'collision' in invalid.data
+    studio.remote.default_files.clear()
+    studio.remote.put(ACTION,image_bytes('JPEG','green'))
+    response = studio.create('replace','genre',key,source=logo())
+    assert response.status_code == 302, response.text
+    studio.submit(response.location,render=True)
+    studio.remote.put(ACTION,image_bytes('JPEG','red'))
+    review = studio.reviewer.get(response.location+'/destination',base_url=ORIGIN)
+    assert review.status_code == 409 and b'fresh revision' in review.data
+
+
+def test_delete_generator_reference_and_unmapped_addition_are_blocked(studio,monkeypatch):
+    assert 'catalog definition' in guided.deletion_dependency(ACTION)
+    studio.remote.put(RETIRED,image_bytes('JPEG'))
+    monkeypatch.setattr(guided,'artwork_references',lambda: {guided.collision_key(RETIRED): {'generator theme-family'}})
+    delete = studio.create('delete','genre',RETIRED,reason='Remove retired artwork.')
+    identity = studio.submit(delete.location)
+    review = studio.reviewer.get(delete.location+'/destination',base_url=ORIGIN)
+    assert b'generator theme-family' in review.data
+    assert studio.decision(delete.location,page=review).status_code == 302
+    blocked = studio.plan(identity)
+    assert b'generator theme-family' in blocked.data and b'name="confirm"' not in blocked.data
+
+    add = studio.create('add','playlist','unmapped',proposed_title='A new playlist',source=logo())
+    assert add.status_code == 302, add.text
+    identity = studio.submit(add.location,render=True)
+    assert studio.decision(add.location).status_code == 302
+    blocked = studio.plan(identity)
+    assert b'Kometa collection or playlist definition' in blocked.data and b'name="confirm"' not in blocked.data
+    assert not receipts(studio.store)
+
+
+def test_legacy_review_template_accepts_unrelated_application_changes():
+    old = {'key':'legacy', 'application': {
+        'adapters.py':'0f633c80366296ed68c0974548a8cd2cd7f1e377cfcee5e97efd19213fddb810',
+        'worker.py':'retained', 'app.py':'older routes',
+    }, 'version':'same renderer'}
+    new = dict(old,application={'adapters.py':'guided adapter','worker.py':'retained'})
+    request = {'template_snapshot':old,'template_hash':fingerprint(old)}
+    assert template_matches(request,new)
+    assert not template_matches(request,dict(new,version='changed renderer'))
+
+
+def test_expanded_generator_child_is_a_deletion_dependency(monkeypatch):
+    root = {'id':'year.family','generator':{'name':'fixture'},'overrides':[],
+            'output':{'remote_paths':{'en':None}},'composer':{'logo':None}}
+    child = SimpleNamespace(id='year.child',data={
+        'overrides':[], 'output':{'remote_paths':{'en':RETIRED}},'composer':{'logo':None},
+    })
+    monkeypatch.setattr(guided,'catalog_records',lambda: [root])
+    monkeypatch.setattr(guided.Definition,'create',lambda data: SimpleNamespace(id=data['id']))
+    monkeypatch.setattr(guided.Planner,'expand',lambda *_: ({child.id:child},{root['id']:[child.id]},{}))
+    guided.artwork_references.cache_clear()
+    try:
+        assert 'generator year.family' in guided.deletion_dependency(RETIRED)
+    finally:
+        guided.artwork_references.cache_clear()

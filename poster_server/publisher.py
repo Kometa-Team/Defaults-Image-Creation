@@ -126,6 +126,15 @@ class GitHub:
         file = next((entry for entry in self.tree(category['sha'])['tree'] if entry['path'] == name),None)
         return oid(file['sha']) if file and (file['type'],file['mode']) == ('blob','100644') else None
 
+    def path_present(self, tree, path):
+        parent, name = PurePosixPath(path).parts
+        category = next((entry for entry in self.tree(tree)['tree'] if entry['path'] == parent),None)
+        if category is None:
+            return False
+        if (category['type'],category['mode']) != ('tree','040000'):
+            raise Failure('Cannot verify deletion under a non-directory destination')
+        return any(entry['path'] == name for entry in self.tree(category['sha'])['tree'])
+
     def contents(self, sha, length):
         value = self.request('blob',oid(sha))
         if value['sha'] != sha or value['encoding'] != 'base64' or value['size'] != length:
@@ -161,23 +170,30 @@ def files_for(lease):
         folder = lease.store.directory(member['id'],member['revision'])
         if not 0 < member['size'] <= MAX_ARTIFACT_BYTES:
             raise Failure('Approved artifact exceeds the allowed JPEG size')
-        path = regular(folder,'poster.jpg')
-        _check_image(path)
+        deleting = member.get('action') == 'delete'
+        path = regular(folder,'source' if deleting else 'poster.jpg')
+        if not deleting:
+            _check_image(path)
         with path.open('rb') as stream:
             data = stream.read(member['size']+1)
         if len(data) != member['size'] or hashlib.sha256(data).hexdigest() != member['sha256']:
             raise Failure('Approved artifact changed')
-        expected[member['destination']] = (member,data,blob_sha(data))
+        sha = blob_sha(data)
+        if deleting and (not member['previous'] or member['previous']['blob'] != sha):
+            raise Failure('Approved deletion target differs from its Git blob')
+        expected[member['destination']] = (member,None if deleting else data,None if deleting else sha)
     if len({collision_key(path) for path in expected}) != len(members):
         raise Failure('Publication batch has duplicate destinations')
     return expected
 
 
 def check_diff(files, expected):
-    result = {file['filename']: (file['status'],file['sha']) for file in files
-              if 'previous_filename' not in file}
-    required = {path: ('modified' if member['previous'] else 'added',sha)
-                for path,(member,_,sha) in expected.items()}
+    result = {file['filename']: (file['status'],None if file['status'] == 'removed' else file['sha'])
+              for file in files if 'previous_filename' not in file}
+    required = {
+        path: ('removed' if member.get('action') == 'delete' else 'modified' if member['previous'] else 'added',sha)
+        for path,(member,_,sha) in expected.items()
+    }
     if len(files) != len(result) or result != required:
         raise Failure('GitHub diff differs from the approved batch')
 
@@ -197,8 +213,11 @@ def verify_branch(github, head, expected):
             previous = member['previous']
             if previous and github.lookup(previous_tree,path) != previous['blob']:
                 raise Failure('Publication branch has an unexpected replacement preimage')
-    if any(github.lookup(commit['tree']['sha'],path) != value[2] for path,value in expected.items()):
-        raise Failure('Publication branch tree differs from approved artifacts')
+    tree = commit['tree']['sha']
+    for path,(_,_,sha) in expected.items():
+        if (sha is None and github.path_present(tree,path)) or (
+                sha is not None and github.lookup(tree,path) != sha):
+            raise Failure('Publication branch tree differs from approved changes')
 
 
 def stage(github, lease, branch, expected):
@@ -222,10 +241,11 @@ def stage(github, lease, branch, expected):
         changes = []
         for path,(_,data,sha) in expected.items():
             lease.guard()
-            blob = github.request('create_blob',payload={
-                'encoding':'base64','content':base64.b64encode(data).decode('ascii')})
-            if blob['sha'] != sha:
-                raise Failure('GitHub blob differs from approved artifact')
+            if data is not None:
+                blob = github.request('create_blob',payload={
+                    'encoding':'base64','content':base64.b64encode(data).decode('ascii')})
+                if blob['sha'] != sha:
+                    raise Failure('GitHub blob differs from approved artifact')
             changes.append({'path':path,'mode':'100644','type':'blob','sha':sha})
         lease.guard()
         created = github.request('create_tree',payload={'base_tree':tree,'tree':changes})
@@ -292,7 +312,10 @@ def reconcile(github, lease, pr, branch, expected):
         raise Failure('GitHub merge is not reachable from the default branch')
     verified = {}
     for path,(member,_,blob) in expected.items():
-        if github.lookup(tree,path) == blob:
+        if blob is None:
+            if not github.path_present(tree,path):
+                verified[member['id']] = base
+        elif github.lookup(tree,path) == blob:
             data = github.contents(blob,member['size'])
             if hashlib.sha256(data).hexdigest() == member['sha256']:
                 verified[member['id']] = base
@@ -301,7 +324,7 @@ def reconcile(github, lease, pr, branch, expected):
         raise Failure('Default branch advanced during merge verification',retry=True)
     complete = len(verified) == len(expected)
     lease.finish('published' if complete else 'needs_attention',pr=number,head=head,merge=merge,
-                 verified=verified,error=None if complete else 'Some merged files differ from the approved bytes')
+                 verified=verified,error=None if complete else 'Some merged paths differ from the approved changes')
 
 
 def run_once(store, github):

@@ -29,7 +29,7 @@ def choices():
 
 
 def template(kind, key):
-    application = {p.name:sha256(p) for p in Path(__file__).parent.glob('*.py')}
+    application = {name: sha256(Path(__file__).with_name(name)) for name in ('adapters.py','worker.py')}
     if kind == 'people':
         module = people_module()
         if key not in module.STYLES:
@@ -58,11 +58,31 @@ def fingerprint(value):
     return hashlib.sha256(canonical(value)).hexdigest()
 
 
+def template_matches(request, selected):
+    original = request['template_snapshot']
+    if fingerprint(original) != request['template_hash']:
+        return False
+    if original == selected:
+        return True
+    # Old revisions included every web module in the hash. The known legacy
+    # adapter uses the same rendering path for requests without guided inputs.
+    legacy_adapters = {
+        '0f633c80366296ed68c0974548a8cd2cd7f1e377cfcee5e97efd19213fddb810',
+        '41f48a7b1d91f2ffe94dd87510724c4045a2598c7afcc55d1dee7eb7171649fc',
+    }
+    old_code = original.get('application', {})
+    new_code = selected.get('application', {})
+    return (old_code.get('adapters.py') in legacy_adapters and not request.get('guided')
+            and old_code.get('worker.py') == new_code.get('worker.py')
+            and {k:v for k,v in original.items() if k != 'application'}
+            == {k:v for k,v in selected.items() if k != 'application'})
+
+
 def render(request, source, directory):
     """Called only in the bounded child process, without GitHub credentials."""
     from PIL import Image
     selected = template(request['kind'], request['template'])
-    if fingerprint(selected) != request['template_hash']:
+    if not template_matches(request, selected):
         raise ValueError('Template changed before rendering')
     label = request['title']
     warnings = []
@@ -108,7 +128,13 @@ def render(request, source, directory):
         data = selected['definition']
         options = dict(data['composer'])
         caption = Translations({'en': ROOT/'create_defaults/fixtures/english/en.yml'}).resolve(data['caption'], 'en').text
+        guided = request.get('guided')
         options['text'] = request['caption'] or caption
+        if guided:
+            if guided['background']:
+                options['base_color'] = guided['background']
+            if guided['proposed'] and data['category'] == 'Genre':
+                options['text'] = request['title'].upper()
         options = effective_parameters(options)
         font = confined(ROOT/'create_defaults', options['font'], must_exist=True)
         geometry = evaluate(font, sha256(font), options['text'], options['font_size'],
@@ -123,7 +149,7 @@ def render(request, source, directory):
         _check_image(target)  # Existing real output validator, including full decode.
         diagnostics = dict(validator='Definition.create/typography.evaluate/workers._check_image',
                            typography=geometry['state'], warnings=[])
-    if fingerprint(template(request['kind'], request['template'])) != request['template_hash']:
+    if not template_matches(request, template(request['kind'], request['template'])):
         raise ValueError('Template changed during rendering')
     return dict(artifact=target.name, artifact_hash=sha256(target), validation=diagnostics,
                 template_hash=request['template_hash'], publication_authorized=False)

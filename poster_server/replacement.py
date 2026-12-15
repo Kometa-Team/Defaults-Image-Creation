@@ -1,6 +1,7 @@
 """Inspect and bind the current canonical JPEG before replacement approval."""
 
 import base64
+from functools import lru_cache
 import hashlib
 from io import BytesIO
 import re
@@ -68,3 +69,12 @@ def image_from(previous):
 
 def same_image(old, current):
     return bool(current and all(old[key] == current[key] for key in ('path','blob','size','sha256')))
+
+
+@lru_cache(maxsize=2)
+def published_example(blob):
+    try:
+        with requests.Session() as session:
+            return read_image(ReadOnlyGitHub(session=session),blob)
+    except (GitHubError, BulkError, OSError, TypeError, ValueError, KeyError):
+        raise Invalid('Published example is temporarily unavailable') from None

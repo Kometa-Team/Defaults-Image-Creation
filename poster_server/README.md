@@ -166,14 +166,29 @@ database back to an earlier schema.
 
 ## Collection publication
 
+In the Logscan-mounted workspace, **New poster** starts with **Add a poster**,
+**Replace a poster**, or **Delete a poster**. The first guided categories are
+English Genre and Playlist. Both use a transparent PNG logo and leave
+catalog typography in place. Playlist can also use a supplied background
+color. Studio retains the logo, settings and catalog snapshot with the
+rendered JPEG.
+
+- Add uses a vacant catalog destination. A proposed mapping can be previewed,
+  but publication requires the matching Kometa definition and DIC catalog
+  mapping and a new review against that mapping.
+- Replace binds the exact current JPEG and the proposed replacement. A
+  changed current image requires a new revision and review.
+- Delete captures the exact published JPEG, destination and contributor
+  reason. Studio checks the installed DIC catalog and expanded generator
+  outputs before queueing and publishing a removal. Resolve any displayed
+  dependency before publication.
+
 The Publication page is available to Logscan Maintainers. Preview selected
 approvals or all eligible approvals, review the planned draft count and
 exclusions, and confirm the preview to queue the exact approved revisions.
-Supported destinations are English Genre and Playlist JPEGs mapped by the
-checked-in catalog. Maintainers review the proposed JPEG alongside the exact
-existing JPEG when there is one. Approval binds both byte sequences for a
-replacement. A different preimage, a case or extension alias, and an
-already-identical JPEG are excluded.
+The worker verifies the approved JPEG bytes after a merge for additions and
+replacements. For deletions it verifies that the exact path is absent.
+Each submission shows its publication status and GitHub PR when available.
 
 Set `POSTER_PUBLICATION_ENABLED=1` to expose confirmation. The default is
 read-only preview. For a rollout approved by the operator, configure the

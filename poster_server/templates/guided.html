@@ -1,0 +1,74 @@
+{% extends 'base.html' %}
+{% block content %}
+{% if not action %}
+<h1>What do you want to do?</h1>
+<div class="actions">
+  {% for key,label in actions.items() %}
+  <a class="button" href="{{ url_for('new', revise=previous, action=key) }}">{{ label }}</a>
+  {% endfor %}
+</div>
+{% elif not category %}
+<a class="back" href="{{ url_for('new', revise=previous) }}">Choose another action</a>
+<h1>{{ actions[action] }}</h1>
+<h2>Choose an English category</h2>
+<div class="actions">
+  {% for key,policy in categories.items() %}
+  <a class="button" href="{{ url_for('new', revise=previous, action=action, category=key) }}">{{ policy.name }}</a>
+  {% endfor %}
+</div>
+{% else %}
+{% set policy = categories[category] %}
+<a class="back" href="{{ url_for('new', revise=previous, action=action) }}">Choose another category</a>
+<h1>{{ actions[action] }}</h1>
+<div class="split">
+  <section class="panel">
+    <h2>{{ policy.name }} criteria</h2>
+    <p>{{ policy.criteria }}</p>
+    {% if action == 'add' %}<p>A new collection or playlist needs a Kometa definition and DIC catalog mapping before publication.</p>{% endif %}
+    {% if action == 'delete' %}<p>Check the exact JPEG and explain why it should be removed. An active DIC catalog or generator reference blocks publication.</p>{% endif %}
+    <figure>
+      <a href="{{ example_url }}">
+        <img class="category-example" src="{{ url_for('example', category=category) }}" alt="Published {{ policy.name }} poster example">
+      </a>
+      <figcaption>{{ policy.example }} on Default-Images</figcaption>
+    </figure>
+  </section>
+  <section class="panel">
+    <h2>{{ 'Select an eligible destination' if action == 'add' else 'Select published artwork' }}</h2>
+    {% if eligible or proposing %}
+    <form method="post" enctype="multipart/form-data">
+      <input type="hidden" name="csrf" value="{{ session.csrf }}">
+      {% if not proposing %}
+      <label>{{ 'Collection or playlist' if action == 'add' else 'Published poster' }}
+        <select name="selection" required>
+          <option value="">Select a destination</option>
+          {% for key,label in eligible %}<option value="{{ key }}">{{ label }}</option>{% endfor %}
+        </select>
+      </label>
+      {% else %}
+      <input type="hidden" name="selection" value="unmapped">
+      <label>New collection or playlist name
+        <input name="proposed_title" maxlength="100">
+        <small>{{ definition_required }}</small>
+      </label>
+      {% endif %}
+      {% if action == 'delete' %}
+      <label>Reason for deletion<textarea name="reason" required maxlength="1000" rows="4"></textarea></label>
+      {% else %}
+      <label>Transparent PNG logo<input type="file" name="source" accept="image/png" required></label>
+      {% if category == 'playlist' %}
+      <label>Background color (optional)<input name="background" placeholder="#123456" pattern="#[0-9a-fA-F]{6}" maxlength="7">
+        <small>Leave blank to use the catalog color.</small>
+      </label>
+      {% endif %}
+      {% endif %}
+      <button>{{ 'Preview deletion target' if action == 'delete' else 'Save draft' }}</button>
+    </form>
+    {% else %}
+    <p>No eligible destinations are available in this category.</p>
+    {% endif %}
+    {% if action == 'add' and not proposing %}<p><a href="{{ url_for('new', revise=previous, action=action, category=category, propose='1') }}">Propose a new definition</a></p>{% endif %}
+  </section>
+</div>
+{% endif %}
+{% endblock %}

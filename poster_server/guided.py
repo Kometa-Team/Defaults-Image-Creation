@@ -1,0 +1,174 @@
+"""Catalog and canonical destination rules for the guided submission flow."""
+
+from functools import lru_cache
+from pathlib import PurePosixPath
+import re
+import unicodedata
+from urllib.parse import quote
+
+import requests
+import yaml
+
+from create_defaults.bulk.catalog import CATALOG, load_catalog
+from create_defaults.bulk.common import BulkError, SafeLoader, _mapping, relative_path
+from create_defaults.bulk.config import CATEGORIES as DIC_CATEGORIES
+from create_defaults.bulk.definitions import Definition, merge
+from create_defaults.bulk.generators import GENERATORS
+from create_defaults.bulk.planner import Planner
+from create_defaults.bulk.remote import GitHubError, ReadOnlyGitHub
+
+from .publication_plan import BRANCH, REPOSITORY, collision_key, destinations
+from .storage import Invalid
+
+ACTIONS = {'add': 'Add a poster', 'replace': 'Replace a poster', 'delete': 'Delete a poster'}
+CATEGORIES = {
+    'genre': {
+        'name': 'Genre', 'example': 'genre/Action.jpg',
+        'blob': 'e1358d6395a4a9ef133258ed3e3587aa39afa340',
+        'criteria': 'Use a transparent PNG logo for the genre collection. Its English caption, font, and background come from the catalog.',
+    },
+    'playlist': {
+        'name': 'Playlist', 'example': 'playlist/Arrowverse (Timeline Order).jpg',
+        'blob': '3cfcfb0efb1745fbeccb8904819003221d2d2e5e',
+        'criteria': 'Use a transparent PNG logo that fits the bounded playlist layout. The catalog sets the English caption and font. You can choose a background color.',
+    },
+}
+DEFINITION_REQUIRED = 'Add the Kometa collection or playlist definition and its DIC catalog mapping, then create a revision using that mapping before publishing.'
+
+
+def published_url(path):
+    return f'https://github.com/{REPOSITORY}/blob/{BRANCH}/' + quote(path)
+
+
+def canonical_path(path, category):
+    try:
+        path = relative_path(path)
+    except BulkError:
+        raise Invalid('Choose an English JPEG in this category') from None
+    if not re.fullmatch(re.escape(category) + r'/[^/]+[.]jpg', path):
+        raise Invalid('Choose an English JPEG in this category')
+    return path
+
+
+@lru_cache(maxsize=2)
+def catalog_targets(category):
+    return {row.id: (row.data['display_name'], path)
+            for row in load_catalog([CATEGORIES[category]['name']])
+            if not row.data['dependencies'] and not row.data['generator']
+            for path in [row.data['output']['remote_paths'].get('en')]
+            if isinstance(path, str) and re.fullmatch(re.escape(category) + r'/[^/]+[.]jpg', path)}
+
+
+def live_entries(category):
+    try:
+        with requests.Session() as session:
+            return destinations(ReadOnlyGitHub(session=session, max_bytes=4*1024**2),
+                                [CATEGORIES[category]['example']])[1]
+    except (GitHubError, BulkError, KeyError, TypeError, ValueError):
+        raise Invalid('The current artwork inventory could not be verified. Try again later.') from None
+
+
+def targets(action, category):
+    entries = live_entries(category)
+    if action == 'delete':
+        return [(entry['path'], PurePosixPath(entry['path']).stem)
+                for entry in sorted((entry for entry in entries.values() if entry), key=lambda e: e['path'])
+                if entry['path'].endswith('.jpg')]
+    eligible = []
+    for key, (label, path) in catalog_targets(category).items():
+        lookup = collision_key(path)
+        if action == 'add' and lookup not in entries:
+            eligible.append((key, label))
+        if action == 'replace' and (entries.get(lookup) or {}).get('path') == path:
+            eligible.append((key, label))
+    return sorted(eligible, key=lambda item: item[1].casefold())
+
+
+def proposed_mapping(category, title):
+    title = unicodedata.normalize('NFC', title.strip())
+    if not title or len(title) > 100 or '/' in title or title.casefold().endswith(('.jpg', '.jpeg', '.png')):
+        raise Invalid('Enter a collection or playlist name without a filename extension')
+    stem = title
+    if category == 'playlist' and not stem.endswith(' (Timeline Order)'):
+        stem += ' (Timeline Order)'
+    path = canonical_path(f'{category}/{stem}.jpg', category)
+    catalog = catalog_targets(category)
+    if any(collision_key(existing) == collision_key(path) for _, existing in catalog.values()):
+        raise Invalid('Choose the existing catalog mapping for this name')
+    example = CATEGORIES[category]['example']
+    preset = next((key for key, (_, destination) in catalog.items() if destination == example), None)
+    if preset is None:
+        raise Invalid('The catalog example for this category is unavailable')
+    return preset, title, path
+
+
+def render_inputs(category, files, background):
+    if (set(files) != {'source'} or len(files.getlist('source')) != 1
+            or not (files['source'].filename or '').lower().endswith('.png')):
+        raise Invalid('Upload one transparent PNG logo')
+    if category != 'playlist' and background:
+        raise Invalid('Genre uses the catalog background color')
+    if background and not re.fullmatch(r'#[0-9A-Fa-f]{6}', background):
+        raise Invalid('Enter a background color in #RRGGBB format')
+    return background.upper()
+
+
+class CatalogMetadataLoader(getattr(yaml,'CSafeLoader',SafeLoader)):
+    """Load trusted catalog metadata without constructing or rendering artwork."""
+
+
+CatalogMetadataLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG,_mapping)
+
+
+def catalog_records():
+    def read(name):
+        return yaml.load((CATALOG/name).read_text(encoding='utf-8-sig'),Loader=CatalogMetadataLoader)
+
+    profiles = read('profiles.yml')['profiles']
+    for category in DIC_CATEGORIES:
+        if category != 'Overlays':
+            document = read(category.lower()+'.yml')
+            if document['schema_version'] != 1 or document['category'] != category:
+                raise Invalid('Unexpected DIC catalog metadata')
+            for raw in document['definitions']:
+                profile = profiles[raw['extends']] if 'extends' in raw else {}
+                yield merge(profile,{key:value for key,value in raw.items() if key != 'extends'})
+
+
+@lru_cache(maxsize=1)
+def artwork_references():
+    references = {}
+
+    def record(data, label):
+        variants = [data,*(merge(data,row['changes']) for row in data['overrides'])]
+        for variant in variants:
+            paths = list(variant['output']['remote_paths'].values())
+            logo = variant['composer']['logo']
+            if isinstance(logo,str) and logo.startswith('defaults-en/'):
+                paths.append(logo.removeprefix('defaults-en/'))
+            for path in paths:
+                if (isinstance(path,str) and path.startswith(('genre/', 'playlist/'))
+                        and path.lower().endswith(('.jpg', '.jpeg', '.png'))):
+                    references.setdefault(collision_key(path), set()).add(label)
+
+    generators = []
+    for data in catalog_records():
+        record(data,'catalog definition '+data['id'])
+        if data['generator'] is not None:
+            generators.append(Definition.create(data))
+    expanded, families, _ = Planner(generators=GENERATORS).expand(generators)
+    for parent, children in families.items():
+        for identity in children:
+            record(expanded[identity].data,'generator '+parent)
+    return references
+
+
+def deletion_dependency(path):
+    try:
+        references = artwork_references().get(collision_key(path), ())
+    except (BulkError, OSError, TypeError, ValueError, KeyError, yaml.YAMLError, RecursionError):
+        return 'DIC catalog and generator references could not be verified. Publication is blocked.'
+    if references:
+        names = ', '.join(sorted(references))
+        return f'DIC still references and can recreate this artwork through {names}. Resolve the dependency before publishing the deletion.'
+    return None
