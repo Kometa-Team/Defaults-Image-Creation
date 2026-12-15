@@ -88,7 +88,7 @@ class GitHubFixture:
             self.pull = {
                 'head': {'sha': HEAD, 'ref': self.branch, 'repo': {'full_name': REPOSITORY}},
                 'base': {'ref': 'master', 'repo': {'full_name': REPOSITORY}},
-                'number': 3, 'state': 'open', 'merged': False, 'changed_files': len(self.files),
+                'number': 3, 'draft': True, 'state': 'open', 'merged': False, 'changed_files': len(self.files),
             }
             raise Failure('GitHub timed out after draft creation', retry=True)
         files = [{'filename': p, 'sha': s, 'status': 'modified' if p in self.previous_paths else 'added'}

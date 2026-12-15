@@ -1,6 +1,7 @@
 """Separate GitHub worker for confirmed collection poster batches."""
 
 import base64
+from functools import lru_cache
 import hashlib
 import json
 import logging
@@ -107,6 +108,7 @@ class GitHub:
         head = self.ref(branch)
         return head, self.commit(head)['tree']['sha']
 
+    @lru_cache(maxsize=128)
     def tree(self, sha):
         tree = self.request('tree',oid(sha))
         if tree['sha'] != sha or tree.get('truncated') is not False or not isinstance(tree['tree'],list):
@@ -255,8 +257,8 @@ def stage(github, lease, branch, expected):
     pull = github.find_pull(branch,None)
     if not pull:
         raise Failure('No draft receipt is visible yet',retry=True)
-    if pull['head']['sha'] != branch_head:
-        raise Failure('GitHub pull request has an unexpected head')
+    if pull['head']['sha'] != branch_head or pull['draft'] is not True:
+        raise Failure('GitHub pull request has an unexpected head or draft state')
     return pull
 
 

@@ -142,6 +142,8 @@ class Lease:
     def validate(self):
         self.guard()
         for member in self.batch['members']:
+            with self.store.db() as db:
+                self._check(db,time.time())
             _candidate(self.store,member)
         self.guard()
 
