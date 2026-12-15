@@ -214,7 +214,9 @@ case "${1:-}" in
     read_deployment
     select_revision "${2:-}"
     previous=$(git -C "$APP" rev-parse HEAD)
-    git -C "$APP" switch --detach "$revision"
+    # Git uses the process umask for rewritten source files. Keep the
+    # restrictive backup umask outside this source checkout.
+    (umask 022; git -C "$APP" switch --detach "$revision")
     services=(posters)
     if [[ $publisher_state != absent ]]; then
       COMPOSE+=(--profile publication)
