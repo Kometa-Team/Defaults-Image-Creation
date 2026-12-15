@@ -1,0 +1,80 @@
+{% extends 'base.html' %}
+{% block content %}
+<div class="heading"><h1>Publication</h1></div>
+<section class="panel">
+  {% if items %}
+  <form method="post">
+    <input type="hidden" name="csrf" value="{{ session.csrf }}">
+    <table>
+      <thead><tr><th>Poster</th><th>Revision</th></tr></thead>
+      <tbody>
+      {% for item in items %}
+        <tr><td><label><input type="checkbox" name="poster" value="{{ item.id }}"> {{ (item.request|fromjson).title }}</label></td>
+        <td><a href="{{ url_for('detail',identity=item.id) }}">Revision {{ item.revision }}</a></td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    <div class="actions">
+      <button name="scope" value="selected">Preview selected</button>
+      <button name="scope" value="all">Preview all eligible</button>
+    </div>
+  </form>
+  {% else %}
+  <p>No approved collection posters.</p>
+  {% endif %}
+</section>
+{% if result %}
+<section class="panel">
+  <h2>{{ result.plan.batches|length }} planned GitHub pull requests</h2>
+  {% for batch in result.plan.batches %}
+    <h3>{{ batch.members|length }} posters ? {{ (batch.bytes / 1048576)|round(1) }} MiB</h3>
+    <ul>
+      {% for member in batch.members %}
+      <li><a href="{{ url_for('detail',identity=member.id,revision=member.revision) }}">{{ member.destination }}</a></li>
+      {% endfor %}
+    </ul>
+  {% endfor %}
+  {% if publish_enabled and result.plan.batches %}
+  <form method="post">
+    <input type="hidden" name="csrf" value="{{ session.csrf }}">
+    <input type="hidden" name="scope" value="selected">
+    {% for batch in result.plan.batches %}
+    {% for member in batch.members %}
+    <input type="hidden" name="poster" value="{{ member.id }}">
+    {% endfor %}
+    {% endfor %}
+    <button name="confirm" value="{{ result.plan.sha256 }}">Confirm publication</button>
+  </form>
+  {% endif %}
+  {% if result.excluded %}
+  <h3>Excluded</h3>
+  <ul>
+  {% for member in result.excluded %}
+    <li><a href="{{ url_for('detail',identity=member.id) }}">{{ member.destination|default('Submission') }}</a> ? {{ member.reason }}</li>
+  {% endfor %}
+  </ul>
+  {% endif %}
+</section>
+{% endif %}
+{% if receipts %}
+<section class="panel">
+  <h2>Publication history</h2>
+  <table>
+    <thead><tr><th>Destination</th><th>Revision</th><th>Status</th><th>GitHub</th></tr></thead>
+    <tbody>
+    {% for member in receipts %}
+      <tr><td>{{ member.destination }}</td><td>{{ member.revision }}</td>
+        <td>{{ member.state|replace('_', ' ') }}{% if member.error %} ? {{ member.error }}{% endif %}</td>
+        <td>{% if member.pr %}<a href="https://github.com/Kometa-Team/Default-Images/pull/{{ member.pr }}">Pull request #{{ member.pr }}</a>{% endif %}
+        {% if publish_enabled and member.batch_state == 'needs_attention' and member.state == 'needs_attention' and member.error != 'Draft closed without a merge' %}
+        <form method="post">
+          <input type="hidden" name="csrf" value="{{ session.csrf }}">
+          <button name="retry" value="{{ member.batch }}">Retry batch</button>
+        </form>
+        {% endif %}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endif %}
+{% endblock %}

@@ -7,4 +7,5 @@ uharfbuzz==0.56.3
 python-bidi==0.6.11
 PyYAML==6.0.3
 jsonschema==4.26.0
+requests==2.34.2
 psutil==7.1.0

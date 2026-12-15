@@ -2,6 +2,7 @@
 from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
+from io import BytesIO
 import json
 import os
 import re
@@ -12,6 +13,7 @@ import time
 from urllib.parse import urlencode
 
 from flask import Flask, abort, g, redirect, render_template, request, send_file, session, url_for
+from itsdangerous import BadData, URLSafeTimedSerializer
 from werkzeug.security import check_password_hash, generate_password_hash
 from werkzeug.exceptions import NotFound, SecurityError
 from werkzeug.middleware.dispatcher import DispatcherMiddleware
@@ -71,6 +73,7 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
     if logscan_origin and (not url_prefix or not secure_cookie):
         raise Invalid('Logscan sign-in requires a URL prefix and secure cookies')
     authority = LogscanIdentity(logscan_origin) if logscan_origin else None
+    publish_enabled = bool(authority and os.environ.get('POSTER_PUBLICATION_ENABLED') == '1')
     if any(os.environ.get(k) for k in ('PEOPLE_OUTPUT_CONTRACT','POSTER_FONT_DIR','POSTER_ASSET_DIR')):
         raise Invalid('Clear production People output/resource overrides before starting this staging server')
     store = Store(storage or os.environ.get('POSTER_STORAGE',str(Path.home()/'.kometa-posters')))
@@ -196,6 +199,35 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
     def index():
         return render_template('index.html',items=store.list(g.user, kind='default' if authority else None))
 
+    @app.route('/publication', methods=['GET', 'POST'])
+    def publication():
+        if not authority:
+            abort(404)
+        if g.user['role'] != 'maintainer':
+            abort(403)
+        from .publication_plan import preview
+        from .publication_queue import confirm, receipts, retry
+        result = None
+        if request.method == 'POST':
+            if 'retry' in request.form:
+                if not publish_enabled:
+                    abort(403)
+                retry(store,g.user,request.form['retry'])
+                return redirect(url_for('publication'))
+            scope = request.form.get('scope')
+            if scope not in {'all', 'selected'}:
+                raise Invalid('Choose Publish selected or Publish all eligible')
+            selected = None if scope == 'all' else request.form.getlist('poster')
+            result = preview(store, g.user, selected)
+            if 'confirm' in request.form:
+                if not publish_enabled:
+                    abort(403)
+                confirm(store, g.user, result['plan'], request.form['confirm'])
+                return redirect(url_for('publication'))
+        items = [item for item in store.list(g.user, kind='default') if item['status'] == 'approved']
+        return render_template('publication.html', items=items, result=result,
+                               receipts=receipts(store), publish_enabled=publish_enabled)
+
     @app.route('/new',methods=['GET','POST'])
     def new():
         previous = request.args.get('revise')
@@ -233,15 +265,62 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         process(store,identity)
         return redirect(url_for('detail',identity=identity))
 
+    def reviewed_destination(item, token):
+        signer = URLSafeTimedSerializer(store.secret, salt='poster-studio-destination')
+        try:
+            value = signer.loads(token,max_age=900)
+        except BadData:
+            raise Invalid('Review the current destination again') from None
+        if (value['id'],value['revision'],value['binding']) != (item['id'],item['revision'],item['binding']):
+            raise Invalid('The revision changed after destination review')
+        return value['previous']
+
+    @app.get('/submissions/<identity>/destination')
+    def destination_review(identity):
+        if not authority or g.user['role'] != 'maintainer':
+            abort(403)
+        item = accessible(identity)
+        if item['status'] != 'ready_for_review' or item['owner'] == g.user['id']:
+            raise Invalid('A separate Maintainer must review a submitted revision')
+        from .publication_plan import destination_for
+        from .replacement import current
+        path = destination_for(item)
+        previous = current(path)
+        signer = URLSafeTimedSerializer(store.secret, salt='poster-studio-destination')
+        target = signer.dumps(dict(id=identity,revision=item['revision'],binding=item['binding'],previous=previous))
+        return render_template('destination.html', item=item, path=path, previous=previous, target=target)
+
+    @app.get('/submissions/<identity>/canonical')
+    def canonical_preview(identity):
+        if not authority or g.user['role'] != 'maintainer':
+            abort(403)
+        item = accessible(identity)
+        previous = reviewed_destination(item,request.args.get('target',''))
+        if previous is None:
+            abort(404)
+        from .replacement import image_from
+        return send_file(BytesIO(image_from(previous)),mimetype='image/jpeg',conditional=False,etag=False)
+
     @app.post('/submissions/<identity>/decide')
     def decide(identity):
-        accessible(identity)
+        item = accessible(identity)
         try:
             revision = int(request.form.get('revision',''))
         except ValueError:
             raise Invalid('An exact revision is required')
-        store.decide(identity,g.user,request.form.get('decision'),revision,
-                     request.form.get('binding',''),request.form.get('reason',''))
+        decision = request.form.get('decision')
+        replacement = None
+        if authority and decision == 'approved':
+            if g.user['role'] != 'maintainer' or item['owner'] == g.user['id']:
+                abort(403)
+            from .publication_plan import destination_for
+            from .replacement import current, same_image
+            replacement = reviewed_destination(item,request.form.get('target',''))
+            observed = current(destination_for(item))
+            if (replacement is None and observed is not None) or (replacement and not same_image(replacement,observed)):
+                raise Invalid('The canonical destination changed. Review it again.')
+        store.decide(identity,g.user,decision,revision,request.form.get('binding',''),
+                     request.form.get('reason',''),replacement=replacement)
         return redirect(url_for('detail',identity=identity))
 
     @app.get('/submissions/<identity>/<int:revision>/<asset>')

@@ -1,7 +1,7 @@
 # Kometa Poster Studio
 
 A single Python 3.13 application for private poster submissions and authenticated
-maintainer review. Nothing publishes to GitHub. Start from this server branch;
+maintainer review. GitHub publication is an opt-in worker. Start from this server branch;
 it preserves PR #82's integration history without modifying that PR or #79/#80.
 
 ## Native setup
@@ -120,7 +120,44 @@ its own cookie under `/posters` for form protection and pins the request to the
 current Logscan account. It keeps submission history in its own SQLite
 database. Local Poster Studio passwords are used only in standalone mode.
 The mounted workspace offers Default templates; the existing People workspace
-remains in Logscan. GitHub publication still requires the publication worker.
+remains in Logscan.
+
+## Collection publication
+
+The Publication page is available to Logscan Maintainers. Preview selected
+approvals or all eligible approvals, review the planned draft count and
+exclusions, and confirm the preview to queue the exact approved revisions.
+Supported destinations are English Genre and Playlist JPEGs mapped by the
+checked-in catalog. Maintainers review the proposed JPEG alongside the exact
+existing JPEG when there is one. Approval binds both byte sequences for a
+replacement. A different preimage, a case or extension alias, and an
+already-identical JPEG are excluded.
+
+Set `POSTER_PUBLICATION_ENABLED=1` to expose confirmation. The default is
+read-only preview. For a rollout approved by the operator, configure the
+worker with a GitHub App installation token or a fine-grained token scoped to
+`Kometa-Team/Default-Images` with Contents and Pull requests read/write.
+Set `POSTER_GITHUB_TOKEN_FILE` to the absolute path to the token file on the
+Docker host. It must be readable by UID 10001. Only the publisher mounts it.
+Start both services in the same Compose project:
+
+```sh
+docker compose -f poster_server/compose.yml --profile publication up -d --build
+```
+
+Defaults are 90 files and 64 MiB per draft. Use `POSTER_BATCH_MAX_FILES` and
+`POSTER_BATCH_MAX_BYTES` to lower the limits. Both services use the same
+settings and the worker checks them independently. Each file is capped at
+12 MiB. GitHub owners merge drafts through the normal repository process.
+
+The worker checks a deterministic branch and all existing PR states before
+writing. A restart reuses recorded or rediscovered work. The publication
+history retains per-revision status and the PR link. A verified merge receipt
+also includes the default-branch commit at which the worker independently
+verified the approved bytes. Use **Retry batch** for recoverable failures.
+If a GitHub owner closed a draft without merging, create a new revision and
+obtain fresh approval before publishing it again. The same volume stores
+approvals, leases, and receipts. Stopping the worker preserves them.
 
 ## Reused capabilities and deliberate limits
 

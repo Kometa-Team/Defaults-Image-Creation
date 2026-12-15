@@ -60,7 +60,30 @@ class Store:
                 BEGIN SELECT RAISE(ABORT,'immutable review history'); END;
             CREATE TRIGGER IF NOT EXISTS history_no_delete BEFORE DELETE ON history
                 BEGIN SELECT RAISE(ABORT,'immutable review history'); END;
+            CREATE TABLE IF NOT EXISTS poster_replacements (
+                id TEXT NOT NULL, revision INTEGER NOT NULL, approval INTEGER NOT NULL REFERENCES history(sequence),
+                previous TEXT NOT NULL, PRIMARY KEY(id,revision,approval));
+            CREATE TRIGGER IF NOT EXISTS replacement_no_update BEFORE UPDATE ON poster_replacements
+                BEGIN SELECT RAISE(ABORT,'immutable replacement approval'); END;
+            CREATE TRIGGER IF NOT EXISTS replacement_no_delete BEFORE DELETE ON poster_replacements
+                BEGIN SELECT RAISE(ABORT,'immutable replacement approval'); END;
             CREATE TABLE IF NOT EXISTS login_attempts(identity TEXT NOT NULL, created REAL NOT NULL);
+        CREATE TABLE IF NOT EXISTS poster_batches (
+            id TEXT PRIMARY KEY, actor INTEGER NOT NULL, approval TEXT NOT NULL,
+            state TEXT NOT NULL, created REAL NOT NULL, available REAL NOT NULL,
+            lease TEXT, expires REAL, pr INTEGER, pr_head TEXT, merge_head TEXT, error TEXT);
+        CREATE TABLE IF NOT EXISTS poster_batch_members (
+            batch TEXT NOT NULL REFERENCES poster_batches(id),
+            submission TEXT NOT NULL, revision INTEGER NOT NULL, destination TEXT NOT NULL,
+            state TEXT NOT NULL, verified_head TEXT,
+            PRIMARY KEY(batch,submission));
+        CREATE TABLE IF NOT EXISTS poster_publication_events (
+            sequence INTEGER PRIMARY KEY, batch TEXT NOT NULL REFERENCES poster_batches(id),
+            state TEXT NOT NULL, actor INTEGER, created REAL NOT NULL, detail TEXT);
+        CREATE TRIGGER IF NOT EXISTS publication_events_no_update BEFORE UPDATE ON poster_publication_events
+            BEGIN SELECT RAISE(ABORT,'immutable publication history'); END;
+        CREATE TRIGGER IF NOT EXISTS publication_events_no_delete BEFORE DELETE ON poster_publication_events
+            BEGIN SELECT RAISE(ABORT,'immutable publication history'); END;
             ''')
         key = self.root/'session.key'
         reject_links(key)
@@ -199,6 +222,12 @@ class Store:
                 if old is None or old['owner'] != user['id']:
                     raise Invalid('Submission not found')
                 active = db.execute('SELECT status FROM revisions WHERE id=? AND revision=?',(identity,old['revision'])).fetchone()[0]
+                publishing = db.execute("""
+                    SELECT 1 FROM poster_batch_members m JOIN poster_batches b ON b.id=m.batch
+                    WHERE m.submission=? AND m.revision=? AND b.state IN ('queued','publishing','pr_open')""",
+                    (identity,old['revision'])).fetchone()
+                if publishing:
+                    raise Invalid('Wait for the current publication batch to finish before revising')
                 if active == 'processing':
                     raise Invalid('Wait for processing to finish')
                 revision = old['revision']+1
@@ -235,7 +264,7 @@ class Store:
                 db.execute("UPDATE revisions SET status='failed',report=?,updated=? WHERE id=? AND revision=? AND status='processing'",
                     (json.dumps({'error':'Processing or validation failed. Check the source requirements and try a corrected revision.'}),time.time(),identity,revision))
 
-    def decide(self, identity, user, decision, revision, binding, reason=''):
+    def decide(self, identity, user, decision, revision, binding, reason='', *, replacement=None):
         item = self.inspect(identity)
         if revision != item['revision'] or not re.fullmatch('[0-9a-f]{64}',binding) or not hmac.compare_digest(binding,item['binding']):
             raise Invalid('Revision changed; refresh and inspect the current preview')
@@ -259,9 +288,20 @@ class Store:
             if current != revision or row['status'] != item['status']:
                 raise Invalid('Submission changed during review; refresh')
             db.execute('UPDATE revisions SET status=?,updated=? WHERE id=? AND revision=?',(status,time.time(),identity,revision))
-            db.execute('INSERT INTO history(id,revision,actor,decision,reason,binding,created) VALUES(?,?,?,?,?,?,?)',
-                       (identity,revision,user['id'],status,reason.strip(),binding,time.time()))
+            approval = db.execute('INSERT INTO history(id,revision,actor,decision,reason,binding,created) VALUES(?,?,?,?,?,?,?)',
+                                  (identity,revision,user['id'],status,reason.strip(),binding,time.time()))
+            if replacement is not None:
+                if decision != 'approved' or item['request']['kind'] != 'default':
+                    raise Invalid('Replacement requires a Default poster approval')
+                db.execute('INSERT INTO poster_replacements VALUES(?,?,?,?)',
+                           (identity,revision,approval.lastrowid,json.dumps(replacement,sort_keys=True)))
         return status
+
+    def replacement(self, identity, revision, approval):
+        with self.db() as db:
+            row = db.execute('SELECT previous FROM poster_replacements WHERE id=? AND revision=? AND approval=?',
+                             (identity,revision,approval)).fetchone()
+        return json.loads(row['previous']) if row else None
 
     def history(self, identity):
         with self.db() as db:

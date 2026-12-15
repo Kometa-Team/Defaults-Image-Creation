@@ -1,0 +1,26 @@
+{% extends 'base.html' %}
+{% block content %}
+<div class="heading"><h1>Review {{ 'replacement' if previous else 'addition' }}</h1></div>
+<p><code>{{ path }}</code></p>
+<div class="split">
+{% if previous %}
+  <section class="panel preview">
+    <h2>Current artwork</h2>
+    <img src="{{ url_for('canonical_preview',identity=item.id,target=target) }}" alt="Current artwork on Default-Images">
+    <p>SHA-256 <code>{{ previous.sha256 }}</code></p>
+  </section>
+{% endif %}
+  <section class="panel preview">
+    <h2>Proposed artwork</h2>
+    <img src="{{ url_for('image',identity=item.id,revision=item.revision,asset='poster') }}" alt="Proposed collection poster">
+    <p>SHA-256 <code>{{ item.artifact_hash }}</code></p>
+  </section>
+</div>
+<form method="post" action="{{ url_for('decide',identity=item.id) }}">
+  <input type="hidden" name="csrf" value="{{ session.csrf }}">
+  <input type="hidden" name="revision" value="{{ item.revision }}">
+  <input type="hidden" name="binding" value="{{ item.binding }}">
+  <input type="hidden" name="target" value="{{ target }}">
+  <button name="decision" value="approved">Approve {{ 'replacement' if previous else 'addition' }}</button>
+</form>
+{% endblock %}
