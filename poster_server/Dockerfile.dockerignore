@@ -1,0 +1,16 @@
+.git
+review
+.agents
+.codex
+**/.env*
+**/__pycache__
+**/*.pyc
+**/config
+**/.venv*
+**/tests
+**/*_tests
+**/*.sqlite*
+**/*.log
+**/node_modules
+**/sel_downloads
+**/people_dirs

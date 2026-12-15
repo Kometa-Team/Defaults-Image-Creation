@@ -1,0 +1,81 @@
+"""Host-mounted Poster Studio and live-role authorization boundaries."""
+
+from contextlib import contextmanager
+from pathlib import Path
+import re
+import tempfile
+import unittest
+from unittest.mock import patch
+from urllib.error import HTTPError
+
+from poster_server.app import create_app
+from poster_server.logscan_identity import LogscanIdentity
+
+
+class MountAndIdentityTests(unittest.TestCase):
+    def make_app(self, **kwargs):
+        with tempfile.TemporaryDirectory(prefix='poster-studio-') as directory:
+            app = create_app(Path(directory) / 'state', **kwargs)
+            yield app.test_client()
+
+    app_client = contextmanager(make_app)
+
+    def test_mount_routes_and_cookie_are_scoped(self):
+        base = 'https://localhost'
+        with self.app_client(url_prefix='/posters', secure_cookie=True) as client:
+            self.assertEqual(client.get('/login', base_url=base).status_code, 404)
+            self.assertEqual(client.get('/posters-extra/login', base_url=base).status_code, 404)
+            self.assertEqual(client.get('/posters/', base_url=base).location, '/posters/login')
+            page = client.get('/posters/login', base_url=base, headers={'X-Forwarded-Prefix': '/forged'})
+            self.assertEqual(page.status_code, 200)
+            self.assertIn(b'/posters/static/studio.css', page.data)
+            self.assertIn(b'<form method="post"', page.data)
+            session_cookie = client.get_cookie('kometa_poster_session', path='/posters')
+            self.assertTrue(session_cookie.secure)
+            self.assertTrue(session_cookie.http_only)
+
+    def test_live_logscan_actor_controls_visibility_and_csrf(self):
+        base = 'https://localhost'
+        with self.app_client(url_prefix='/posters', secure_cookie=True, logscan_origin='https://logscan.example') as client:
+            self.assertEqual(client.get('/posters/', base_url=base).location, '/posters/login')
+            self.assertEqual(client.get('/posters/login', base_url=base).location,
+                             '/support/authorize?next=%2Fposters%2F')
+            self.assertEqual(client.post('/posters/login', base_url=base).status_code, 405)
+            client.set_cookie('session', 'test.actor')
+            actor = {'id': '111', 'name': 'Discord Reviewer', 'maintainer': True}
+            with patch.object(LogscanIdentity, 'actor', return_value=(200, actor)) as fetch:
+                page = client.get('/posters/', base_url=base)
+                fetch.assert_called_once_with('test.actor')
+                self.assertIn(b'Review queue', page.data)
+                form = client.get('/posters/new', base_url=base)
+                self.assertNotIn(b'value="people:', form.data)
+                csrf = re.search(rb'name="csrf" value="([^"]+)"', form.data)[1].decode()
+            actor['maintainer'] = False
+            with patch.object(LogscanIdentity, 'actor', return_value=(200, actor)):
+                page = client.get('/posters/', base_url=base, headers={'X-Maintainer': 'true'})
+                self.assertIn(b'Your submissions', page.data)
+            actor['id'] = '222'
+            with patch.object(LogscanIdentity, 'actor', return_value=(200, actor)):
+                response = client.post('/posters/new', base_url=base, data={'csrf': csrf})
+                self.assertEqual(response.status_code, 400)
+            for status in (403, 503):
+                with patch.object(LogscanIdentity, 'actor', return_value=(status, None)):
+                    self.assertEqual(client.get('/posters/', base_url=base).status_code, status)
+
+    def test_requires_safe_hosting_and_identity_transport(self):
+        with self.assertRaisesRegex(ValueError, 'absolute path'):
+            next(self.make_app(url_prefix='//posters'))
+        with self.assertRaisesRegex(ValueError, 'secure cookies'):
+            next(self.make_app(url_prefix='/posters', secure_cookie=False, logscan_origin='https://logscan.example'))
+        for origin in ('http://logscan.example', 'https://user@logscan.example', 'https://logscan.example/path'):
+            with self.assertRaises(ValueError):
+                LogscanIdentity(origin)
+        source = LogscanIdentity('https://logscan.example')
+        error = HTTPError(source.endpoint, 302, 'Redirect', {'Location': 'https://other.example'}, None)
+        with patch.object(source.client, 'open', side_effect=error) as outbound:
+            self.assertEqual(source.actor('bad; cookie'), (401, None))
+            outbound.assert_not_called()
+            self.assertEqual(source.actor('test.actor'), (503, None))
+            request = outbound.call_args.args[0]
+            self.assertEqual(request.full_url, 'https://logscan.example/api/poster-studio/actor')
+            self.assertEqual(request.get_header('Cookie'), 'session=test.actor')

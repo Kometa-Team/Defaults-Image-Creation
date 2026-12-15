@@ -1,0 +1,221 @@
+# Kometa Poster Studio
+
+A single Python 3.13 application for private poster submissions and authenticated
+maintainer review. GitHub publication is an opt-in worker. Start from this server branch;
+it preserves PR #82's integration history without modifying that PR or #79/#80.
+
+## Native setup
+
+Create a dedicated environment **outside the checkout**. From the repository root:
+
+Windows PowerShell:
+
+```powershell
+py -3.13 -m venv "$env:LOCALAPPDATA\KometaPoster\venv"
+& "$env:LOCALAPPDATA\KometaPoster\venv\Scripts\Activate.ps1"
+python -m pip install -r poster_server/requirements.txt
+$env:POSTER_STORAGE = "$env:LOCALAPPDATA\KometaPoster\data"
+python -B -m poster_server create-user owner --role maintainer
+python -B -m poster_server create-user contributor --role contributor
+python -B -m poster_server serve
+```
+
+Ubuntu WSL 2 / native Linux:
+
+```sh
+python3.13 -m venv ~/.venvs/kometa-posters
+. ~/.venvs/kometa-posters/bin/activate
+python -m pip install -r poster_server/requirements.txt
+export POSTER_STORAGE="$HOME/.local/share/kometa-posters"
+python -B -m poster_server create-user owner --role maintainer
+python -B -m poster_server create-user contributor --role contributor
+python -B -m poster_server serve
+```
+
+Passwords are prompted twice; there are no default credentials or public account
+registration. Accounts and roles can only be created by the local operator.
+Use separate contributor/maintainer accounts: self-review is rejected even for a
+maintainer. Open **http://localhost:8000**. Sign in as contributor, save a draft,
+generate its preview, inspect validation and submit. Sign in as maintainer in a
+separate browser/session to approve, reject or request changes. Correction creates
+a new revision; old decisions remain in history and the old revision is superseded.
+
+`--storage PATH` before the subcommand overrides `POSTER_STORAGE`.
+`serve --host 127.0.0.1 --port 8000` is the default. The server uses Waitress,
+without a development debugger, reloader, Node build or external queue.
+
+Keep the checkout and state on native ext4 in WSL, not `/mnt/c`. Linux state
+uses the existing durable-filesystem check (ext4/xfs/btrfs/zfs); network/FUSE,
+tmpfs and overlay state are rejected. Windows requires a private local directory,
+not a UNC share. Protect that directory with the operator account's filesystem
+permissions. Keep `session.key`, SQLite, source files and rendered revision files
+together. Wait for active generation to finish, then stop the server before
+copying that directory for a consistent backup. Restart after source/dependency
+updates; do not edit a running deployment's source checkout.
+Do not share state between different deployed source revisions or render profiles.
+
+The session signing key is generated privately in state on first use and survives
+restart. Do not commit or share it. Rotating it signs everyone out. Login attempts
+are rate limited per direct client address; proxy forwarding headers are not
+trusted. Sessions expire after eight hours. State-changing forms require a session
+CSRF token; cookies are HttpOnly/SameSite Strict. Hostnames default to localhost
+and loopback. For an eventual externally reachable installation, provide HTTPS,
+set `POSTER_SECURE_COOKIE=1` and explicitly set `POSTER_HOSTS` to a comma-separated
+hostname allowlist. Do not expose the HTTP development address publicly.
+
+Clear `PEOPLE_OUTPUT_CONTRACT`, `POSTER_ASSET_DIR` and `POSTER_FONT_DIR` before
+launch: this adapter uses the existing full-size checked-in resources, not an
+ambient production batch profile. Processing inherits a narrow OS environment;
+GitHub tokens, dotenv configuration and model settings are not passed to children.
+
+## Docker
+
+Use Docker Desktop **Linux containers** on Windows, or native Linux Docker.
+Build from the Linux ext4 checkout in WSL when possible:
+
+```sh
+docker compose -f poster_server/compose.yml build
+docker compose -f poster_server/compose.yml run --rm posters create-user owner --role maintainer
+docker compose -f poster_server/compose.yml run --rm posters create-user contributor --role contributor
+docker compose -f poster_server/compose.yml up -d
+```
+
+Open http://localhost:8000. The named `poster-data` volume supplies durable Linux
+storage. Do not replace it with a Windows/network bind mount. The image runs as
+UID 10001 with a read-only application filesystem, a bounded temporary filesystem
+and 1536 MiB container limit. An existing volume must be writable by UID 10001.
+The compose port binds to host loopback only. `docker compose ... down` keeps
+state; do not use `down -v` unless intentionally discarding submissions/accounts.
+This deployment is independent of Logscan; no shared database, container,
+configuration or reverse-proxy changes are required.
+If port 8000 is occupied, use `serve --port 8001` natively or set
+`POSTER_PORT=8001` for Compose; this changes only the poster server's host port.
+
+## Mount under Logscan on kometatest
+
+Run Poster Studio as its own Compose service with its own data volume and a
+loopback port distinct from Logscan. Mount the workspace on the same HTTPS
+hostname as Logscan so the browser can present the current Logscan cookie.
+Set these values for the Poster Studio Compose project:
+
+| Variable | Value |
+| --- | --- |
+| `POSTER_URL_PREFIX` | `/posters` |
+| `POSTER_HOSTS` | The existing public Logscan hostname |
+| `POSTER_SECURE_COOKIE` | `1` |
+| `POSTER_LOGSCAN_ORIGIN` | The existing Logscan HTTPS origin, without a path |
+| `POSTER_PORT` | An unused loopback port |
+
+The reverse proxy must forward `/posters/` and all its children to that port,
+preserving the full URI and the public Host. Redirect bare `/posters` to
+`/posters/` over HTTPS. Give poster generation sufficient time for the
+existing 90-second processing timeout. All other routes stay with Logscan.
+Set `LOGSCAN_POSTER_STUDIO_ENABLED=1` on the matching Logscan deployment to
+enable its `/api/poster-studio/actor` endpoint. Poster Studio needs to reach the
+configured HTTPS origin from its container.
+
+This mode uses existing Logscan Discord accounts. Logscan checks current guild
+membership and the same Maintainer roles used in People. Poster Studio uses
+its own cookie under `/posters` for form protection and pins the request to the
+current Logscan account. It keeps submission history in its own SQLite
+database. Local Poster Studio passwords are used only in standalone mode.
+The mounted workspace offers Default templates; the existing People workspace
+remains in Logscan.
+
+## Collection publication
+
+The Publication page is available to Logscan Maintainers. Preview selected
+approvals or all eligible approvals, review the planned draft count and
+exclusions, and confirm the preview to queue the exact approved revisions.
+Supported destinations are English Genre and Playlist JPEGs mapped by the
+checked-in catalog. Maintainers review the proposed JPEG alongside the exact
+existing JPEG when there is one. Approval binds both byte sequences for a
+replacement. A different preimage, a case or extension alias, and an
+already-identical JPEG are excluded.
+
+Set `POSTER_PUBLICATION_ENABLED=1` to expose confirmation. The default is
+read-only preview. For a rollout approved by the operator, configure the
+worker with a GitHub App installation token or a fine-grained token scoped to
+`Kometa-Team/Default-Images` with Contents and Pull requests read/write.
+Set `POSTER_GITHUB_TOKEN_FILE` to the absolute path to the token file on the
+Docker host. It must be readable by UID 10001. Only the publisher mounts it.
+Start both services in the same Compose project:
+
+```sh
+docker compose -f poster_server/compose.yml --profile publication up -d --build
+```
+
+Defaults are 90 files and 64 MiB per draft. Use `POSTER_BATCH_MAX_FILES` and
+`POSTER_BATCH_MAX_BYTES` to lower the limits. Both services use the same
+settings and the worker checks them independently. Each file is capped at
+12 MiB. GitHub owners merge drafts through the normal repository process.
+
+The worker checks a deterministic branch and all existing PR states before
+writing. A restart reuses recorded or rediscovered work. The publication
+history retains per-revision status and the PR link. A verified merge receipt
+also includes the default-branch commit at which the worker independently
+verified the approved bytes. Use **Retry batch** for recoverable failures.
+If a GitHub owner closed a draft without merging, create a new revision and
+obtain fresh approval before publishing it again. The same volume stores
+approvals, leases, and receipts. Stopping the worker preserves them.
+
+## Reused capabilities and deliberate limits
+
+- People: `create_people_poster.Renderer`, its seven existing styles, cutout
+  normalization, grayscale and lettering rules, `bulk_regeneration_plan.image_header`
+  and `bulk_regenerate.atomic_poster`. Transparent output additionally checks the
+  existing `SIZE`, RGBA mode and real alpha. Original accepts an exact-size photo.
+- Defaults: existing Genre/Playlist catalog definitions and schema loader,
+  `effective_parameters`, English `Translations`, `typography.evaluate`,
+  `create_poster`, Playlist's bounded composition style, and the existing full
+  decode/mode/canvas output validator in `bulk.workers`.
+- Processing: existing sanitized `people_process.run_process`, 90-second timeout,
+  one database-enforced rendering lease and the existing worker RSS budget. No
+  orchestrator startup, repository acquisition, model download, publication or
+  cleanup entrypoint is called.
+- Storage: existing regular-file/symlink, atomic-write, SHA-256 and durable-state
+  helpers. A small account/submission database is new because Defaults' existing
+  `Reviews` explicitly supplies development attribution without authentication,
+  and its `Store` migrates a broad domain-specific operational database. Those
+  modules do not provide browser authentication or contributor ownership.
+- The narrow server profile reconciles the existing Python APIs without installing
+  both conflicting broad requirement profiles (Defaults pins fonttools 4.60.2;
+  People requires >=4.67). This application uses 4.67, records its actual renderer
+  environment and needs neither rembg nor DDColor/BiRefNet/GPU dependencies.
+
+This first version exposes the seven People styles and individual Genre/Playlist
+definitions. Overlays, other Default categories, translations, generated families,
+background removal and colorization remain existing CLI capabilities, **not web
+features**. Uploads must already meet the selected source contract. Unsupported
+inputs fail processing and cannot be submitted or approved. No replacement
+template schema or renderer was created. New uploads are staged proposals using
+an existing definition as a template; no catalog identity, UUID, color ownership,
+historical definition or published artwork is edited or allocated.
+
+Each revision keeps the exact original source, validated artifact, SHA-256s,
+request metadata and template snapshot (including production source/resource and
+adapter identities). Preview and review recheck bytes and current template identity;
+changes make approval stale. Maintainer decisions bind an exact revision and hash
+set. Approval remains a local review decision, never publication authorization.
+There is no GitHub write API, proposed-publication endpoint or cleanup endpoint.
+
+Initial resource limits: 8 MiB upload, one PNG/JPEG frame, 24 million decoded
+pixels, 120-character title, 200-character caption, 25 revisions per contributor,
+200 revisions total and 2 GiB private artifact storage with reserved generation
+headroom. No automatic deletion is implemented. One image processes at a time;
+another draft can be retried when the slot is free. A stale processing lease is
+marked failed after 150 seconds on the next access, safely exceeding the child
+timeout; restart never infers approval or silently restarts work.
+
+## Focused tests
+
+```sh
+python -m pip install -r poster_server/requirements-test.txt
+python -B -m pytest -q -p no:cacheprovider poster_server/tests
+```
+
+These tests use isolated private storage, real production rendering, authenticated
+forms, negative upload/role/tampering cases and actual local Waitress HTTP round
+trips with separate contributor and maintainer sessions. No historical/full-library
+regression, production publication or real cleanup is needed. Platform-specific
+results and unverified deployment environments are recorded in `VALIDATION.md`.

@@ -1,0 +1,54 @@
+services:
+  posters:
+    build:
+      context: ..
+      dockerfile: poster_server/Dockerfile
+    ports:
+      - "127.0.0.1:${POSTER_PORT:-8000}:8000"
+    environment:
+      POSTER_HOSTS: "${POSTER_HOSTS:-localhost,127.0.0.1,[::1]}"
+      POSTER_URL_PREFIX: "${POSTER_URL_PREFIX:-}"
+      POSTER_SECURE_COOKIE: "${POSTER_SECURE_COOKIE:-0}"
+      POSTER_LOGSCAN_ORIGIN: "${POSTER_LOGSCAN_ORIGIN:-}"
+      POSTER_PUBLICATION_ENABLED: "${POSTER_PUBLICATION_ENABLED:-0}"
+      POSTER_BATCH_MAX_FILES: "${POSTER_BATCH_MAX_FILES:-90}"
+      POSTER_BATCH_MAX_BYTES: "${POSTER_BATCH_MAX_BYTES:-67108864}"
+    volumes:
+      - poster-data:/data
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=96m
+    mem_limit: 1536m
+    cpus: 2
+    pids_limit: 64
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+  publisher:
+    profiles: ["publication"]
+    build:
+      context: ..
+      dockerfile: poster_server/Dockerfile
+    entrypoint: ["python", "-B", "-m", "poster_server.publisher"]
+    command: []
+    environment:
+      POSTER_GITHUB_TOKEN_FILE: /run/secrets/poster-github-token
+      POSTER_BATCH_MAX_FILES: "${POSTER_BATCH_MAX_FILES:-90}"
+      POSTER_BATCH_MAX_BYTES: "${POSTER_BATCH_MAX_BYTES:-67108864}"
+    volumes:
+      - poster-data:/data
+      - type: bind
+        source: "${POSTER_GITHUB_TOKEN_FILE:-./publisher-token.unconfigured}"
+        target: /run/secrets/poster-github-token
+        read_only: true
+        bind:
+          create_host_path: false
+    read_only: true
+    mem_limit: 512m
+    cpus: 1
+    pids_limit: 32
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+volumes:
+  poster-data:
