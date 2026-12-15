@@ -146,8 +146,9 @@ environment file and the existing named volume.
 Before replacing the services, the CLI stops writers, copies the entire
 Studio data mount, and verifies file checksums and SQLite integrity. The
 private backup also records the Compose file, environment file, checkout
-revision and previous service states. The publisher token file is a separate
-mount and is backed up separately. Backups are retained under
+revision and previous service states. When a publisher container exists, the
+CLI copies its token bind mount to the private backup as `publisher-token`.
+Backups are retained under
 `/opt/poster-studio-backups`. Verify a backup with
 `sudo poster-studio verify BACKUP_DIRECTORY`.
 

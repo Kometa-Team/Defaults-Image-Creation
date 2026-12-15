@@ -42,6 +42,8 @@ def deployment(tmp_path):
     with sqlite3.connect(db) as connection:
         connection.execute("CREATE TABLE submissions (id INTEGER PRIMARY KEY)")
     (volume / "posters/artifact.jpg").write_bytes(b"existing artifact")
+    token = tmp_path / "host-token"
+    token.write_bytes(b"fixture publisher token")
     fake = """import json, os, pathlib, sys
 
 args = sys.argv[1:]
@@ -60,7 +62,9 @@ elif args[0] == "ps":
 elif args[:2] == ["volume", "inspect"]:
     print(os.environ["VOLUME"])
 elif args[0] == "inspect":
-    if ".Mounts" in args[2]:
+    if "/run/secrets/poster-github-token" in args[2]:
+        print(os.environ["PUBLISHER_TOKEN"])
+    elif ".Mounts" in args[2]:
         print("poster-studio_poster-data")
     else:
         print("running" if args[-1] == "a" * 12 else os.environ["PUBLISHER_STATE"])
@@ -70,10 +74,17 @@ elif args[0] == "inspect":
         executable.write_text(f"#!{sys.executable}\n" + fake)
         executable.chmod(0o755)
 
-    def run(*args, publisher="absent", bad_backup=False):
+    def run(*args, publisher="absent", bad_backup=False, missing_token=False):
         if bad_backup:
             db.unlink()
-        env = {**os.environ, "PATH": f"{binaries}:{os.environ['PATH']}", "TRACE": str(trace), "PUBLISHER_STATE": publisher, "VOLUME": str(volume)}
+        env = {
+            **os.environ,
+            "PATH": f"{binaries}:{os.environ['PATH']}",
+            "TRACE": str(trace),
+            "PUBLISHER_STATE": publisher,
+            "VOLUME": str(volume),
+            "PUBLISHER_TOKEN": "" if missing_token else str(token),
+        }
         result = subprocess.run(["bash", str(script), *args], env=env, capture_output=True, text=True)
         calls = [json.loads(line) for line in trace.read_text().splitlines()] if trace.exists() else []
         return result, calls
@@ -86,7 +97,14 @@ def test_update_preserves_publisher_state_and_verifies_backup(deployment, publis
     run, backups = deployment
     result, calls = run("update", publisher=publisher)
     assert result.returncode == 0, result.stderr
-    assert len(list(backups.glob("auto-*"))) == 1
+    [backup] = backups.glob("auto-*")
+    token_backup = backup / "publisher-token"
+    if publisher == "absent":
+        assert not token_backup.exists()
+    else:
+        assert token_backup.read_bytes() == b"fixture publisher token"
+        assert token_backup.stat().st_mode & 0o777 == 0o600
+        assert "./publisher-token" in (backup / "SHA256SUMS").read_text()
     web_check = next(i for i, call in enumerate(calls) if "exec" in call)
     publisher_updates = [(i, call) for i, call in enumerate(calls) if "up" in call and call[-1] == "publisher"]
     if publisher == "absent":
@@ -105,6 +123,15 @@ def test_bad_backup_restarts_old_containers_without_replacement(deployment):
     assert not list(backups.glob("auto-*"))
     assert not any("up" in call for call in calls)
     assert [call[-1] for call in calls if call[:2] == ["docker", "start"]] == ["a" * 12, "b" * 12]
+
+
+def test_missing_publisher_token_aborts_before_stopping_services(deployment):
+    run, backups = deployment
+    result, calls = run("update", publisher="running", missing_token=True)
+    assert result.returncode != 0
+    assert "publisher token bind mount" in result.stderr
+    assert not list(backups.glob("auto-*"))
+    assert not any(call[:2] == ["docker", "stop"] or "up" in call for call in calls)
 
 
 def test_verify_rejects_modified_artifact(deployment):

@@ -102,11 +102,16 @@ PY
 }
 
 make_backup() {
-  local previous="$1" staged destination stamp volume mountpoint
+  local previous="$1" staged destination stamp volume mountpoint publisher_token=""
   volume=$(docker inspect --format '{{range .Mounts}}{{if and (eq .Destination "/data") (eq .Type "volume")}}{{.Name}}{{end}}{{end}}' "$studio_id")
   [[ $volume =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$ ]] || fail 'Studio must mount a named volume at /data.'
   mountpoint=$(docker volume inspect --format '{{if eq .Driver "local"}}{{.Mountpoint}}{{end}}' "$volume")
   [[ $mountpoint == /* && $mountpoint != / && -d $mountpoint && ! -L $mountpoint ]] || fail 'The local data volume is not accessible from this host.'
+  if [[ -n $publisher_id ]]; then
+    publisher_token=$(docker inspect --format '{{range .Mounts}}{{if and (eq .Destination "/run/secrets/poster-github-token") (eq .Type "bind")}}{{.Source}}{{end}}{{end}}' "$publisher_id")
+    [[ $publisher_token == /* && -f $publisher_token && ! -L $publisher_token ]] ||
+      fail 'The publisher token bind mount is not accessible as a regular file.'
+  fi
   [[ ! -L $BACKUPS ]] || fail 'Unsafe backup directory.'
   mkdir -p -m 700 -- "$BACKUPS"
   chmod 700 "$BACKUPS"
@@ -127,6 +132,9 @@ make_backup() {
   pause_services
   mkdir -- "$staged/data"
   cp -a -- "$mountpoint/." "$staged/data"
+  if [[ -n $publisher_token ]]; then
+    install -m 600 -- "$publisher_token" "$staged/publisher-token"
+  fi
   if [[ -n $(find "$staged" ! -type f ! -type d -print -quit) ]]; then
     fail 'Unexpected non-regular member in the Studio backup.'
   fi
