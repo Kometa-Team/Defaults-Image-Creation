@@ -43,7 +43,15 @@ def destination_for(item):
     selected = request['template_snapshot']
     if request['kind'] != 'default' or fingerprint(selected) != request['template_hash']:
         raise Invalid('Approved template changed')
-    output = selected['definition']['output']['remote_paths'].get('en')
+    intent = request.get('guided', {})
+    if intent.get('action') == 'delete':
+        output = selected['target']
+    else:
+        output = selected['definition']['output']['remote_paths'].get('en')
+        if intent.get('proposed'):
+            output = intent['destination']
+    if intent and intent['destination'] != output:
+        raise Invalid('The approved destination no longer matches the catalog')
     try:
         destination = relative_path(output)
     except BulkError:
@@ -55,9 +63,16 @@ def destination_for(item):
 
 
 def approved_member(store, item):
-    if item['status'] != 'approved' or item['artifact'] != 'poster.jpg':
+    intent = item['request'].get('guided', {})
+    deleting = intent.get('action') == 'delete'
+    if item['status'] != 'approved' or item['artifact'] != ('source' if deleting else 'poster.jpg'):
         raise Invalid('Current revision is not an approved JPEG')
     destination = destination_for(item)
+    if intent.get('proposed') or deleting:
+        from .guided import DEFINITION_REQUIRED, deletion_dependency
+        dependency = DEFINITION_REQUIRED if intent.get('proposed') else deletion_dependency(destination)
+        if dependency:
+            raise Invalid(dependency)
     approval = next((row for row in reversed(store.history(item['id']))
                      if row['revision'] == item['revision'] and row['decision'] == 'approved'), None)
     if (not approval or approval['binding'] != item['binding']
@@ -67,10 +82,17 @@ def approved_member(store, item):
         size = regular(store.directory(item['id'], item['revision']), item['artifact']).stat().st_size
     except (OSError, ValueError):
         raise Invalid('Approved JPEG is unavailable') from None
-    return dict(id=item['id'], revision=item['revision'], binding=item['binding'],
-                approval=approval['sequence'], destination=destination, size=size,
-                sha256=item['artifact_hash'],
-                previous=store.replacement(item['id'], item['revision'], approval['sequence']))
+    previous = store.replacement(item['id'],item['revision'],approval['sequence'])
+    if intent and previous != intent['previous']:
+        raise Invalid('Approval no longer binds the selected destination')
+    member = dict(id=item['id'],revision=item['revision'],binding=item['binding'],
+                  approval=approval['sequence'],destination=destination,size=size,
+                  sha256=item['artifact_hash'],previous=previous)
+    if deleting:
+        if not previous or size != previous['size'] or item['artifact_hash'] != previous['sha256']:
+            raise Invalid('The approved deletion target no longer matches its exact JPEG')
+        member['action'] = 'delete'
+    return member
 
 
 def destinations(github, paths):
@@ -144,9 +166,11 @@ def preview(store, actor, selected=None, *, client=None):
         if counts[key] > 1:
             reason = 'More than one approved revision targets this path'
         elif not matches_destination(member, occupied):
-            reason = ('Approved replacement preimage changed' if member['previous']
-                      else 'Destination already exists or collides with an existing path')
-        elif member['previous'] and member['previous']['sha256'] == member['sha256']:
+            reason = ('Approved deletion target changed' if member.get('action') == 'delete' else
+                      'Approved replacement preimage changed' if member['previous'] else
+                      'Destination already exists or collides with an existing path')
+        elif (member.get('action') != 'delete' and member['previous']
+              and member['previous']['sha256'] == member['sha256']):
             reason = 'Current artwork already matches the approved JPEG'
         elif not 0 < member['size'] <= min(max_bytes, MAX_ARTIFACT_BYTES):
             reason = 'Approved JPEG exceeds the configured batch byte limit'

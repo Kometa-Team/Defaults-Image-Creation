@@ -234,12 +234,12 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         item = accessible(previous) if previous else None
         if item and item['owner'] != g.user['id']:
             abort(403)
+        if authority:
+            return guided_submission(previous)
         if request.method == 'POST':
             parts = request.form.get('selection','').split(':',1)
             if len(parts) != 2 or 'source' not in request.files:
                 raise Invalid('Choose an existing template and source image')
-            if authority and parts[0] != 'default':
-                abort(403)
             metadata = dict(kind=parts[0],template=parts[1],title=request.form.get('title',''),caption=request.form.get('caption',''))
             try:
                 identity = store.create(g.user,metadata,request.files['source'],previous)
@@ -248,14 +248,98 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                     raise
                 raise Invalid('That selection or its required resources are unavailable') from error
             return redirect(url_for('detail',identity=identity))
-        selections = [choice for choice in choices() if not authority or choice['kind'] == 'default']
-        return render_template('new.html',choices=selections,item=item)
+        return render_template('new.html',choices=choices(),item=item)
+
+    def guided_submission(previous):
+        from . import guided
+        from .replacement import current, image_from
+
+        action = request.args.get('action')
+        category = request.args.get('category')
+        if (action is not None and action not in guided.ACTIONS) or (
+                category is not None and (not action or category not in guided.CATEGORIES)):
+            abort(404)
+        proposing = request.args.get('propose') == '1'
+        if proposing and (action != 'add' or category is None):
+            abort(404)
+        if request.method == 'GET':
+            return render_template('guided.html', actions=guided.ACTIONS, categories=guided.CATEGORIES,
+                                   action=action, category=category, previous=previous, proposing=proposing,
+                                   eligible=guided.targets(action,category) if category and not proposing else (),
+                                   example_url=guided.published_url(guided.CATEGORIES[category]['example']) if category else None,
+                                   definition_required=guided.DEFINITION_REQUIRED)
+        if action is None or category is None:
+            raise Invalid('Choose an action and category before submitting')
+        selection = request.form.get('selection','')
+        reason = request.form.get('reason','').strip()
+        proposed = proposing and selection == 'unmapped'
+        if proposing and not proposed:
+            raise Invalid('Select a valid proposal')
+        fields = {'csrf','selection'}
+        if action == 'delete':
+            fields.add('reason')
+        elif proposed:
+            fields.add('proposed_title')
+        if action != 'delete' and category == 'playlist':
+            fields.add('background')
+        if set(request.form) - fields or any(len(request.form.getlist(k)) != 1 for k in request.form):
+            raise Invalid('One or more inputs are unavailable for this action or category')
+
+        if action == 'delete':
+            if request.files or not 1 <= len(reason) <= 1000:
+                raise Invalid('Enter a reason for deleting the selected published poster')
+            path = guided.canonical_path(selection,category)
+        elif proposed:
+            selection,title,path = guided.proposed_mapping(category,request.form.get('proposed_title',''))
+        else:
+            target = guided.catalog_targets(category).get(selection)
+            if target is None:
+                raise Invalid('Choose an eligible collection or playlist from this category')
+            title,path = target
+
+        observed = current(path)
+        if action == 'add' and observed is not None:
+            raise Invalid('The destination already exists. Use Replace a poster.')
+        if action != 'add' and observed is None:
+            raise Invalid('The selected poster is no longer published. Review the current inventory.')
+        details = dict(action=action,category=category,destination=path,previous=observed,proposed=proposed)
+        if action == 'delete':
+            details['reason'] = reason
+            identity = store.create_deletion(g.user,details,image_from(observed),previous)
+        else:
+            details['background'] = guided.render_inputs(category,request.files,request.form.get('background',''))
+            metadata = dict(kind='default',template=selection,title=title)
+            try:
+                identity = store.create(g.user,metadata,request.files['source'],previous,guided=details)
+            except Invalid:
+                raise
+            except (ValueError,OSError):
+                raise Invalid('That collection or its rendering resources are unavailable') from None
+        return redirect(url_for('detail',identity=identity))
+
+    @app.get('/examples/<category>.jpg')
+    def example(category):
+        from . import guided
+        from .replacement import published_example
+
+        if not authority or category not in guided.CATEGORIES:
+            abort(404)
+        raw = published_example(guided.CATEGORIES[category]['blob'])
+        return send_file(BytesIO(raw),mimetype='image/jpeg',conditional=False,etag=False)
 
     @app.get('/submissions/<identity>')
     def detail(identity):
         number = request.args.get('revision',type=int)
         item = accessible(identity,number)
-        return render_template('detail.html',item=item,history=store.history(identity))
+        from .guided import DEFINITION_REQUIRED, deletion_dependency
+        intent = item['request'].get('guided', {})
+        dependency = None
+        if intent.get('proposed'):
+            dependency = DEFINITION_REQUIRED
+        elif intent.get('action') == 'delete':
+            dependency = deletion_dependency(intent['destination'])
+        return render_template('detail.html',item=item,history=store.history(identity), intent=intent,
+                               dependency=dependency, receipt=store.publication_receipt(identity,item['revision']))
 
     @app.post('/submissions/<identity>/process')
     def generate(identity):
@@ -283,12 +367,28 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         if item['status'] != 'ready_for_review' or item['owner'] == g.user['id']:
             raise Invalid('A separate Maintainer must review a submitted revision')
         from .publication_plan import destination_for
-        from .replacement import current
         path = destination_for(item)
-        previous = current(path)
+        previous = target_for_review(item,path)
         signer = URLSafeTimedSerializer(store.secret, salt='poster-studio-destination')
         target = signer.dumps(dict(id=identity,revision=item['revision'],binding=item['binding'],previous=previous))
-        return render_template('destination.html', item=item, path=path, previous=previous, target=target)
+        intent = item['request'].get('guided', {})
+        from .guided import DEFINITION_REQUIRED, deletion_dependency
+        dependency = (DEFINITION_REQUIRED if intent.get('proposed') else
+                      deletion_dependency(path) if intent.get('action') == 'delete' else None)
+        return render_template('destination.html',item=item,path=path,previous=previous,target=target,
+                               intent=intent,dependency=dependency)
+
+    def target_for_review(item, path):
+        from .replacement import current, same_image
+
+        observed = current(path)
+        intent = item['request'].get('guided')
+        if not intent:
+            return observed
+        previous = intent['previous']
+        if (previous is None and observed is not None) or (previous and not same_image(previous,observed)):
+            raise Invalid('The canonical destination changed. Create and submit a fresh revision.')
+        return previous
 
     @app.get('/submissions/<identity>/canonical')
     def canonical_preview(identity):
@@ -314,9 +414,9 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             if g.user['role'] != 'maintainer' or item['owner'] == g.user['id']:
                 abort(403)
             from .publication_plan import destination_for
-            from .replacement import current, same_image
+            from .replacement import same_image
             replacement = reviewed_destination(item,request.form.get('target',''))
-            observed = current(destination_for(item))
+            observed = target_for_review(item,destination_for(item))
             if (replacement is None and observed is not None) or (replacement and not same_image(replacement,observed)):
                 raise Invalid('The canonical destination changed. Review it again.')
         store.decide(identity,g.user,decision,revision,request.form.get('binding',''),
@@ -328,6 +428,12 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         item = accessible(identity,revision)
         if asset == 'source':
             name = 'source'
+        elif asset == 'prior':
+            previous = item['request'].get('guided', {}).get('previous')
+            if not previous:
+                abort(404)
+            from .replacement import image_from
+            return send_file(BytesIO(image_from(previous)),mimetype='image/jpeg',conditional=False,etag=False)
         elif asset == 'poster' and item['artifact'] and item['status'] not in {'stale','failed','processing'}:
             name = item['artifact']
         else:

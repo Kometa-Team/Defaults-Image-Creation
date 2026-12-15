@@ -20,7 +20,7 @@ from poster_server.publication_queue import confirm, receipts, retry, work
 from poster_server.publisher import Failure, run_once
 from poster_server.storage import Invalid, Store
 
-BASE, ROOT, ART, HEAD, MERGE, CATEGORY = (digit * 40 for digit in '123456')
+BASE, ROOT, ART, HEAD, MERGE, AFTER, GENRE, PLAYLIST = (digit * 40 for digit in '12345678')
 
 
 class GitHubFixture:
@@ -28,20 +28,22 @@ class GitHubFixture:
         self.pull = self.branch = None
         self.blobs, self.files, self.default_files = {}, {}, {}
         self.default = BASE
-        self.previous_paths = set()
+        self.previous_files = {}
         self.pr_writes = self.ref_writes = 0
 
     def head(self, branch):
         assert branch == 'master'
-        return self.default, ROOT
+        return self.default, ROOT if self.default == BASE else AFTER
 
     def tree(self, sha):
-        if sha == ROOT:
-            entries = [{'path':'genre','mode':'040000','sha':CATEGORY}] if self.default_files else []
+        assert sha in {ROOT,AFTER,GENRE,PLAYLIST}
+        categories = {'genre':GENRE,'playlist':PLAYLIST}
+        if sha in {ROOT,AFTER}:
+            entries = [{'path':name,'mode':'040000','sha':tree} for name,tree in categories.items()
+                       if any(path.startswith(name+'/') for path in self.default_files)]
         else:
-            assert sha == CATEGORY
-            entries = [{'path': path.split('/')[1], 'mode':'100644','sha':blob}
-                       for path,blob in self.default_files.items()]
+            entries = [{'path':path.split('/')[1],'mode':'100644','sha':blob}
+                       for path,blob in self.default_files.items() if categories[path.split('/')[0]] == sha]
         return {'truncated': False, 'tree': entries}
 
     def ref(self, branch):
@@ -55,7 +57,20 @@ class GitHubFixture:
         return {'tree': {'sha': ART}, 'parents': [{'sha': BASE}]} if head == HEAD else {'tree': {'sha': ROOT}}
 
     def lookup(self, tree, path):
-        return (self.files if tree == ART else self.default_files).get(path)
+        selected = self.files if tree == ART else self.previous_files if tree == ROOT and self.default != BASE else self.default_files
+        return selected.get(path)
+
+    def path_present(self, tree, path):
+        return self.lookup(tree,path) is not None
+
+    def blob(self, sha):
+        data = self.blobs[sha]
+        return {'sha':sha,'encoding':'base64','size':len(data),'content':base64.b64encode(data).decode()}
+
+    def put(self, path, data):
+        sha = blob_sha(data)
+        self.default_files[path] = sha
+        self.blobs[sha] = data
 
     def contents(self, sha, length):
         return self.blobs[sha]
@@ -72,7 +87,7 @@ class GitHubFixture:
             return {'sha': sha}
         if category == 'create_tree':
             self.files = {r['path']: r['sha'] for r in payload['tree']}
-            self.previous_paths = set(self.default_files)
+            self.previous_files = dict(self.default_files)
             assert payload['base_tree'] == ROOT
             return {'sha': ART}
         if category == 'create_commit':
@@ -91,7 +106,8 @@ class GitHubFixture:
                 'number': 3, 'draft': True, 'state': 'open', 'merged': False, 'changed_files': len(self.files),
             }
             raise Failure('GitHub timed out after draft creation', retry=True)
-        files = [{'filename': p, 'sha': s, 'status': 'modified' if p in self.previous_paths else 'added'}
+        files = [{'filename':p, 'sha':s if s is not None else self.previous_files[p],
+                  'status':'removed' if s is None else 'modified' if p in self.previous_files else 'added'}
                  for p,s in self.files.items()]
         if category == 'files':
             return files

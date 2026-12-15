@@ -78,3 +78,5 @@
     margin-inline-start: 0;
   }
 }
+
+.category-example { width: auto; max-height: 260px; }
