@@ -15,7 +15,7 @@ from urllib.parse import urlencode
 from flask import Flask, abort, g, redirect, render_template, request, send_file, session, url_for
 from itsdangerous import BadData, URLSafeTimedSerializer
 from werkzeug.security import check_password_hash, generate_password_hash
-from werkzeug.exceptions import NotFound, SecurityError
+from werkzeug.exceptions import NotFound, SecurityError, TooManyRequests
 from werkzeug.middleware.dispatcher import DispatcherMiddleware
 
 from create_defaults.regular_files import regular
@@ -100,14 +100,21 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         if authority and request.endpoint == 'login':
             return None
         if authority:
-            status, member = authority.actor(request.cookies.get('session'))
+            status, result = authority.actor(
+                request.cookies.get('session'), read_only=request.method in {'GET', 'HEAD'}
+            )
             if status == 401:
                 session.clear()
                 if request.method == 'GET':
                     return redirect(url_for('login'))
                 abort(401)
+            if status in {429, 503}:
+                g.logscan_verification_unavailable = True
+            if status == 429:
+                raise TooManyRequests(retry_after=result)
             if status != 200:
                 abort(status)
+            member = result
             if session.get('logscan_actor') != member['id']:
                 session.clear()
                 session['logscan_actor'] = member['id']
@@ -137,6 +144,7 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
     @app.errorhandler(400)
     @app.errorhandler(401)
     @app.errorhandler(403)
+    @app.errorhandler(429)
     @app.errorhandler(503)
     @app.errorhandler(404)
     @app.errorhandler(413)
@@ -146,9 +154,14 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             # An invalid Host has no trusted URL adapter. Do not build links or
             # redirects from that request while rendering its rejection.
             return 'Invalid host.',400
+        if isinstance(error, TooManyRequests):
+            delay = error.retry_after
+            retry = f'Try again in {delay} seconds.' if delay else 'Try again shortly.'
+            message = f'Discord membership verification is rate limited. {retry}'
+            return render_template('error.html', message=message), 429, dict(error.get_headers())
         messages = {400:'Invalid or expired request.',401:'Sign in again to continue.',
                     403:'This account cannot access this workspace or submission.',
-                    503:'Logscan sign-in is temporarily unavailable.',
+                    503:'Logscan could not verify your Discord membership. Try again shortly.',
                     404:'Submission not found.',413:'The upload exceeds the 8 MiB limit.',
                     500:'The request could not be completed. Contact the maintainer.'}
         return render_template('error.html',message=messages[error.code]),error.code
