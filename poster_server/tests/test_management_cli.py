@@ -54,6 +54,8 @@ if pathlib.Path(sys.argv[0]).name == "git":
         print("a" * 40)
     if "show" in args:
         print("services: {}")
+    if "switch" in args:
+        (pathlib.Path(args[1]) / "checkout-probe").write_text("source")
 elif args[0] == "ps":
     if args[-1].endswith("=posters"):
         print("a" * 12)
@@ -107,6 +109,9 @@ def test_update_preserves_publisher_state_and_verifies_backup(deployment, publis
     result, calls = run("update", publisher=publisher)
     assert result.returncode == 0, result.stderr
     [backup] = backups.glob("auto-*")
+    assert (backups.parent / "app" / "checkout-probe").stat().st_mode & 0o777 == 0o644
+    assert backup.stat().st_mode & 0o777 == 0o700
+    assert (backup / ".env").stat().st_mode & 0o777 == 0o600
     token_backup = backup / "publisher-token"
     if publisher == "absent":
         assert not token_backup.exists()
