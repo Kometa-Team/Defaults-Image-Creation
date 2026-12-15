@@ -6,7 +6,7 @@ import re
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, PngImagePlugin
 import pytest
 
 from poster_server import guided
@@ -15,7 +15,7 @@ from poster_server.app import create_app
 from poster_server.logscan_identity import LogscanIdentity
 from poster_server.publication_queue import receipts, retry
 from poster_server.publisher import run_once
-from poster_server.storage import Store
+from poster_server.storage import MAX_UPLOAD, Store
 
 from test_publisher import GitHubFixture, MERGE, image_bytes
 
@@ -31,11 +31,14 @@ def field(response, name):
     return re.search(fr'name="{name}" value="([^"]+)"'.encode(),response.data)[1].decode()
 
 
-def logo(*, transparent=True):
+def logo(*, transparent=True, padding=0):
     out = BytesIO()
+    metadata = PngImagePlugin.PngInfo()
+    if padding:
+        metadata.add_text('fixture', 'x' * padding)
     with Image.new('RGBA' if transparent else 'RGB',(640,320)) as image:
         ImageDraw.Draw(image).ellipse((40,35,600,285),fill=(235,186,94,255))
-        image.save(out,'PNG')
+        image.save(out,'PNG',pnginfo=metadata)
     out.seek(0)
     return out,'logo.png'
 
@@ -190,6 +193,42 @@ def test_replace_gallery_caches_browsing_and_rechecks_selected_artwork(studio, m
     assert stale.status_code == 409 and b'published poster changed' in stale.data
     updated = studio.author.get(root + f'&poster={key}', base_url=ORIGIN)
     assert field(updated, 'published_blob') == remote.default_files[PLAYLIST]
+
+
+@pytest.mark.parametrize('padding', [37 * 1024, 160 * 1024])
+def test_replace_accepts_png_above_the_old_multipart_buffer_limit(studio, padding):
+    studio.remote.put(ACTION, image_bytes('JPEG', 'green'))
+    key = next(key for key, (_, path) in guided.catalog_targets('genre').items() if path == ACTION)
+    upload = logo(padding=padding)
+    expected_hash = hashlib.sha256(upload[0].getvalue()).hexdigest()
+
+    response = studio.create('replace', 'genre', key, source=upload)
+
+    assert response.status_code == 302, response.text
+    saved = studio.store.inspect(response.location.rsplit('/', 1)[1])
+    assert saved['status'] == 'draft'
+    assert saved['source_hash'] == expected_hash
+
+
+def test_replace_distinguishes_file_size_from_multipart_limits(studio):
+    studio.remote.put(ACTION, image_bytes('JPEG', 'green'))
+    key = next(key for key, (_, path) in guided.catalog_targets('genre').items() if path == ACTION)
+    too_many_fields = {f'extra_{index}': 'value' for index in range(12)}
+    malformed = studio.create('replace', 'genre', key, source=logo(), **too_many_fields)
+    assert malformed.status_code == 413
+    assert b'form exceeds a size or field-count limit' in malformed.data
+    assert b'8 MiB' not in malformed.data
+
+    oversized_file = studio.create('replace', 'genre', key, source=(BytesIO(b'x' * (MAX_UPLOAD + 1)), 'logo.png'))
+    assert oversized_file.status_code == 409
+    assert b'Image must be at most 8 MiB' in oversized_file.data
+
+    oversized_request = studio.create(
+        'replace', 'genre', key, source=(BytesIO(b'x' * (MAX_UPLOAD + 64 * 1024)), 'logo.png')
+    )
+    assert oversized_request.status_code == 413
+    assert b'The upload request is too large' in oversized_request.data
+    assert not studio.store.list(studio.store.logscan_user(MAINTAINER))
 
 
 def test_guided_deletion_checks_preimage_and_verified_absence(studio):
