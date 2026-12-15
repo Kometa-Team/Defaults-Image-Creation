@@ -53,8 +53,11 @@ class MountAndIdentityTests(unittest.TestCase):
                 self.assertIn(b'src="/static/logscan.png"', page.data)
                 self.assertIn(b'href="/">Back to Logscan</a>', page.data)
                 self.assertIn(b'href="/posters/publication"', page.data)
-                form = client.get('/posters/new', base_url=base)
-                self.assertNotIn(b'value="people:', form.data)
+                start = client.get('/posters/new', base_url=base)
+                self.assertIn(b'What do you want to do?', start.data)
+                self.assertNotIn(b'value="people:', start.data)
+                add_path = '/posters/new?action=add&category=genre&propose=1'
+                form = client.get(add_path, base_url=base)
                 csrf = re.search(rb'name="csrf" value="([^"]+)"', form.data)[1].decode()
             actor['maintainer'] = False
             with patch.object(LogscanIdentity, 'actor', return_value=(200, actor)):
@@ -62,7 +65,7 @@ class MountAndIdentityTests(unittest.TestCase):
                 self.assertIn(b'Your submissions', page.data)
             actor['id'] = '222'
             with patch.object(LogscanIdentity, 'actor', return_value=(200, actor)):
-                response = client.post('/posters/new', base_url=base, data={'csrf': csrf})
+                response = client.post(add_path, base_url=base, data={'csrf': csrf})
                 self.assertEqual(response.status_code, 400)
             for status in (403, 503):
                 with patch.object(LogscanIdentity, 'actor', return_value=(status, None)):
