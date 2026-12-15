@@ -92,6 +92,15 @@ elif args[0] == "inspect":
     return run, backups
 
 
+def test_install_creates_executable_host_command(deployment):
+    run, backups = deployment
+    result, _ = run("install")
+    assert result.returncode == 0, result.stderr
+    installed = backups.parent / "poster-studio"
+    assert installed.read_bytes() == SCRIPT.read_bytes()
+    assert installed.stat().st_mode & 0o777 == 0o755
+
+
 @pytest.mark.parametrize("publisher", ["absent", "exited", "running"])
 def test_update_preserves_publisher_state_and_verifies_backup(deployment, publisher):
     run, backups = deployment
