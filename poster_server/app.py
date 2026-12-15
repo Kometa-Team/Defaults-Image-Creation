@@ -78,8 +78,9 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         raise Invalid('Clear production People output/resource overrides before starting this staging server')
     store = Store(storage or os.environ.get('POSTER_STORAGE',str(Path.home()/'.kometa-posters')))
     app = Flask(__name__)
+    # Werkzeug's multipart decoder buffers 64 KiB reads plus boundary fragments.
     app.config.update(SECRET_KEY=store.secret,MAX_CONTENT_LENGTH=MAX_UPLOAD+64*1024,
-        MAX_FORM_MEMORY_SIZE=32*1024,MAX_FORM_PARTS=12,
+        MAX_FORM_MEMORY_SIZE=128*1024,MAX_FORM_PARTS=12,
         SESSION_COOKIE_NAME='kometa_poster_session',SESSION_COOKIE_HTTPONLY=True,
         SESSION_COOKIE_SAMESITE='Strict',SESSION_COOKIE_SECURE=secure_cookie,
         APPLICATION_ROOT=url_prefix or '/', POSTER_LOGSCAN_SIGN_IN=bool(authority),
@@ -159,10 +160,16 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             retry = f'Try again in {delay} seconds.' if delay else 'Try again shortly.'
             message = f'Discord membership verification is rate limited. {retry}'
             return render_template('error.html', message=message), 429, dict(error.get_headers())
+        if error.code == 413:
+            if request.content_length is not None and request.content_length > app.config['MAX_CONTENT_LENGTH']:
+                message = 'The upload request is too large. Choose one image up to 8 MiB.'
+            else:
+                message = 'The form exceeds a size or field-count limit. Reload the form and try again.'
+            return render_template('error.html', message=message), 413
         messages = {400:'Invalid or expired request.',401:'Sign in again to continue.',
                     403:'This account cannot access this workspace or submission.',
                     503:'Logscan could not verify your Discord membership. Try again shortly.',
-                    404:'Submission not found.',413:'The upload exceeds the 8 MiB limit.',
+                    404:'Submission not found.',
                     500:'The request could not be completed. Contact the maintainer.'}
         return render_template('error.html',message=messages[error.code]),error.code
 
