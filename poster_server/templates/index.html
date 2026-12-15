@@ -1,1 +1,40 @@
-{% extends 'base.html' %}{% block content %}<div class="heading"><div>{% if not config.POSTER_LOGSCAN_SIGN_IN %}<p class="eyebrow">Poster Studio</p>{% endif %}<h1>{{ 'Review queue' if g.user.role == 'maintainer' else 'Your submissions' }}</h1><p class="muted">Create a preview. Refine the details. Submit the exact artwork for review.</p></div>{% if not config.POSTER_LOGSCAN_SIGN_IN %}<a class="button" href="{{ url_for('new') }}">+ New poster</a>{% endif %}</div><section class="panel"><table><thead><tr><th>Poster</th><th>Contributor</th><th>Revision</th><th>Status</th></tr></thead><tbody>{% for item in items %}<tr><td><a href="{{ url_for('detail',identity=item.id) }}">{{ (item.request|fromjson).title }}</a></td><td>{{ item.contributor }}</td><td>{{ item.revision }}</td><td><span class="badge {{ item.status }}">{{ item.status|replace('_',' ') }}</span></td></tr>{% else %}<tr><td colspan="4" class="muted empty">Your next great poster starts here.</td></tr>{% endfor %}</tbody></table></section>{% endblock %}
+{% extends 'base.html' %}
+{% block content %}
+<div class="heading">
+  <div>
+    {% if not config.POSTER_LOGSCAN_SIGN_IN %}<p class="eyebrow">Poster Studio</p>{% endif %}
+    <h1>{{ 'Review queue' if g.user.role == 'maintainer' else 'Your submissions' }}</h1>
+    <p class="muted">{{ 'Review submitted artwork and manage items in the queue.' if g.user.role == 'maintainer' else 'Track your artwork, make revisions, or withdraw a submission.' }}</p>
+  </div>
+  {% if not config.POSTER_LOGSCAN_SIGN_IN %}<a class="button" href="{{ url_for('new') }}">+ New poster</a>{% endif %}
+</div>
+<section class="panel submission-table">
+  <table>
+    <thead><tr><th>Poster</th><th>Submitted by</th><th>Revision</th><th>Status</th><th>Actions</th></tr></thead>
+    <tbody>
+    {% for item in items %}
+      <tr>
+        <td><a href="{{ url_for('detail',identity=item.id) }}">{{ (item.request|fromjson).title }}</a></td>
+        <td>{{ item.contributor }}</td>
+        <td>{{ item.revision }}</td>
+        <td><span class="badge {{ item.status }}">{{ item.status|replace('_',' ') }}</span></td>
+        <td>
+          {% if item.removable %}
+          <details>
+            <summary>Remove</summary>
+            <form method="post" action="{{ url_for('withdraw_submission', identity=item.id) }}">
+              <input type="hidden" name="csrf" value="{{ session.csrf }}">
+              <input type="hidden" name="revision" value="{{ item.revision }}">
+              <button class="danger">Remove from queue</button>
+            </form>
+          </details>
+          {% endif %}
+        </td>
+      </tr>
+    {% else %}
+      <tr><td colspan="5" class="muted empty">No submissions in the queue.</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endblock %}

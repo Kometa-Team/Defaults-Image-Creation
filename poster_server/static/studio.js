@@ -1,0 +1,51 @@
+for (const control of document.querySelectorAll('[data-poster-color]')) {
+    const hex = control.querySelector('[name="background"]');
+    const swatch = control.querySelector('input[type="color"]');
+    const rgb = control.querySelector('[data-rgb]');
+    const eyedropper = control.querySelector('[data-eyedropper]');
+
+    function showColor() {
+        if (!/^#[0-9a-f]{6}$/i.test(hex.value)) {
+            rgb.textContent = '';
+            return;
+        }
+        swatch.value = hex.value.toLowerCase();
+        const channels = hex.value.slice(1).match(/../g).map(channel => Number.parseInt(channel, 16));
+        rgb.textContent = `RGB ${channels.join(', ')}`;
+    }
+
+    function setColor(value) {
+        hex.value = value.toUpperCase();
+        showColor();
+    }
+
+    control.querySelector('[data-color-swatch]').hidden = false;
+    rgb.hidden = false;
+    hex.addEventListener('input', showColor);
+    swatch.addEventListener('input', () => setColor(swatch.value));
+    showColor();
+    if (typeof window.EyeDropper === 'function') {
+        eyedropper.hidden = false;
+        eyedropper.addEventListener('click', async () => {
+            try {
+                const color = await new window.EyeDropper().open();
+                setColor(color.sRGBHex);
+            } catch (error) {
+                if (error.name !== 'AbortError') {
+                    rgb.textContent = 'Eyedropper unavailable. Use the color picker or HEX field.';
+                }
+            }
+        });
+    }
+}
+
+for (const link of document.querySelectorAll('[data-source-dialog]')) {
+    const dialog = document.getElementById(link.dataset.sourceDialog);
+    if (!dialog || typeof dialog.showModal !== 'function') continue;
+    link.addEventListener('click', event => {
+        if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+        event.preventDefault();
+        dialog.querySelector('img').src = link.href;
+        dialog.showModal();
+    });
+}

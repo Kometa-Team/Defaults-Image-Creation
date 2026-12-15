@@ -155,6 +155,11 @@ def test_guided_render_draft_restart_and_merge(studio,action,category,path):
     assert b'Proposed artwork' in review.data
     assert studio.decision(response.location,page=review).status_code == 302
     studio.confirm(studio.plan(identity))
+    queue = studio.reviewer.get('/posters/',base_url=ORIGIN)
+    assert (response.location + '/withdraw').encode() not in queue.data
+    blocked = studio.reviewer.post(response.location+'/withdraw',base_url=ORIGIN,
+                                   data=dict(csrf=field(review,'csrf'),revision=1))
+    assert blocked.status_code == 409
     studio.draft_and_restart()
     approved = studio.store.inspect(identity)['artifact_hash']
     studio.remote.default_files[path] = studio.remote.files[path]
@@ -162,6 +167,58 @@ def test_guided_render_draft_restart_and_merge(studio,action,category,path):
     assert studio.merge()['state'] == 'published'
     page = studio.author.get(response.location,base_url=ORIGIN)
     assert b'GitHub PR #3' in page.data and b'Verified on Default-Images master' in page.data
+
+
+def test_queue_removal_respects_ownership_and_uses_display_names(studio):
+    key = next(key for key, (_, path) in guided.catalog_targets('genre').items() if path == ACTION)
+    author_post = studio.create('add','genre',key,source=logo())
+    second_post = studio.create('add','genre',key,source=logo())
+    reviewer = studio.reviewer
+    studio.author = reviewer
+    reviewer_post = studio.create('add','genre',key,source=logo())
+    original_author = reviewer.application.test_client()
+    original_author.set_cookie('session','author')
+
+    own_queue = original_author.get('/posters/',base_url=ORIGIN)
+    review_queue = reviewer.get('/posters/',base_url=ORIGIN)
+    assert b'logscan:' not in review_queue.data
+    assert b'Contributor' in review_queue.data and b'Reviewer' in review_queue.data
+    csrf = field(own_queue,'csrf')
+    assert original_author.post(reviewer_post.location+'/withdraw',base_url=ORIGIN,
+                                data=dict(csrf=csrf,revision=1)).status_code == 403
+    assert original_author.post(author_post.location+'/withdraw',base_url=ORIGIN,
+                                data=dict(csrf=csrf,revision=2)).status_code == 409
+    assert original_author.post(author_post.location+'/withdraw',base_url=ORIGIN,
+                                data=dict(csrf=csrf,revision=1)).status_code == 302
+    assert reviewer.post(second_post.location+'/withdraw',base_url=ORIGIN,
+                         data=dict(csrf=field(review_queue,'csrf'),revision=1)).status_code == 302
+    updated_queue = reviewer.get('/posters/',base_url=ORIGIN)
+    assert second_post.location.encode() not in updated_queue.data
+    assert reviewer_post.location.encode() in updated_queue.data
+    detail = original_author.get(author_post.location,base_url=ORIGIN)
+    assert b'Removed from Submissions' in detail.data and b'logscan:' not in detail.data
+
+
+def test_corrected_replacement_keeps_logo_and_rejects_stale_form(studio):
+    studio.remote.put(ACTION,image_bytes('JPEG','green'))
+    key = next(key for key, (_, path) in guided.catalog_targets('genre').items() if path == ACTION)
+    created = studio.create('replace','genre',key,source=logo(),caption='Original caption',background='#445566')
+    identity = created.location.rsplit('/',1)[1]
+    old = studio.store.item(identity)
+    detail = studio.author.get(created.location,base_url=ORIGIN)
+    assert b'data-source-dialog="source-preview"' in detail.data
+    route = f'/posters/new?revise={identity}'
+    linked = studio.author.get(route,base_url=ORIGIN)
+    form = studio.author.get(linked.location,base_url=ORIGIN)
+    assert b'Save corrected revision' in form.data and b'value="#445566"' in form.data
+    payload = dict(csrf=field(form,'csrf'),selection=key,published_blob=field(form,'published_blob'),
+                   expected_revision=field(form,'expected_revision'),caption='Corrected caption',background='#AABBCC')
+    saved = studio.author.post(linked.location,base_url=ORIGIN,data=payload)
+    assert saved.location == created.location
+    new = studio.store.item(identity)
+    assert new['revision'] == 2 and new['source_hash'] == old['source_hash']
+    assert new['request']['caption'] == 'Corrected caption'
+    assert studio.author.post(linked.location,base_url=ORIGIN,data=payload).status_code == 409
 
 
 def test_replace_gallery_caches_browsing_and_rechecks_selected_artwork(studio, monkeypatch):
