@@ -113,6 +113,11 @@ def register_secret(value: str | None) -> None:
 
 def register_environment(environment=None) -> None:
     for key, value in (os.environ if environment is None else environment).items():
+        # POSIX shells expose the current directory as PWD. Treat it as a path
+        # only when it exactly matches the current directory; a separate PWD
+        # password remains protected as a credential.
+        if key == "PWD" and isinstance(value, str) and os.name == "posix" and value == os.getcwd():
+            continue
         credential_name = (_cached_environment_key(key) if type(key) is str and len(key) <= 512
                            else sensitive_key(key) or bool(_ENV_KEY.search(key)))
         if credential_name:
