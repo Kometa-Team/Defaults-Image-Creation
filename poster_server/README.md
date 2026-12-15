@@ -122,6 +122,47 @@ database. Local Poster Studio passwords are used only in standalone mode.
 The mounted workspace offers Default templates; the existing People workspace
 remains in Logscan.
 
+## Update Poster Studio on kometatest
+
+The host CLI manages the existing `poster-studio` Compose project from
+`/opt/poster-studio`. From a reviewed checkout containing the CLI, run once:
+
+```sh
+sudo bash /opt/poster-studio/poster_server/poster-studio install
+```
+
+For normal operation:
+
+```sh
+sudo poster-studio backup
+sudo poster-studio update
+```
+
+Update fetches DIC `main` and builds it while the original containers are
+still running. Use `poster-studio update REVISION` to select a reviewed
+full commit SHA reachable from `main`. Install and update keep the deployment
+environment file and the existing named volume.
+
+Before replacing the services, the CLI stops writers, copies the entire
+Studio data mount, and verifies file checksums and SQLite integrity. The
+private backup also records the Compose file, environment file, checkout
+revision and previous service states. The publisher token file is a separate
+mount and is backed up separately. Backups are retained under
+`/opt/poster-studio-backups`. Verify a backup with
+`sudo poster-studio verify BACKUP_DIRECTORY`.
+
+Update restores the Studio container to its previous running or stopped
+state. If it was running, the CLI tests the mounted HTTP endpoint before
+resuming a previously running publisher. An absent publisher stays absent
+and a stopped publisher stays stopped. Logscan and the People publisher use
+their own deployment tools.
+
+If a build fails, the original containers keep running. If the backup fails,
+the CLI attempts to resume the original services and aborts the update.
+After container replacement starts, inspect failures before resuming the
+publisher or restoring from backup. The CLI does not automatically roll a
+database back to an earlier schema.
+
 ## Collection publication
 
 The Publication page is available to Logscan Maintainers. Preview selected
