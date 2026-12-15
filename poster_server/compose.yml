@@ -5,6 +5,11 @@ services:
       dockerfile: poster_server/Dockerfile
     ports:
       - "127.0.0.1:${POSTER_PORT:-8000}:8000"
+    environment:
+      POSTER_HOSTS: "${POSTER_HOSTS:-localhost,127.0.0.1,[::1]}"
+      POSTER_URL_PREFIX: "${POSTER_URL_PREFIX:-}"
+      POSTER_SECURE_COOKIE: "${POSTER_SECURE_COOKIE:-0}"
+      POSTER_LOGSCAN_ORIGIN: "${POSTER_LOGSCAN_ORIGIN:-}"
     volumes:
       - poster-data:/data
     read_only: true

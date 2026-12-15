@@ -98,6 +98,16 @@ class Store:
             db.execute('INSERT INTO users(name,password,role) VALUES(?,?,?)',
                        (name, generate_password_hash(password), role))
 
+    def logscan_user(self, member):
+        # Local account names cannot contain a colon. This stable namespace preserves
+        # ownership across Discord display-name changes or local account collisions.
+        name = 'logscan:' + member['id']
+        with self.db() as db:
+            db.execute("INSERT OR IGNORE INTO users(name,password,role) VALUES(?,'','contributor')", (name,))
+            actor = db.execute('SELECT id FROM users WHERE name=?', (name,)).fetchone()
+        return dict(id=actor['id'], name=member['name'],
+                    role='maintainer' if member['maintainer'] else 'contributor')
+
     def directory(self, identity, revision):
         if not re.fullmatch('[0-9a-f]{32}', identity) or type(revision) is not int or not 1 <= revision <= 1000:
             raise Invalid('Invalid submission revision')
@@ -111,13 +121,14 @@ class Store:
         db.execute("UPDATE revisions SET status='failed',report=? WHERE status='processing' AND updated<?",
                    (json.dumps({'error':'Processing was interrupted; create a corrected revision.'}), time.time()-150))
 
-    def list(self, user):
+    def list(self, user, *, kind=None):
         with self.db() as db:
             self.recover(db)
             return [dict(r) for r in db.execute('''SELECT s.id,s.owner,r.*,u.name AS contributor
                 FROM submissions s JOIN revisions r ON r.id=s.id AND r.revision=s.revision
-                JOIN users u ON u.id=s.owner WHERE (?='maintainer' OR s.owner=?) ORDER BY r.updated DESC''',
-                (user['role'], user['id']))]
+                JOIN users u ON u.id=s.owner WHERE (?='maintainer' OR s.owner=?)
+                    AND (? IS NULL OR json_extract(r.request,'$.kind')=?) ORDER BY r.updated DESC''',
+                (user['role'], user['id'], kind, kind))]
 
     def item(self, identity, revision=None):
         with self.db() as db:

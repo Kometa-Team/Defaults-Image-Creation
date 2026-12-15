@@ -27,7 +27,9 @@ def main():
     else:
         from waitress import serve
         from .app import create_app
-        serve(create_app(args.storage),host=args.host,port=args.port,threads=4,
+        app = create_app(args.storage)
+        serve(app,host=args.host,port=args.port,threads=4,
+              url_scheme='https' if app.config['SESSION_COOKIE_SECURE'] else 'http',
               max_request_body_size=8*1024**2+64*1024,channel_timeout=120,expose_tracebacks=False)
 
 

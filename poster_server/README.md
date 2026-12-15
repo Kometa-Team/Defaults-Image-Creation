@@ -91,6 +91,37 @@ configuration or reverse-proxy changes are required.
 If port 8000 is occupied, use `serve --port 8001` natively or set
 `POSTER_PORT=8001` for Compose; this changes only the poster server's host port.
 
+## Mount under Logscan on kometatest
+
+Run Poster Studio as its own Compose service with its own data volume and a
+loopback port distinct from Logscan. Mount the workspace on the same HTTPS
+hostname as Logscan so the browser can present the current Logscan cookie.
+Set these values for the Poster Studio Compose project:
+
+| Variable | Value |
+| --- | --- |
+| `POSTER_URL_PREFIX` | `/posters` |
+| `POSTER_HOSTS` | The existing public Logscan hostname |
+| `POSTER_SECURE_COOKIE` | `1` |
+| `POSTER_LOGSCAN_ORIGIN` | The existing Logscan HTTPS origin, without a path |
+| `POSTER_PORT` | An unused loopback port |
+
+The reverse proxy must forward `/posters/` and all its children to that port,
+preserving the full URI and the public Host. Redirect bare `/posters` to
+`/posters/` over HTTPS. Give poster generation sufficient time for the
+existing 90-second processing timeout. All other routes stay with Logscan.
+Set `LOGSCAN_POSTER_STUDIO_ENABLED=1` on the matching Logscan deployment to
+enable its `/api/poster-studio/actor` endpoint. Poster Studio needs to reach the
+configured HTTPS origin from its container.
+
+This mode uses existing Logscan Discord accounts. Logscan checks current guild
+membership and the same Maintainer roles used in People. Poster Studio uses
+its own cookie under `/posters` for form protection and pins the request to the
+current Logscan account. It keeps submission history in its own SQLite
+database. Local Poster Studio passwords are used only in standalone mode.
+The mounted workspace offers Default templates; the existing People workspace
+remains in Logscan. GitHub publication still requires the publication worker.
+
 ## Reused capabilities and deliberate limits
 
 - People: `create_people_poster.Renderer`, its seven existing styles, cutout

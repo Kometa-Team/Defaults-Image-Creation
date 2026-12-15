@@ -4,19 +4,23 @@ import hashlib
 import hmac
 import json
 import os
+import re
 from pathlib import Path
 import secrets
 import sys
 import time
+from urllib.parse import urlencode
 
 from flask import Flask, abort, g, redirect, render_template, request, send_file, session, url_for
 from werkzeug.security import check_password_hash, generate_password_hash
-from werkzeug.exceptions import SecurityError
+from werkzeug.exceptions import NotFound, SecurityError
+from werkzeug.middleware.dispatcher import DispatcherMiddleware
 
 from create_defaults.regular_files import regular
 from create_defaults.bulk.common import sha256
 from create_people_posters.people_process import run_process
 from .adapters import ROOT, choices
+from .logscan_identity import LogscanIdentity
 from .storage import Store, Invalid, MAX_UPLOAD
 
 
@@ -55,7 +59,18 @@ def process(store, identity):
         store.finish(identity,revision)
 
 
-def create_app(storage=None, *, secure_cookie=None):
+def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_origin=None):
+    if url_prefix is None:
+        url_prefix = os.environ.get('POSTER_URL_PREFIX', '')
+    if url_prefix and not re.fullmatch(r'(?:/[a-zA-Z0-9_-]+)+', url_prefix):
+        raise Invalid('Poster URL prefix must be an absolute path without a trailing slash')
+    if secure_cookie is None:
+        secure_cookie = os.environ.get('POSTER_SECURE_COOKIE') == '1'
+    if logscan_origin is None:
+        logscan_origin = os.environ.get('POSTER_LOGSCAN_ORIGIN', '')
+    if logscan_origin and (not url_prefix or not secure_cookie):
+        raise Invalid('Logscan sign-in requires a URL prefix and secure cookies')
+    authority = LogscanIdentity(logscan_origin) if logscan_origin else None
     if any(os.environ.get(k) for k in ('PEOPLE_OUTPUT_CONTRACT','POSTER_FONT_DIR','POSTER_ASSET_DIR')):
         raise Invalid('Clear production People output/resource overrides before starting this staging server')
     store = Store(storage or os.environ.get('POSTER_STORAGE',str(Path.home()/'.kometa-posters')))
@@ -63,7 +78,8 @@ def create_app(storage=None, *, secure_cookie=None):
     app.config.update(SECRET_KEY=store.secret,MAX_CONTENT_LENGTH=MAX_UPLOAD+64*1024,
         MAX_FORM_MEMORY_SIZE=32*1024,MAX_FORM_PARTS=12,
         SESSION_COOKIE_NAME='kometa_poster_session',SESSION_COOKIE_HTTPONLY=True,
-        SESSION_COOKIE_SAMESITE='Strict',SESSION_COOKIE_SECURE=(os.environ.get('POSTER_SECURE_COOKIE')=='1') if secure_cookie is None else secure_cookie,
+        SESSION_COOKIE_SAMESITE='Strict',SESSION_COOKIE_SECURE=secure_cookie,
+        APPLICATION_ROOT=url_prefix or '/', POSTER_LOGSCAN_SIGN_IN=bool(authority),
         PERMANENT_SESSION_LIFETIME=timedelta(hours=8),
         TRUSTED_HOSTS=os.environ.get('POSTER_HOSTS','localhost,127.0.0.1,[::1]').split(','))
     app.extensions['poster_store'] = store
@@ -76,8 +92,25 @@ def create_app(storage=None, *, secure_cookie=None):
         g.user = None
         if request.routing_exception is not None:
             raise request.routing_exception
+        if authority and request.endpoint == 'static':
+            return None
+        if authority and request.endpoint == 'login':
+            return None
+        if authority:
+            status, member = authority.actor(request.cookies.get('session'))
+            if status == 401:
+                session.clear()
+                if request.method == 'GET':
+                    return redirect(url_for('login'))
+                abort(401)
+            if status != 200:
+                abort(status)
+            if session.get('logscan_actor') != member['id']:
+                session.clear()
+                session['logscan_actor'] = member['id']
+            g.user = store.logscan_user(member)
         session.setdefault('csrf',secrets.token_urlsafe(32))
-        if 'user' in session:
+        if not authority and 'user' in session:
             with store.db() as db:
                 row = db.execute('SELECT id,name,role FROM users WHERE id=?',(session['user'],)).fetchone()
             g.user = dict(row) if row else None
@@ -99,7 +132,9 @@ def create_app(storage=None, *, secure_cookie=None):
         return render_template('error.html',message=str(error)),409
 
     @app.errorhandler(400)
+    @app.errorhandler(401)
     @app.errorhandler(403)
+    @app.errorhandler(503)
     @app.errorhandler(404)
     @app.errorhandler(413)
     @app.errorhandler(500)
@@ -108,19 +143,27 @@ def create_app(storage=None, *, secure_cookie=None):
             # An invalid Host has no trusted URL adapter. Do not build links or
             # redirects from that request while rendering its rejection.
             return 'Invalid host.',400
-        messages = {400:'Invalid or expired request.',403:'This account cannot access that submission.',
+        messages = {400:'Invalid or expired request.',401:'Sign in again to continue.',
+                    403:'This account cannot access this workspace or submission.',
+                    503:'Logscan sign-in is temporarily unavailable.',
                     404:'Submission not found.',413:'The upload exceeds the 8 MiB limit.',
                     500:'The request could not be completed. Contact the maintainer.'}
         return render_template('error.html',message=messages[error.code]),error.code
 
     def accessible(identity, revision=None):
         item = store.item(identity,revision)
+        if authority and item['request']['kind'] != 'default':
+            abort(404)
         if g.user['role'] != 'maintainer' and item['owner'] != g.user['id']:
             abort(403)
         return store.inspect(identity,revision)
 
     @app.route('/login',methods=['GET','POST'])
     def login():
+        if authority:
+            if request.method != 'GET':
+                abort(405)
+            return redirect('/support/authorize?' + urlencode({'next': url_for('index')}))
         error = None
         if request.method == 'POST':
             name = request.form.get('name','')[:48]
@@ -144,12 +187,14 @@ def create_app(storage=None, *, secure_cookie=None):
 
     @app.post('/logout')
     def logout():
+        if authority:
+            abort(405)
         session.clear()
         return redirect(url_for('login'))
 
     @app.get('/')
     def index():
-        return render_template('index.html',items=store.list(g.user))
+        return render_template('index.html',items=store.list(g.user, kind='default' if authority else None))
 
     @app.route('/new',methods=['GET','POST'])
     def new():
@@ -161,6 +206,8 @@ def create_app(storage=None, *, secure_cookie=None):
             parts = request.form.get('selection','').split(':',1)
             if len(parts) != 2 or 'source' not in request.files:
                 raise Invalid('Choose an existing template and source image')
+            if authority and parts[0] != 'default':
+                abort(403)
             metadata = dict(kind=parts[0],template=parts[1],title=request.form.get('title',''),caption=request.form.get('caption',''))
             try:
                 identity = store.create(g.user,metadata,request.files['source'],previous)
@@ -169,7 +216,8 @@ def create_app(storage=None, *, secure_cookie=None):
                     raise
                 raise Invalid('That selection or its required resources are unavailable') from error
             return redirect(url_for('detail',identity=identity))
-        return render_template('new.html',choices=choices(),item=item)
+        selections = [choice for choice in choices() if not authority or choice['kind'] == 'default']
+        return render_template('new.html',choices=selections,item=item)
 
     @app.get('/submissions/<identity>')
     def detail(identity):
@@ -212,4 +260,6 @@ def create_app(storage=None, *, secure_cookie=None):
             mime = 'image/png' if img.format == 'PNG' else 'image/jpeg'
         return send_file(path,mimetype=mime,conditional=False,etag=False)
 
+    if url_prefix:
+        app.wsgi_app = DispatcherMiddleware(NotFound(), {url_prefix: app.wsgi_app})
     return app
