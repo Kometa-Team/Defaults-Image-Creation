@@ -11,6 +11,19 @@
   font-family: Inter, system-ui, sans-serif;
 }
 
+.logscan-studio .header-avatar {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  margin-left: auto;
+  border-radius: 50%;
+  object-fit: cover;
+}
+
+.logscan-studio .studio-workspace-title {
+  color: var(--accent-bright);
+}
+
 .studio-workspace-nav {
   margin-bottom: 28px;
   padding-bottom: 12px;

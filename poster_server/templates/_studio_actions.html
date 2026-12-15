@@ -1,5 +1,11 @@
 <a href="{{ url_for('index') }}"{% if request.endpoint in ('index', 'detail', 'destination_review') %} aria-current="page"{% endif %}>Submissions</a>
+{% if config.POSTER_LOGSCAN_SIGN_IN %}
+{% for action, label in (('add', 'New'), ('replace', 'Replace'), ('delete', 'Delete')) %}
+<a href="{{ url_for('new', action=action) }}"{% if request.endpoint == 'new' and request.args.get('action') == action %} aria-current="page"{% endif %}>{{ label }}</a>
+{% endfor %}
+{% else %}
 <a href="{{ url_for('new') }}"{% if request.endpoint == 'new' %} aria-current="page"{% endif %}>New poster</a>
+{% endif %}
 {% if config.POSTER_LOGSCAN_SIGN_IN and g.user.role == 'maintainer' %}
 <a href="{{ url_for('publication') }}"{% if request.endpoint == 'publication' %} aria-current="page"{% endif %}>Publication</a>
 {% endif %}

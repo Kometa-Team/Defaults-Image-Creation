@@ -4,7 +4,7 @@
     <span>Kometa Logscan</span>
   </a>
   {% if g.user %}
-  <a class="header-my-uploads" href="/support/logs?view=mine">My uploads</a>
+  <img class="header-avatar" src="/support/avatar" alt="Signed in as {{ g.user.name }}">
   {% else %}
   <a class="header-my-uploads" href="{{ url_for('login') }}">Sign in with Discord</a>
   {% endif %}
@@ -15,7 +15,7 @@
     <div class="site-nav-menu">
       <nav aria-label="All utilities">
         <a class="site-nav-primary-item" href="/">Log Scanner</a>
-        <a class="site-nav-primary-item" href="/people">People</a>
+        <a class="site-nav-primary-item" href="/people">People Posters</a>
         <a class="site-nav-primary-item" href="{{ url_for('index') }}" aria-current="page">Poster Studio</a>
         <a class="site-nav-primary-item" href="/analytics">Analytics</a>
         {% if g.user and g.user.role == 'maintainer' %}<a href="/support/logs?view=all">Support Console</a>{% endif %}
@@ -29,6 +29,7 @@
       </nav>
       {% if g.user %}
       <div class="site-nav-account">
+        <img src="/support/avatar" alt="">
         <span><small>Signed in as</small><strong>{{ g.user.name }}</strong></span>
       </div>
       <form method="post" action="/support/logout"><button class="site-nav-signout" type="submit">Sign out</button></form>
