@@ -4,6 +4,7 @@ import hashlib
 from io import BytesIO
 import re
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from PIL import Image, ImageDraw
 import pytest
@@ -52,7 +53,11 @@ class Studio:
         endpoint = f'/posters/new?action={action}&category={category}'
         if selection == 'unmapped':
             endpoint += '&propose=1'
+        if action == 'replace':
+            endpoint += f'&poster={selection}'
         page = self.author.get(endpoint,base_url=ORIGIN)
+        if action == 'replace':
+            data['published_blob'] = field(page,'published_blob')
         return self.author.post(endpoint,base_url=ORIGIN,data=dict(csrf=field(page,'csrf'),selection=selection,**data))
 
     def submit(self, path, *, render=False):
@@ -113,6 +118,7 @@ class Studio:
 
 @pytest.fixture
 def studio(tmp_path,monkeypatch):
+    guided.invalidate_replacement_inventory()
     remote = GitHubFixture()
     monkeypatch.setenv('POSTER_PUBLICATION_ENABLED','1')
     for module in ('guided','publication_plan','replacement'):
@@ -133,10 +139,14 @@ def test_guided_render_draft_restart_and_merge(studio,action,category,path):
     if action == 'replace':
         studio.remote.put(path,image_bytes('JPEG','green'))
     selection = next(key for key,(_,destination) in guided.catalog_targets(category).items() if destination == path)
-    additions = {'background':'#274F42'} if category == 'playlist' else {}
+    additions = {'background':'#274F42','caption':'PROPER VIEWING ORDER'} if category == 'playlist' else {}
     response = studio.create(action,category,selection,source=logo(),**additions)
     assert response.status_code == 302, response.text
     identity = studio.submit(response.location,render=True)
+    if action == 'replace':
+        request = studio.store.inspect(identity)['request']
+        assert request['caption'] == 'PROPER VIEWING ORDER'
+        assert request['guided']['destination'] == path
     review = studio.reviewer.get(response.location+'/destination',base_url=ORIGIN)
     assert (b'Current artwork' in review.data) == (action == 'replace')
     assert b'Proposed artwork' in review.data
@@ -149,6 +159,37 @@ def test_guided_render_draft_restart_and_merge(studio,action,category,path):
     assert studio.merge()['state'] == 'published'
     page = studio.author.get(response.location,base_url=ORIGIN)
     assert b'GitHub PR #3' in page.data and b'Verified on Default-Images master' in page.data
+
+
+def test_replace_gallery_caches_browsing_and_rechecks_selected_artwork(studio, monkeypatch):
+    remote = studio.remote
+    remote.put(PLAYLIST, image_bytes('JPEG', 'green'))
+    key = next(key for key, (_, path) in guided.catalog_targets('playlist').items() if path == PLAYLIST)
+    root = '/posters/new?action=replace&category=playlist'
+    original = remote.default_files[PLAYLIST]
+    thumbnail = f'/posters/published/playlist/{original}.jpg'
+
+    with patch.object(remote, 'head', wraps=remote.head) as head, patch.object(remote, 'blob', wraps=remote.blob) as blob:
+        found = studio.author.get(root + '&q=arrowverse', base_url=ORIGIN)
+        assert thumbnail.encode() in found.data
+        assert b'No eligible posters match' in studio.author.get(root + '&q=unknown', base_url=ORIGIN).data
+        page = studio.author.get(root + f'&poster={key}', base_url=ORIGIN)
+        assert field(page, 'published_blob') == original
+        assert b'value="TIMELINE ORDER" selected' in page.data
+        assert b'value="PROPER VIEWING ORDER"' in page.data
+        for _ in range(2):
+            assert studio.author.get(thumbnail, base_url=ORIGIN).mimetype == 'image/jpeg'
+        assert head.call_count == 1
+        assert blob.call_count == 1
+
+    payload = dict(csrf=field(page, 'csrf'), selection=key, published_blob=original)
+    invalid = studio.author.post(root, base_url=ORIGIN, data=dict(payload, source=logo(), caption='Any text'))
+    assert invalid.status_code == 409 and b'approved playlist caption' in invalid.data
+    remote.put(PLAYLIST, image_bytes('JPEG', 'red'))
+    stale = studio.author.post(root, base_url=ORIGIN, data=dict(payload, source=logo(), caption='TIMELINE ORDER'))
+    assert stale.status_code == 409 and b'published poster changed' in stale.data
+    updated = studio.author.get(root + f'&poster={key}', base_url=ORIGIN)
+    assert field(updated, 'published_blob') == remote.default_files[PLAYLIST]
 
 
 def test_guided_deletion_checks_preimage_and_verified_absence(studio):

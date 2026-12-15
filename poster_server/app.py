@@ -275,7 +275,9 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         proposing = request.args.get('propose') == '1'
         if proposing and (action != 'add' or category is None):
             abort(404)
-        if request.method == 'GET':
+        if request.method in {'GET', 'HEAD'} and action == 'replace' and category:
+            return replace_page(guided, category, previous)
+        if request.method in {'GET', 'HEAD'}:
             return render_template('guided.html', actions=guided.ACTIONS, categories=guided.CATEGORIES,
                                    action=action, category=category, previous=previous, proposing=proposing,
                                    eligible=guided.targets(action,category) if category and not proposing else (),
@@ -295,8 +297,15 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             fields.add('proposed_title')
         if action != 'delete' and category == 'playlist':
             fields.add('background')
+        if action == 'replace':
+            fields.add('published_blob')
+            if category == 'playlist':
+                fields.add('caption')
         if set(request.form) - fields or any(len(request.form.getlist(k)) != 1 for k in request.form):
             raise Invalid('One or more inputs are unavailable for this action or category')
+        caption = request.form.get('caption', '')
+        if caption and caption not in guided.PLAYLIST_CAPTIONS:
+            raise Invalid('Choose an approved playlist caption')
 
         if action == 'delete':
             if request.files or not 1 <= len(reason) <= 1000:
@@ -313,7 +322,10 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         observed = current(path)
         if action == 'add' and observed is not None:
             raise Invalid('The destination already exists. Use Replace a poster.')
-        if action != 'add' and observed is None:
+        if action == 'replace' and (observed is None or observed['blob'] != request.form.get('published_blob')):
+            guided.invalidate_replacement_inventory()
+            raise Invalid('The published poster changed. Select it again to review the latest artwork.')
+        if action == 'delete' and observed is None:
             raise Invalid('The selected poster is no longer published. Review the current inventory.')
         details = dict(action=action,category=category,destination=path,previous=observed,proposed=proposed)
         if action == 'delete':
@@ -321,7 +333,7 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             identity = store.create_deletion(g.user,details,image_from(observed),previous)
         else:
             details['background'] = guided.render_inputs(category,request.files,request.form.get('background',''))
-            metadata = dict(kind='default',template=selection,title=title)
+            metadata = dict(kind='default',template=selection,title=title,caption=caption)
             try:
                 identity = store.create(g.user,metadata,request.files['source'],previous,guided=details)
             except Invalid:
@@ -329,6 +341,39 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             except (ValueError,OSError):
                 raise Invalid('That collection or its rendering resources are unavailable') from None
         return redirect(url_for('detail',identity=identity))
+
+    def replace_page(guided, category, previous):
+        inventory = guided.replacement_inventory(category)
+        query = request.args.get('q', '').strip()[:120]
+        requested_page = request.args.get('page', 1, type=int)
+        key = request.args.get('poster')
+        if key is not None:
+            selected = next((item for item in inventory if item['key'] == key), None)
+            if selected is None:
+                abort(404, description='Published poster is unavailable for replacement.')
+            color, caption = guided.playlist_defaults(key) if category == 'playlist' else (None, None)
+            return render_template('replace.html', category=category, policy=guided.CATEGORIES[category],
+                                   previous=previous, query=query, page=requested_page, selected=selected, color=color,
+                                   caption=caption, captions=guided.PLAYLIST_CAPTIONS)
+        matches = [item for item in inventory
+                   if query.casefold() in (item['label'] + ' ' + item['path']).casefold()]
+        page_size = 12
+        pages = max(1, (len(matches) + page_size - 1) // page_size)
+        page = max(1, min(pages, requested_page))
+        start = (page - 1) * page_size
+        return render_template('replace.html', category=category, policy=guided.CATEGORIES[category],
+                               previous=previous, query=query, matches=matches[start:start+page_size],
+                               count=len(matches), page=page, pages=pages)
+
+    @app.get('/published/<category>/<blob>.jpg')
+    def replacement_thumbnail(category, blob):
+        from . import guided
+        from .replacement import published_thumbnail
+
+        if (not authority or category not in guided.CATEGORIES or not re.fullmatch('[a-f0-9]{40}', blob)
+                or not any(item['blob'] == blob for item in guided.replacement_inventory(category))):
+            abort(404)
+        return send_file(BytesIO(published_thumbnail(blob)), mimetype='image/jpeg', conditional=False, etag=False)
 
     @app.get('/examples/<category>.jpg')
     def example(category):

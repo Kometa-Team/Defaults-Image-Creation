@@ -1,0 +1,74 @@
+{% extends 'base.html' %}
+{% block content %}
+{% if selected %}
+<a class="back" href="{{ url_for('new', revise=previous, action='replace', category=category, q=query, page=page) }}">Back to {{ policy.name }} posters</a>
+<h1>Replace {{ selected.label }}</h1>
+<div class="split">
+  <section class="panel">
+    <h2>Published artwork</h2>
+    <figure>
+      <img class="category-example" src="{{ url_for('replacement_thumbnail', category=category, blob=selected.blob) }}" alt="{{ selected.label }} published poster">
+      <figcaption><code>{{ selected.path }}</code></figcaption>
+    </figure>
+  </section>
+  <section class="panel">
+    <h2>Replacement artwork</h2>
+    <form method="post" enctype="multipart/form-data">
+      <input type="hidden" name="csrf" value="{{ session.csrf }}">
+      <input type="hidden" name="selection" value="{{ selected.key }}">
+      <input type="hidden" name="published_blob" value="{{ selected.blob }}">
+      <label>Transparent PNG logo<input type="file" name="source" accept="image/png" required></label>
+      {% if category == 'playlist' %}
+      <label>Background color
+        <input type="color" name="background" value="{{ color }}">
+      </label>
+      <label>Caption
+        <select name="caption" required>
+          {% for option in captions %}
+          <option value="{{ option }}"{% if option == caption %} selected{% endif %}>{{ option }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <p class="small muted">The caption changes the text on the poster. The playlist and repository filename stay the same. Studio uses the catalog font and layout.</p>
+      {% else %}
+      <p class="small muted">{{ policy.criteria }}</p>
+      {% endif %}
+      <button>Save draft</button>
+    </form>
+  </section>
+</div>
+{% else %}
+<a class="back" href="{{ url_for('new', revise=previous, action='replace') }}">Choose another category</a>
+<h1>Replace a {{ policy.name | lower }} poster</h1>
+<form method="get" class="poster-search">
+  {% if previous %}<input type="hidden" name="revise" value="{{ previous }}">{% endif %}
+  <input type="hidden" name="action" value="replace">
+  <input type="hidden" name="category" value="{{ category }}">
+  <label>Find published artwork<input type="search" name="q" value="{{ query }}" maxlength="120"></label>
+  <button>Search</button>
+  {% if query %}<a href="{{ url_for('new', revise=previous, action='replace', category=category) }}">Clear search</a>{% endif %}
+</form>
+{% if matches %}
+<p class="muted">{{ count }} eligible {{ 'poster' if count == 1 else 'posters' }}</p>
+<ul class="poster-gallery">
+  {% for poster in matches %}
+  <li>
+    <a href="{{ url_for('new', revise=previous, action='replace', category=category, poster=poster.key, q=query, page=page) }}">
+      <img src="{{ url_for('replacement_thumbnail', category=category, blob=poster.blob) }}" alt="" loading="lazy" width="360" height="540">
+      <span>{{ poster.label }}</span>
+    </a>
+  </li>
+  {% endfor %}
+</ul>
+{% if pages > 1 %}
+<nav class="actions" aria-label="Poster gallery pages">
+  {% if page > 1 %}<a href="{{ url_for('new', revise=previous, action='replace', category=category, q=query, page=page-1) }}">Previous</a>{% endif %}
+  <span>Page {{ page }} of {{ pages }}</span>
+  {% if page < pages %}<a href="{{ url_for('new', revise=previous, action='replace', category=category, q=query, page=page+1) }}">Next</a>{% endif %}
+</nav>
+{% endif %}
+{% else %}
+<p>{{ 'No eligible posters match your search.' if query else 'No eligible published posters are available in this category.' }}</p>
+{% endif %}
+{% endif %}
+{% endblock %}
