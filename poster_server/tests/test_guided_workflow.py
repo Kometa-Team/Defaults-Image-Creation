@@ -234,14 +234,14 @@ def test_legacy_review_template_accepts_unrelated_application_changes():
 
 
 def test_expanded_generator_child_is_a_deletion_dependency(monkeypatch):
-    root = SimpleNamespace(id='year.family',data={
-        'output':{'remote_paths':{'en':None}},'composer':{'logo':None},
-    })
+    root = {'id':'year.family','generator':{'name':'fixture'},'overrides':[],
+            'output':{'remote_paths':{'en':None}},'composer':{'logo':None}}
     child = SimpleNamespace(id='year.child',data={
-        'output':{'remote_paths':{'en':RETIRED}},'composer':{'logo':None},
+        'overrides':[], 'output':{'remote_paths':{'en':RETIRED}},'composer':{'logo':None},
     })
-    monkeypatch.setattr(guided,'load_catalog',lambda *_: [root])
-    monkeypatch.setattr(guided.Planner,'expand',lambda *_: ({child.id:child},{root.id:[child.id]},{}))
+    monkeypatch.setattr(guided,'catalog_records',lambda: [root])
+    monkeypatch.setattr(guided.Definition,'create',lambda data: SimpleNamespace(id=data['id']))
+    monkeypatch.setattr(guided.Planner,'expand',lambda *_: ({child.id:child},{root['id']:[child.id]},{}))
     guided.artwork_references.cache_clear()
     try:
         assert 'generator year.family' in guided.deletion_dependency(RETIRED)

@@ -7,9 +7,12 @@ import unicodedata
 from urllib.parse import quote
 
 import requests
+import yaml
 
-from create_defaults.bulk.catalog import load_catalog
-from create_defaults.bulk.common import BulkError, relative_path
+from create_defaults.bulk.catalog import CATALOG, load_catalog
+from create_defaults.bulk.common import BulkError, SafeLoader, _mapping, relative_path
+from create_defaults.bulk.config import CATEGORIES as DIC_CATEGORIES
+from create_defaults.bulk.definitions import Definition, merge
 from create_defaults.bulk.generators import GENERATORS
 from create_defaults.bulk.planner import Planner
 from create_defaults.bulk.remote import GitHubError, ReadOnlyGitHub
@@ -110,31 +113,60 @@ def render_inputs(category, files, background):
     return background.upper()
 
 
+class CatalogMetadataLoader(getattr(yaml,'CSafeLoader',SafeLoader)):
+    """Load trusted catalog metadata without constructing or rendering artwork."""
+
+
+CatalogMetadataLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG,_mapping)
+
+
+def catalog_records():
+    def read(name):
+        return yaml.load((CATALOG/name).read_text(encoding='utf-8-sig'),Loader=CatalogMetadataLoader)
+
+    profiles = read('profiles.yml')['profiles']
+    for category in DIC_CATEGORIES:
+        if category != 'Overlays':
+            document = read(category.lower()+'.yml')
+            if document['schema_version'] != 1 or document['category'] != category:
+                raise Invalid('Unexpected DIC catalog metadata')
+            for raw in document['definitions']:
+                profile = profiles[raw['extends']] if 'extends' in raw else {}
+                yield merge(profile,{key:value for key,value in raw.items() if key != 'extends'})
+
+
 @lru_cache(maxsize=1)
 def artwork_references():
-    definitions = load_catalog(['All'])
-    expanded, families, _ = Planner(generators=GENERATORS).expand(definitions)
-    generated = {child: parent for parent, children in families.items() for child in children}
     references = {}
-    for definition in [*definitions, *expanded.values()]:
-        label = ('generator ' + generated[definition.id] if definition.id in generated
-                 else 'catalog definition ' + definition.id)
-        data = definition.data
-        paths = list(data['output']['remote_paths'].values())
-        logo = data['composer']['logo']
-        if isinstance(logo,str) and logo.startswith('defaults-en/'):
-            paths.append(logo.removeprefix('defaults-en/'))
-        for path in paths:
-            if (isinstance(path,str) and path.startswith(('genre/', 'playlist/'))
-                    and path.lower().endswith(('.jpg', '.jpeg', '.png'))):
-                references.setdefault(collision_key(path), set()).add(label)
+
+    def record(data, label):
+        variants = [data,*(merge(data,row['changes']) for row in data['overrides'])]
+        for variant in variants:
+            paths = list(variant['output']['remote_paths'].values())
+            logo = variant['composer']['logo']
+            if isinstance(logo,str) and logo.startswith('defaults-en/'):
+                paths.append(logo.removeprefix('defaults-en/'))
+            for path in paths:
+                if (isinstance(path,str) and path.startswith(('genre/', 'playlist/'))
+                        and path.lower().endswith(('.jpg', '.jpeg', '.png'))):
+                    references.setdefault(collision_key(path), set()).add(label)
+
+    generators = []
+    for data in catalog_records():
+        record(data,'catalog definition '+data['id'])
+        if data['generator'] is not None:
+            generators.append(Definition.create(data))
+    expanded, families, _ = Planner(generators=GENERATORS).expand(generators)
+    for parent, children in families.items():
+        for identity in children:
+            record(expanded[identity].data,'generator '+parent)
     return references
 
 
 def deletion_dependency(path):
     try:
         references = artwork_references().get(collision_key(path), ())
-    except (BulkError, OSError, TypeError, ValueError, KeyError):
+    except (BulkError, OSError, TypeError, ValueError, KeyError, yaml.YAMLError, RecursionError):
         return 'DIC catalog and generator references could not be verified. Publication is blocked.'
     if references:
         names = ', '.join(sorted(references))
