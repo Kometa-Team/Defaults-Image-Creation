@@ -55,3 +55,25 @@
 }
 
 .category-example { width: auto; max-height: 260px; }
+
+.poster-search { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-end; }
+.poster-search label { flex: 1 1 230px; margin: 0; }
+.poster-search a { align-self: center; }
+.poster-gallery {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(135px, 1fr));
+  gap: 16px;
+  list-style: none;
+  padding: 0;
+}
+.poster-gallery a {
+  display: grid;
+  gap: 8px;
+  height: 100%;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+}
+.poster-gallery img { width: 100%; height: auto; aspect-ratio: 2 / 3; }
+main input[type="color"] { width: 5rem; height: 2.75rem; padding: 4px; }

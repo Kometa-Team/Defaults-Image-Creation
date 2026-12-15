@@ -78,3 +78,16 @@ def published_example(blob):
             return read_image(ReadOnlyGitHub(session=session),blob)
     except (GitHubError, BulkError, OSError, TypeError, ValueError, KeyError):
         raise Invalid('Published example is temporarily unavailable') from None
+
+
+@lru_cache(maxsize=160)
+def published_thumbnail(blob):
+    try:
+        with requests.Session() as session:
+            data = read_image(ReadOnlyGitHub(session=session), blob)
+        with Image.open(BytesIO(data)) as image, BytesIO() as out:
+            image.thumbnail((360, 540))
+            image.convert('RGB').save(out, format='JPEG', quality=82)
+            return out.getvalue()
+    except (GitHubError, BulkError, OSError, TypeError, ValueError, KeyError):
+        raise Invalid('This thumbnail is temporarily unavailable') from None

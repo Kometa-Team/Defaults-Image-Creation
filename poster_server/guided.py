@@ -3,6 +3,7 @@
 from functools import lru_cache
 from pathlib import PurePosixPath
 import re
+from time import monotonic
 import unicodedata
 from urllib.parse import quote
 
@@ -21,6 +22,7 @@ from .publication_plan import BRANCH, REPOSITORY, collision_key, destinations
 from .storage import Invalid
 
 ACTIONS = {'add': 'Add a poster', 'replace': 'Replace a poster', 'delete': 'Delete a poster'}
+PLAYLIST_CAPTIONS = ('TIMELINE ORDER', 'PROPER VIEWING ORDER')
 CATEGORIES = {
     'genre': {
         'name': 'Genre', 'example': 'genre/Action.jpg',
@@ -66,6 +68,36 @@ def live_entries(category):
                                 [CATEGORIES[category]['example']])[1]
     except (GitHubError, BulkError, KeyError, TypeError, ValueError):
         raise Invalid('The current artwork inventory could not be verified. Try again later.') from None
+
+
+@lru_cache(maxsize=4)
+def _replacement_inventory(category, cache_window):
+    entries = live_entries(category)
+    candidates = []
+    for key, (label, path) in catalog_targets(category).items():
+        entry = entries.get(collision_key(path))
+        if entry and entry['path'] == path:
+            candidates.append(dict(key=key, label=label, path=path, blob=entry['blob']))
+    return sorted(candidates, key=lambda item: item['label'].casefold())
+
+
+def replacement_inventory(category):
+    # This snapshot is for browsing. Saving and publishing check the live branch.
+    return _replacement_inventory(category, int(monotonic() // 300))
+
+
+def invalidate_replacement_inventory():
+    _replacement_inventory.cache_clear()
+
+
+@lru_cache(maxsize=32)
+def playlist_defaults(selection):
+    from create_defaults.bulk.translations import Translations
+
+    definition, = load_catalog(['Playlist'], posters=[selection])
+    english = CATALOG.parents[1] / 'fixtures/english/en.yml'
+    caption = Translations({'en': english}).resolve(definition.data['caption'], 'en').text
+    return definition.data['composer']['base_color'], caption
 
 
 def targets(action, category):
