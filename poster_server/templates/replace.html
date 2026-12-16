@@ -76,6 +76,7 @@
         <a class="button quiet" data-replace-reset href="{{ url_for('new', revise=previous, action='replace', category=category, poster=selected.key, q=query, page=page, reset=1) }}">Reset to original<span class="preview-spinner" aria-hidden="true" hidden></span></a>
       </div>
       <p class="small muted" data-replace-status role="status"></p>
+      <p class="notice" data-replace-error role="alert" hidden></p>
       {% if reset %}
       <p class="small muted">
         {% if catalog_logo %}The original catalog logo, caption and color are selected.{% else %}The catalog caption and color are restored. Upload an icon to continue.{% endif %}

@@ -316,6 +316,38 @@ def test_genre_filename_follows_caption_and_checks_collisions(studio, monkeypatc
     assert studio.remote.default_files[path] == original and studio.remote.pr_writes == 0
 
 
+def test_inline_replacement_collision_can_retry_with_same_upload(studio):
+    original = 'genre/Adult Cartoon.jpg'
+    studio.remote.put(original, image_bytes('JPEG', 'green'))
+    studio.remote.put('genre/Monster.jpg', image_bytes('JPEG', 'red'))
+    key = next(key for key, (_, path) in guided.catalog_targets('genre').items() if path == original)
+    url = f'/posters/new?action=replace&category=genre&poster={key}'
+    page = studio.author.get(url, base_url=ORIGIN)
+    assert b'data-replace-error' in page.data
+    source, filename = logo()
+    raw = source.read()
+    form = dict(csrf=field(page, 'csrf'), selection=key, published_blob=field(page, 'published_blob'),
+                background='#102030')
+    headers = {'Accept': 'application/json'}
+    rejected = studio.author.post(url, base_url=ORIGIN, headers=headers,
+                                  data=dict(form, source=(BytesIO(raw), filename), caption='Monster'))
+    assert rejected.status_code == 409
+    assert 'genre/Monster.jpg already exists' in rejected.json['error']
+    assert 'Location' not in rejected.headers
+    actor = studio.store.logscan_user({'id': '11', 'name': 'Contributor', 'maintainer': False})
+    assert studio.store.list(actor) == []
+
+    saved = studio.author.post(url, base_url=ORIGIN, headers=headers,
+                               data=dict(form, source=(BytesIO(raw), filename), caption='Studio Monster'))
+    assert saved.status_code == 201
+    location = saved.json['location']
+    assert location.startswith('/posters/submissions/')
+    item = studio.store.item(location.rsplit('/', 1)[-1])
+    assert item['request']['guided']['destination'] == 'genre/Studio Monster.jpg'
+    assert item['request']['guided']['background'] == '#102030'
+    assert item['source_hash'] == hashlib.sha256(raw).hexdigest()
+
+
 def test_existing_pr_with_legacy_filename_choice_still_reconciles(studio):
     from poster_server.replacement import current
 

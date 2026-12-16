@@ -9,7 +9,7 @@
   <link rel="stylesheet" href="/static/styles.css">
   {% endif %}
   <link rel="stylesheet" href="{{ url_for('static', filename='studio.css', v='pending-translations') }}">
-  <script src="{{ url_for('static', filename='studio.js', v='genre-caption-filename') }}" defer></script>
+  <script src="{{ url_for('static', filename='studio.js', v='inline-replace-errors') }}" defer></script>
 </head>
 <body>
   {% if config.POSTER_LOGSCAN_SIGN_IN %}

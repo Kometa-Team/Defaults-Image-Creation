@@ -165,8 +165,15 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             'Content-Security-Policy':"default-src 'self'; img-src 'self'; style-src 'self'; script-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'"})
         return response
 
+    def wants_replace_json():
+        return (request.endpoint == 'new' and request.method == 'POST'
+                and request.args.get('action') == 'replace'
+                and request.accept_mimetypes.best == 'application/json')
+
     @app.errorhandler(Invalid)
     def invalid(error):
+        if wants_replace_json():
+            return jsonify(error=str(error)), 409
         return render_template('error.html', message=str(error),
                                translation_url=WEBLATE if isinstance(error, MissingTranslation) else None),409
 
@@ -460,7 +467,10 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                 raise
             except (ValueError,OSError):
                 raise Invalid('That collection or its rendering resources are unavailable') from None
-        return redirect(url_for('detail',identity=identity))
+        location = url_for('detail', identity=identity)
+        if wants_replace_json():
+            return jsonify(location=location), 201
+        return redirect(location)
 
     def replace_page(guided, category, previous, prior_request, revision):
         inventory = guided.replacement_inventory(category)

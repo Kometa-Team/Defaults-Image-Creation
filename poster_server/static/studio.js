@@ -153,6 +153,7 @@ for (const form of document.querySelectorAll('[data-replace-form]')) {
     const reset = form.querySelector('[data-replace-reset]');
     const save = form.querySelector('button[type="submit"], .actions button');
     const status = form.querySelector('[data-replace-status]');
+    const error = form.querySelector('[data-replace-error]');
     let suggestion = '';
     let lastCaption = caption.value.trim().toUpperCase();
 
@@ -199,6 +200,13 @@ for (const form of document.querySelectorAll('[data-replace-form]')) {
         status.textContent = message;
     }
 
+    function clearBusy() {
+        form.removeAttribute('aria-busy');
+        for (const control of [save, reset]) control.querySelector('.preview-spinner').hidden = true;
+        save.disabled = false;
+        status.textContent = '';
+    }
+
     function updateCaptionChoice() {
         const value = caption.value.trim().toUpperCase();
         if (value !== lastCaption) {
@@ -211,16 +219,45 @@ for (const form of document.querySelectorAll('[data-replace-form]')) {
     caption.addEventListener('input', updateCaptionChoice);
     caption.addEventListener('change', updateCaptionChoice);
     action?.addEventListener('change', updateFilename);
-    form.addEventListener('submit', event => busy(save, 'Saving draft…', event));
+    form.addEventListener('submit', async event => {
+        event.preventDefault();
+        if (form.hasAttribute('aria-busy')) return;
+        const body = new FormData(form);
+        error.hidden = true;
+        error.textContent = '';
+        busy(save, 'Saving draft…', event);
+        try {
+            const response = await fetch(form.action, {
+                method: 'POST', headers: {Accept: 'application/json'}, body, redirect: 'error',
+            });
+            const result = response.headers.get('Content-Type')?.includes('application/json')
+                ? await response.json() : {};
+            if (response.status === 201 && result.location) {
+                window.location.assign(result.location);
+                return;
+            }
+            const messages = {
+                400: 'Your form session expired. Keep a copy of your edits before reloading.',
+                401: 'Your sign-in expired. Keep a copy of your edits before signing in again.',
+                403: 'This account cannot save this submission.',
+                413: 'The upload is too large. Choose a PNG up to 8 MiB.',
+                429: 'Membership verification is temporarily rate limited. Wait and retry.',
+                503: 'Studio is temporarily unavailable. Try again shortly.',
+            };
+            error.textContent = result.error || messages[response.status] ||
+                'Studio could not confirm the save. Check Submissions in another tab before retrying.';
+        } catch {
+            error.textContent = 'Studio could not confirm the save. Check Submissions in another tab before retrying.';
+        }
+        clearBusy();
+        error.hidden = false;
+    });
     reset.addEventListener('click', event => {
         if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
         busy(reset, 'Restoring original settings…', event);
     });
     window.addEventListener('pageshow', () => {
-        form.removeAttribute('aria-busy');
-        for (const control of [save, reset]) control.querySelector('.preview-spinner').hidden = true;
-        save.disabled = false;
-        status.textContent = '';
+        clearBusy();
         updateFilename();
     });
     updateFilename();
