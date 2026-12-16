@@ -39,7 +39,7 @@ def names(document):
         raise ValueError('Invalid English translation names')
     resolved = {}
     for key, value in entries.items():
-        caption = value.strip().upper() if isinstance(value, str) else ''
+        caption = unicodedata.normalize('NFC', value.strip().upper()) if isinstance(value, str) else ''
         if '<<' in caption or '>>' in caption or 'TRANSLATION NOT FOUND' in caption:
             caption = ''
         # Keep occupied keys even when their text cannot be rendered.
@@ -128,10 +128,11 @@ def validate_caption(request):
         caption = request['title'].upper()
     if not caption:
         return
-    normalized = caption.strip().upper()
+    uppercase = caption.strip().upper()
+    normalized = unicodedata.normalize('NFC', uppercase)
     if 'TRANSLATION NOT FOUND' in normalized or '<<' in normalized or '>>' in normalized:
         raise Invalid('Replace unresolved placeholders or the missing-translation label in a corrected revision.')
-    if caption != normalized:
+    if caption != uppercase:
         raise Invalid('Create a corrected revision to render the caption in uppercase.')
     from .guided import PLAYLIST_CAPTIONS
     approved_playlist = intent.get('category') == 'playlist' and normalized in PLAYLIST_CAPTIONS
@@ -144,7 +145,7 @@ def validate_caption(request):
                 official = Translations({'en': ENGLISH}).resolve(definition['caption'], 'en').text
             except BulkError:
                 pass
-        if normalized != official.strip().upper():
+        if normalized != unicodedata.normalize('NFC', official.strip().upper()):
             synced = synced_names()
             if normalized not in synced.values():
                 raise missing_translation(normalized, bundled.keys() | synced.keys())

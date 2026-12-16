@@ -146,6 +146,7 @@ for (const notice of document.querySelectorAll('[data-caption-status]')) {
 
 for (const form of document.querySelectorAll('[data-replace-form]')) {
     const caption = form.elements.caption;
+    const genreDestination = form.querySelector('[data-genre-destination]');
     const choice = form.querySelector('[data-filename-choice]');
     const action = form.elements.filename_action;
     const filename = form.elements.new_filename;
@@ -157,6 +158,17 @@ for (const form of document.querySelectorAll('[data-replace-form]')) {
 
     function updateFilename() {
         const text = caption.value.trim();
+        if (genreDestination) {
+            const {originalCaption, originalPath} = genreDestination.dataset;
+            const uppercase = text.toUpperCase().normalize('NFC');
+            const lowercase = uppercase.toLowerCase().normalize('NFC');
+            const stem = lowercase.toUpperCase().normalize('NFC') === uppercase
+                ? lowercase.replace(/(^|[\s(-])[\p{L}\p{Nl}\p{No}]/gu, match => match.toUpperCase()).normalize('NFC')
+                : uppercase;
+            genreDestination.textContent = !text || uppercase === originalCaption
+                ? originalPath : `genre/${stem}.jpg`;
+            return;
+        }
         const changed = text && text.toUpperCase() !== choice.dataset.originalCaption.trim().toUpperCase();
         choice.hidden = !changed;
         action.disabled = !changed;
@@ -169,7 +181,7 @@ for (const form of document.querySelectorAll('[data-replace-form]')) {
 
         const title = text.toLowerCase().replace(/(^|[\s(-])\p{L}/gu, match => match.toUpperCase());
         const stem = choice.dataset.originalPath.split('/').pop().replace(/\s*\([^()]+\)\.jpg$|\.jpg$/i, '');
-        const next = choice.dataset.category === 'playlist' ? `${stem} (${title}).jpg` : `${title}.jpg`;
+        const next = `${stem} (${title}).jpg`;
         if (adding && (!filename.value || filename.value === suggestion)) {
             filename.value = next;
             suggestion = next;
@@ -190,7 +202,7 @@ for (const form of document.querySelectorAll('[data-replace-form]')) {
     function updateCaptionChoice() {
         const value = caption.value.trim().toUpperCase();
         if (value !== lastCaption) {
-            action.value = '';
+            if (action) action.value = '';
             lastCaption = value;
         }
         updateFilename();
@@ -198,7 +210,7 @@ for (const form of document.querySelectorAll('[data-replace-form]')) {
 
     caption.addEventListener('input', updateCaptionChoice);
     caption.addEventListener('change', updateCaptionChoice);
-    action.addEventListener('change', updateFilename);
+    action?.addEventListener('change', updateFilename);
     form.addEventListener('submit', event => busy(save, 'Saving draft…', event));
     reset.addEventListener('click', event => {
         if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
