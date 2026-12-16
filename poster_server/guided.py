@@ -69,7 +69,21 @@ def new_poster_path(category, filename, original):
 
 
 def genre_caption(path):
-    return unicodedata.normalize('NFC', PurePosixPath(path).stem).upper()
+    return unicodedata.normalize('NFC', PurePosixPath(path).stem.upper())
+
+
+def new_genre_path(caption, original):
+    # Lowercasing for title case can change uppercase text such as capital ẞ.
+    stem = caption.lower()
+    if unicodedata.normalize('NFC', stem.upper()) != caption:
+        stem = caption
+    try:
+        destination = new_poster_path('genre', stem + '.jpg', original)
+    except Invalid:
+        raise Invalid('Use a Genre caption that can form a distinct JPEG filename.') from None
+    if genre_caption(destination) != caption:
+        raise Invalid('Use a Genre caption that can form a JPEG filename with the same lettering.')
+    return destination
 
 
 def validate_filename_choice(request):
@@ -78,7 +92,7 @@ def validate_filename_choice(request):
     if intent.get('action') == 'replace' and intent.get('category') == 'genre':
         if not caption:
             _, caption, _ = replacement_defaults('genre', request['template'])
-        if unicodedata.normalize('NFC', caption.strip()).upper() != genre_caption(intent['destination']):
+        if unicodedata.normalize('NFC', caption.strip().upper()) != genre_caption(intent['destination']):
             raise Invalid('The Genre caption must match the filename. Create a corrected revision before publishing.')
         return
     if intent.get('action') != 'replace' or not caption or intent.get('filename_action') in {'keep', 'new'}:

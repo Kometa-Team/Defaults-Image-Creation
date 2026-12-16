@@ -158,11 +158,15 @@ for (const form of document.querySelectorAll('[data-replace-form]')) {
 
     function updateFilename() {
         const text = caption.value.trim();
-        const title = text.toLowerCase().replace(/(^|[\s(-])\p{L}/gu, match => match.toUpperCase());
         if (genreDestination) {
             const {originalCaption, originalPath} = genreDestination.dataset;
-            genreDestination.textContent = !text || text.normalize('NFC').toUpperCase() === originalCaption
-                ? originalPath : `genre/${title}.jpg`;
+            const uppercase = text.toUpperCase().normalize('NFC');
+            const lowercase = uppercase.toLowerCase();
+            const stem = lowercase.toUpperCase().normalize('NFC') === uppercase
+                ? lowercase.replace(/(^|[\s(-])[\p{L}\p{Nl}\p{No}]/gu, match => match.toUpperCase()).normalize('NFC')
+                : uppercase;
+            genreDestination.textContent = !text || uppercase === originalCaption
+                ? originalPath : `genre/${stem}.jpg`;
             return;
         }
         const changed = text && text.toUpperCase() !== choice.dataset.originalCaption.trim().toUpperCase();
@@ -175,6 +179,7 @@ for (const form of document.querySelectorAll('[data-replace-form]')) {
         for (const node of choice.querySelectorAll('[data-new-filename]')) node.hidden = !adding;
         choice.querySelector('[data-keep-filename]').hidden = action.value !== 'keep';
 
+        const title = text.toLowerCase().replace(/(^|[\s(-])\p{L}/gu, match => match.toUpperCase());
         const stem = choice.dataset.originalPath.split('/').pop().replace(/\s*\([^()]+\)\.jpg$|\.jpg$/i, '');
         const next = `${stem} (${title}).jpg`;
         if (adding && (!filename.value || filename.value === suggestion)) {

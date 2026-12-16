@@ -145,6 +145,9 @@ def test_guided_render_draft_restart_and_merge(studio,action,category,path):
         studio.remote.put(path,image_bytes('JPEG','green'))
     selection = next(key for key,(_,destination) in guided.catalog_targets(category).items() if destination == path)
     additions = {'background':'#274F42','caption':'PROPER VIEWING ORDER'} if category == 'playlist' else {}
+    if action == 'replace' and category == 'playlist':
+        undecided = studio.create(action, category, selection, source=logo(), filename_action='', **additions)
+        assert undecided.status_code == 409 and b'The caption changed' in undecided.data
     response = studio.create(action,category,selection,source=logo(),**additions)
     assert response.status_code == 302, response.text
     identity = studio.submit(response.location,render=True)
@@ -286,6 +289,13 @@ def test_genre_filename_follows_caption_and_checks_collisions(studio, monkeypatc
 
     unsafe = studio.create('replace', 'genre', key, caption='Monster/Other', source=logo())
     assert unsafe.status_code == 409
+
+    accented = studio.create('replace', 'genre', key, caption='cafe\u0301 STRA\u1e9eE', source=logo())
+    assert accented.status_code == 302, accented.text
+    accented_request = studio.store.item(accented.location.rsplit('/', 1)[1])['request']
+    assert accented_request['caption'] == 'CAF\u00c9 STRA\u1e9eE'
+    assert accented_request['guided']['destination'] == 'genre/CAF\u00c9 STRA\u1e9eE.jpg'
+    guided.validate_filename_choice(accented_request)
 
     draft = studio.create('replace', 'genre', key, caption='studio monster',
                           new_filename='Ignored Name.jpg', source=logo())

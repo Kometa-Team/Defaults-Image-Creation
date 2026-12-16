@@ -395,7 +395,7 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                 caption = unicodedata.normalize('NFC', caption) or catalog_caption
                 changed_caption = caption != catalog_caption
                 filename_action = 'new' if changed_caption else ''
-                new_filename = caption.lower() + '.jpg' if changed_caption else ''
+                new_filename = ''
             else:
                 _, catalog_caption, _ = guided.replacement_defaults(category, selection)
                 filename_action = request.form.get('filename_action', '')
@@ -409,12 +409,8 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                     raise Invalid('Choose a separate poster before entering a new filename.')
             if filename_action == 'new':
                 from .publication_plan import collision_key
-                try:
-                    destination = guided.new_poster_path(category, new_filename, path)
-                except Invalid:
-                    if category == 'genre':
-                        raise Invalid('Use a Genre caption that can form a JPEG filename. Remove path separators and other filename punctuation.') from None
-                    raise
+                destination = (guided.new_genre_path(caption, path) if category == 'genre' else
+                               guided.new_poster_path(category, new_filename, path))
                 if current(destination) is not None:
                     raise Invalid(f'{destination} already exists. Select it directly in Replace if you intend to replace it.')
                 if any(collision_key(mapped) == collision_key(destination)
