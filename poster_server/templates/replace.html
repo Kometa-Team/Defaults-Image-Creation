@@ -2,7 +2,7 @@
 {% block content %}
 {% if selected %}
 <a class="back" href="{{ url_for('new', revise=previous, action='replace', category=category, q=query, page=page) }}">Back to {{ policy.name }} posters</a>
-<h1>Replace {{ selected.label }}</h1>
+<h1>{{ 'Revise' if correcting else 'Replace' }} {{ selected.label }}</h1>
 <div class="split">
   <section class="panel">
     <h2>Published artwork</h2>
@@ -17,18 +17,26 @@
       <input type="hidden" name="csrf" value="{{ session.csrf }}">
       <input type="hidden" name="selection" value="{{ selected.key }}">
       <input type="hidden" name="published_blob" value="{{ selected.blob }}">
+      {% if correcting %}<input type="hidden" name="expected_revision" value="{{ revision }}">{% endif %}
       {% if catalog_logo %}
       <figure class="catalog-logo">
         <img src="{{ url_for('replacement_logo', category=category, selection=selected.key) }}" alt="">
         <figcaption>Catalog logo. Used unless you upload a replacement.</figcaption>
       </figure>
       {% endif %}
-      <label>{{ 'Upload a different transparent PNG logo (optional)' if catalog_logo else 'Transparent PNG logo' }}
-        <input type="file" name="source" accept="image/png"{% if not catalog_logo %} required{% endif %}>
+      <label>{{ 'Upload a different transparent PNG logo (optional)' if catalog_logo or correcting else 'Transparent PNG logo' }}
+        <input type="file" name="source" accept="image/png"{% if not catalog_logo and not correcting %} required{% endif %}>
+        {% if correcting %}<small>Leave blank to use the logo from the current revision.</small>{% endif %}
       </label>
-      <label>Background color
-        <input type="color" name="background" value="{{ color }}">
-      </label>
+      <fieldset class="poster-color" data-poster-color>
+        <legend>Background color</legend>
+        <div class="poster-color-controls">
+          <label>HEX <input name="background" value="{{ color }}" pattern="#[0-9A-Fa-f]{6}" maxlength="7" required></label>
+          <label data-color-swatch hidden>Color picker <input type="color" value="{{ color }}"></label>
+          <button type="button" class="quiet" data-eyedropper hidden>Eyedropper</button>
+        </div>
+        <output data-rgb hidden></output>
+      </fieldset>
       <label>Caption
         {% if category == 'playlist' %}
         <select name="caption" required>
@@ -41,7 +49,7 @@
         {% endif %}
       </label>
       <p class="small muted">The caption is the text rendered on the poster. Studio uses the catalog font, layout, and repository filename.</p>
-      <button>Save draft</button>
+      <button>{{ 'Save corrected revision' if correcting else 'Save draft' }}</button>
     </form>
   </section>
 </div>

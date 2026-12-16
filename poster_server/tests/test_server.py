@@ -252,7 +252,7 @@ def test_security_headers_hosts_login_limit_and_escaped_title(setup):
     app,store = setup
     client=app.test_client()
     response=client.get('/login')
-    assert "script-src 'none'" in response.headers['Content-Security-Policy']
+    assert "script-src 'self'" in response.headers['Content-Security-Policy']
     assert response.headers['X-Content-Type-Options']=='nosniff'
     assert client.get('/login',headers={'Host':'attacker.invalid'}).status_code==400
     for _ in range(6):

@@ -160,7 +160,7 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
     def headers(response):
         response.headers.update({'Cache-Control':'no-store','X-Content-Type-Options':'nosniff',
             'X-Frame-Options':'DENY','Referrer-Policy':'same-origin',
-            'Content-Security-Policy':"default-src 'self'; img-src 'self'; style-src 'self'; script-src 'none'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'"})
+            'Content-Security-Policy':"default-src 'self'; img-src 'self'; style-src 'self'; script-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'"})
         return response
 
     @app.errorhandler(Invalid)
@@ -244,6 +244,16 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
     def index():
         return render_template('index.html',items=store.list(g.user, kind='default' if authority else None))
 
+    @app.post('/submissions/<identity>/withdraw')
+    def withdraw_submission(identity):
+        item = store.item(identity)
+        if authority and item['request']['kind'] != 'default':
+            abort(404)
+        if item['owner'] != g.user['id'] and g.user['role'] != 'maintainer':
+            abort(403)
+        store.withdraw(identity, g.user, request.form.get('revision', type=int))
+        return redirect(url_for('index'))
+
     @app.route('/publication', methods=['GET', 'POST'])
     def publication():
         if not authority:
@@ -279,8 +289,15 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         item = accessible(previous) if previous else None
         if item and item['owner'] != g.user['id']:
             abort(403)
+        if item and item['status'] == 'withdrawn':
+            raise Invalid('This submission was removed from the queue')
         if authority:
-            return guided_submission(previous, item['request'] if item else None)
+            intent = item['request'].get('guided', {}) if item else {}
+            if (request.method in {'GET', 'HEAD'} and 'action' not in request.args
+                    and intent.get('action') == 'replace'):
+                return redirect(url_for('new', revise=previous, action='replace',
+                                        category=intent['category'], poster=item['request']['template']))
+            return guided_submission(previous, item)
         if request.method == 'POST':
             parts = request.form.get('selection','').split(':',1)
             if len(parts) != 2 or 'source' not in request.files:
@@ -295,10 +312,12 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             return redirect(url_for('detail',identity=identity))
         return render_template('new.html',choices=choices(),item=item)
 
-    def guided_submission(previous, prior_request):
+    def guided_submission(previous, prior_item):
         from . import guided
         from .replacement import current, image_from
 
+        prior_request = prior_item['request'] if prior_item else {}
+        prior_intent = prior_request.get('guided', {})
         action = request.args.get('action')
         category = request.args.get('category')
         if (action is not None and action not in guided.ACTIONS) or (
@@ -308,7 +327,8 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         if proposing and (action != 'add' or category is None):
             abort(404)
         if request.method in {'GET', 'HEAD'} and action == 'replace' and category:
-            return replace_page(guided, category, previous, prior_request)
+            return replace_page(guided, category, previous, prior_request,
+                                prior_item['revision'] if prior_item else None)
         if request.method in {'GET', 'HEAD'}:
             return render_template('guided.html', actions=guided.ACTIONS, categories=guided.CATEGORIES,
                                    action=action, category=category, previous=previous, proposing=proposing,
@@ -331,6 +351,13 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             fields.add('background')
         if action == 'replace':
             fields.update(('published_blob', 'background', 'caption'))
+        correcting = bool(previous and action == 'replace' and prior_intent.get('action') == 'replace'
+                          and prior_request['template'] == selection)
+        if correcting:
+            fields.add('expected_revision')
+        expected_revision = request.form.get('expected_revision', type=int)
+        if correcting and expected_revision != prior_item['revision']:
+            raise Invalid('The submission changed. Reopen the current revision to make corrections.')
         if set(request.form) - fields or any(len(request.form.getlist(k)) != 1 for k in request.form):
             raise Invalid('One or more inputs are unavailable for this action or category')
         caption = request.form.get('caption', '')
@@ -366,20 +393,33 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             metadata = dict(kind='default',template=selection,title=title,caption=caption)
             try:
                 with ExitStack() as sources:
+                    if upload is None and correcting:
+                        try:
+                            folder = store.directory(previous, prior_item['revision'])
+                            with regular(folder, 'source').open('rb') as stream:
+                                raw = stream.read(MAX_UPLOAD + 1)
+                        except (ValueError, OSError):
+                            raise Invalid('The saved logo could not be verified. Upload it again.') from None
+                        if len(raw) > MAX_UPLOAD or hashlib.sha256(raw).hexdigest() != prior_item['source_hash']:
+                            raise Invalid('The saved logo could not be verified. Upload it again.')
+                        upload = FileStorage(BytesIO(raw), filename='previous-logo.png')
+                        if prior_intent.get('logo_source') == 'catalog':
+                            details['logo_source'] = 'catalog'
                     if upload is None:
                         logo = guided.catalog_logo(category, selection)
                         if logo is None:
                             raise Invalid('The catalog logo is unavailable. Upload a transparent PNG instead.')
                         upload = FileStorage(sources.enter_context(logo.open('rb')), filename=logo.name)
                         details['logo_source'] = 'catalog'
-                    identity = store.create(g.user,metadata,upload,previous,guided=details)
+                    identity = store.create(g.user,metadata,upload,previous,guided=details,
+                                            expected_revision=expected_revision)
             except Invalid:
                 raise
             except (ValueError,OSError):
                 raise Invalid('That collection or its rendering resources are unavailable') from None
         return redirect(url_for('detail',identity=identity))
 
-    def replace_page(guided, category, previous, prior_request):
+    def replace_page(guided, category, previous, prior_request, revision):
         inventory = guided.replacement_inventory(category)
         query = request.args.get('q', '').strip()[:120]
         requested_page = request.args.get('page', 1, type=int)
@@ -389,14 +429,16 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             if selected is None:
                 abort(404, description='Published poster is unavailable for replacement.')
             color, caption, _ = guided.replacement_defaults(category, key)
-            if (prior_request and prior_request['template'] == key
-                    and prior_request.get('guided', {}).get('action') == 'replace'):
+            correcting = (prior_request.get('template') == key
+                          and prior_request.get('guided', {}).get('action') == 'replace')
+            if correcting:
                 color = prior_request['guided']['background'] or color
                 caption = prior_request['caption'] or caption
             return render_template('replace.html', category=category, policy=guided.CATEGORIES[category],
                                    previous=previous, query=query, page=requested_page, selected=selected, color=color,
                                    caption=caption, captions=guided.PLAYLIST_CAPTIONS,
-                                   catalog_logo=guided.catalog_logo(category, key) is not None)
+                                   correcting=correcting, revision=revision,
+                                   catalog_logo=not correcting and guided.catalog_logo(category, key) is not None)
         matches = [item for item in inventory
                    if query.casefold() in (item['label'] + ' ' + item['path']).casefold()]
         page_size = 12

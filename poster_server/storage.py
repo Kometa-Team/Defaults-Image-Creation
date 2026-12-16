@@ -84,6 +84,8 @@ class Store:
             BEGIN SELECT RAISE(ABORT,'immutable publication history'); END;
         CREATE TRIGGER IF NOT EXISTS publication_events_no_delete BEFORE DELETE ON poster_publication_events
             BEGIN SELECT RAISE(ABORT,'immutable publication history'); END;
+        CREATE TABLE IF NOT EXISTS logscan_display_names (
+            user INTEGER PRIMARY KEY REFERENCES users(id), name TEXT NOT NULL);
             ''')
         key = self.root/'session.key'
         reject_links(key)
@@ -128,6 +130,9 @@ class Store:
         with self.db() as db:
             db.execute("INSERT OR IGNORE INTO users(name,password,role) VALUES(?,'','contributor')", (name,))
             actor = db.execute('SELECT id FROM users WHERE name=?', (name,)).fetchone()
+            db.execute('''INSERT INTO logscan_display_names(user,name) VALUES(?,?)
+                ON CONFLICT(user) DO UPDATE SET name=excluded.name WHERE name<>excluded.name''',
+                       (actor['id'],member['name']))
         return dict(id=actor['id'], name=member['name'],
                     role='maintainer' if member['maintainer'] else 'contributor')
 
@@ -147,17 +152,25 @@ class Store:
     def list(self, user, *, kind=None):
         with self.db() as db:
             self.recover(db)
-            return [dict(r) for r in db.execute('''SELECT s.id,s.owner,r.*,u.name AS contributor
+            return [dict(r) for r in db.execute('''SELECT s.id,s.owner,r.*,
+                COALESCE(n.name,CASE WHEN u.name LIKE 'logscan:%' THEN 'Discord contributor' ELSE u.name END) AS contributor,
+                r.status<>'processing' AND NOT EXISTS (
+                    SELECT 1 FROM poster_batch_members WHERE submission=s.id
+                ) AS removable
                 FROM submissions s JOIN revisions r ON r.id=s.id AND r.revision=s.revision
-                JOIN users u ON u.id=s.owner WHERE (?='maintainer' OR s.owner=?)
+                JOIN users u ON u.id=s.owner LEFT JOIN logscan_display_names n ON n.user=u.id
+                WHERE r.status<>'withdrawn' AND (?='maintainer' OR s.owner=?)
                     AND (? IS NULL OR json_extract(r.request,'$.kind')=?) ORDER BY r.updated DESC''',
                 (user['role'], user['id'], kind, kind))]
 
     def item(self, identity, revision=None):
         with self.db() as db:
             self.recover(db)
-            row = db.execute('''SELECT r.*,s.owner,u.name AS contributor FROM submissions s
+            row = db.execute('''SELECT r.*,s.owner,
+                COALESCE(n.name,CASE WHEN u.name LIKE 'logscan:%' THEN 'Discord contributor' ELSE u.name END) AS contributor
+                FROM submissions s
                 JOIN revisions r ON s.id=r.id JOIN users u ON s.owner=u.id
+                LEFT JOIN logscan_display_names n ON n.user=u.id
                 WHERE s.id=? AND r.revision=COALESCE(?,s.revision)''', (identity, revision)).fetchone()
         if row is None:
             raise Invalid('Submission not found')
@@ -183,12 +196,12 @@ class Store:
                     raise Invalid('Changed bytes or template')
             except (ValueError, OSError):
                 with self.db() as db:
-                    db.execute("UPDATE revisions SET status='stale' WHERE id=? AND revision=?",
-                               (identity,item['revision']))
+                    db.execute("UPDATE revisions SET status='stale' WHERE id=? AND revision=? AND status=?",
+                               (identity,item['revision'],item['status']))
                 item['status'] = 'stale'
         return item
 
-    def create(self, user, metadata, upload, identity=None, *, guided=None):
+    def create(self, user, metadata, upload, identity=None, *, guided=None, expected_revision=None):
         kind, selection = metadata.get('kind'), metadata.get('template')
         title, caption = metadata.get('title','').strip(), metadata.get('caption','').strip()
         if not 1 <= len(title) <= 120 or len(caption) > 200 or any(ord(c)<32 for c in title+caption):
@@ -223,7 +236,7 @@ class Store:
                        source_hash=hashlib.sha256(raw).hexdigest())
         if guided:
             request['guided'] = guided
-        return self._save_revision(user, request, raw, identity)
+        return self._save_revision(user, request, raw, identity, expected_revision=expected_revision)
 
     def create_deletion(self, user, guided, raw, identity=None):
         previous = guided['previous']
@@ -236,7 +249,7 @@ class Store:
                        source_hash=digest, guided=guided)
         return self._save_revision(user, request, raw, identity, deletion=True)
 
-    def _save_revision(self, user, request, raw, identity, *, deletion=False):
+    def _save_revision(self, user, request, raw, identity, *, deletion=False, expected_revision=None):
         with self.db() as db:
             total = db.execute('SELECT COUNT(*) FROM revisions').fetchone()[0]
             count = db.execute('SELECT COUNT(*) FROM revisions r JOIN submissions s ON s.id=r.id WHERE s.owner=?',(user['id'],)).fetchone()[0]
@@ -247,7 +260,11 @@ class Store:
                 old = db.execute('SELECT * FROM submissions WHERE id=?',(identity,)).fetchone()
                 if old is None or old['owner'] != user['id']:
                     raise Invalid('Submission not found')
+                if expected_revision is not None and old['revision'] != expected_revision:
+                    raise Invalid('The submission changed. Reopen the current revision to make corrections.')
                 active = db.execute('SELECT status FROM revisions WHERE id=? AND revision=?',(identity,old['revision'])).fetchone()[0]
+                if active == 'withdrawn':
+                    raise Invalid('This submission was removed from the queue')
                 publishing = db.execute("""
                     SELECT 1 FROM poster_batch_members m JOIN poster_batches b ON b.id=m.batch
                     WHERE m.submission=? AND m.revision=? AND b.state IN ('queued','publishing','pr_open')""",
@@ -272,6 +289,31 @@ class Store:
             db.execute('INSERT INTO revisions VALUES(?,?,?,?,?,?,NULL,?,?)',
                        (identity,revision,json.dumps(request),request['source_hash'],artifact,artifact_hash,status,time.time()))
         return identity
+
+    def withdraw(self, identity, user, revision):
+        with self.db() as db:
+            self.recover(db)
+            row = db.execute('''SELECT s.owner,r.* FROM submissions s
+                JOIN revisions r ON r.id=s.id AND r.revision=s.revision WHERE s.id=?''', (identity,)).fetchone()
+            if row is None or (row['owner'] != user['id'] and user['role'] != 'maintainer'):
+                raise Invalid('Submission not found')
+            if row['revision'] != revision:
+                raise Invalid('The revision changed. Review the current submission before removing it.')
+            if row['status'] == 'withdrawn':
+                return
+            if row['status'] == 'processing' or db.execute('''
+                    SELECT 1 FROM poster_batch_members WHERE submission=?
+                ''', (identity,)).fetchone():
+                raise Invalid('This revision is being processed or belongs to a publication batch')
+            binding = fingerprint(dict(id=identity,revision=revision,request=json.loads(row['request']),
+                source_hash=row['source_hash'],artifact_hash=row['artifact_hash'],
+                report=json.loads(row['report']) if row['report'] else {}))
+            now = time.time()
+            db.execute("UPDATE revisions SET status='withdrawn',updated=? WHERE id=? AND revision=?",
+                       (now,identity,revision))
+            db.execute('''INSERT INTO history(id,revision,actor,decision,reason,binding,created)
+                VALUES(?,?,?,'withdrawn','Removed from Submissions',?,?)''',
+                       (identity,revision,user['id'],binding,now))
 
     def publication_receipt(self, identity, revision):
         with self.db() as db:
@@ -346,4 +388,7 @@ class Store:
 
     def history(self, identity):
         with self.db() as db:
-            return [dict(r) for r in db.execute('SELECT h.*,u.name AS actor_name FROM history h JOIN users u ON u.id=h.actor WHERE h.id=? ORDER BY sequence',(identity,))]
+            return [dict(r) for r in db.execute('''SELECT h.*,
+                COALESCE(n.name,CASE WHEN u.name LIKE 'logscan:%' THEN 'Discord contributor' ELSE u.name END) AS actor_name
+                FROM history h JOIN users u ON u.id=h.actor LEFT JOIN logscan_display_names n ON n.user=u.id
+                WHERE h.id=? ORDER BY sequence''',(identity,))]
