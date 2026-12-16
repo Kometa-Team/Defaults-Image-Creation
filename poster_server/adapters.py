@@ -63,6 +63,11 @@ def template_matches(request, selected):
     original = request['template_snapshot']
     if fingerprint(original) != request['template_hash']:
         return False
+    frame = request.get('guided', {}).get('genre_frame')
+    if frame:
+        from .genre_frame import frame_identity
+        if frame != frame_identity():
+            return False
     if original == selected:
         return True
     # Old revisions included every web module in the hash. The known legacy

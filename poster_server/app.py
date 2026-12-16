@@ -392,9 +392,10 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         else:
             upload, details['background'] = guided.render_inputs(action, category, request.files, request.form.get('background', ''))
             metadata = dict(kind='default',template=selection,title=title,caption=caption)
+            keep_logo = upload is None and correcting and not reset
             try:
                 with ExitStack() as sources:
-                    if upload is None and correcting and not reset:
+                    if keep_logo:
                         try:
                             folder = store.directory(previous, prior_item['revision'])
                             with regular(folder, 'source').open('rb') as stream:
@@ -412,7 +413,9 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                             raise Invalid('The catalog logo is unavailable. Upload a transparent PNG instead.')
                         upload = FileStorage(sources.enter_context(logo.open('rb')), filename=logo.name)
                         details['logo_source'] = 'catalog'
-                    if action == 'replace' and category == 'genre' and details.get('logo_source') != 'catalog':
+                    if (action == 'replace' and category == 'genre' and details.get('logo_source') != 'catalog'
+                            and (not keep_logo or prior_intent.get('genre_frame'))):
+                        # Saved logos from before frame support may already include the bezel.
                         from .genre_frame import frame_identity
                         details['genre_frame'] = frame_identity()
                     identity = store.create(g.user,metadata,upload,previous,guided=details,
