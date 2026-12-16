@@ -37,9 +37,14 @@ def names(document):
     entries = document['key_names']
     if not isinstance(entries, dict):
         raise ValueError('Invalid English translation names')
-    resolved = {key.lower(): value.strip().upper() for key, value in entries.items()
-                if isinstance(value, str) and value.strip() and '<<' not in value and '>>' not in value}
-    if not resolved:
+    resolved = {}
+    for key, value in entries.items():
+        caption = value.strip().upper() if isinstance(value, str) else ''
+        if '<<' in caption or '>>' in caption or 'TRANSLATION NOT FOUND' in caption:
+            caption = ''
+        # Keep occupied keys even when their text cannot be rendered.
+        resolved[key.lower()] = caption
+    if not any(resolved.values()):
         raise ValueError('Missing English translation names')
     return resolved
 
@@ -66,7 +71,8 @@ class SyncedNames:
                     self.refresh()
                     self.available = True
                     self.refresh_at = monotonic() + 300
-                except (requests.RequestException, yaml.YAMLError, ValueError, KeyError, TypeError, OSError, RecursionError):
+                except (requests.RequestException, yaml.YAMLError, BulkError, ValueError, KeyError,
+                        TypeError, OSError, RecursionError):
                     self.available = False
                     self.refresh_at = monotonic() + 60
             if not self.available:

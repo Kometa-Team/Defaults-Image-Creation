@@ -394,9 +394,14 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             changed_caption = caption and caption != catalog_caption.strip().upper()
             if changed_caption and filename_action not in {'keep', 'new'}:
                 raise Invalid('The caption changed. Choose whether to keep the original filename or create a separate poster.')
+            new_filename = request.form.get('new_filename', '')
+            if filename_action == 'new' and not changed_caption:
+                raise Invalid('Change the caption before choosing a separate filename.')
+            if new_filename and filename_action != 'new':
+                raise Invalid('Choose a separate poster before entering a new filename.')
             if filename_action == 'new':
                 from .publication_plan import collision_key
-                destination = guided.new_poster_path(category, request.form.get('new_filename',''), path)
+                destination = guided.new_poster_path(category, new_filename, path)
                 if current(destination) is not None:
                     raise Invalid(f'{destination} already exists. Select it directly in Replace if you intend to replace it.')
                 if any(collision_key(mapped) == collision_key(destination)

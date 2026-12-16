@@ -276,6 +276,12 @@ def test_changed_caption_requires_filename_choice_and_checks_collisions(studio, 
 
     undecided = studio.create('replace', 'genre', key, caption='Monster', filename_action='', source=logo())
     assert undecided.status_code == 409 and b'The caption changed' in undecided.data
+    unchanged = studio.create('replace', 'genre', key, filename_action='new',
+                              new_filename='Another Poster.jpg', source=logo())
+    assert unchanged.status_code == 409 and b'Change the caption' in unchanged.data
+    wrong_extension = studio.create('replace', 'genre', key, caption='Monster', filename_action='new',
+                                    new_filename='Monster.webp', source=logo())
+    assert wrong_extension.status_code == 409 and b'no folders or other file extensions' in wrong_extension.data
     collision = studio.create('replace', 'genre', key, caption='Monster', filename_action='new',
                               new_filename='Monster.jpg', source=logo())
     assert collision.status_code == 409 and b'genre/Monster.jpg already exists' in collision.data
@@ -301,6 +307,33 @@ def test_changed_caption_requires_filename_choice_and_checks_collisions(studio, 
     assert studio.remote.default_files[path] == original and studio.remote.pr_writes == 0
 
 
+def test_existing_pr_with_legacy_filename_choice_still_reconciles(studio):
+    from poster_server.replacement import current
+
+    studio.remote.put(ACTION, image_bytes('JPEG', 'green'))
+    key = next(key for key, (_, path) in guided.catalog_targets('genre').items() if path == ACTION)
+    source = guided.catalog_logo('genre', key)
+    actor = studio.store.logscan_user({'id': '11', 'name': 'Contributor', 'maintainer': False})
+    intent = dict(action='replace', category='genre', destination=ACTION, previous=current(ACTION),
+                  proposed=False, background='')
+    with source.open('rb') as stream:
+        identity = studio.store.create(
+            actor, dict(kind='default', template=key, title='Action', caption='COMEDY'),
+            FileStorage(stream, filename=source.name), guided=intent,
+        )
+    path = f'/posters/submissions/{identity}'
+    studio.submit(path, render=True)
+    assert studio.decision(path).status_code == 302
+    assert b'confirm the filename before publishing' in studio.plan(identity).data
+    with patch.object(guided, 'validate_filename_choice'):
+        # Simulate a draft opened by the preceding deployment.
+        studio.confirm(studio.plan(identity))
+        studio.draft_and_restart()
+    studio.remote.default_files[ACTION] = studio.remote.files[ACTION]
+    merged = studio.merge()
+    assert merged['state'] == 'published' and merged['verified_head'] == MERGE
+
+
 def test_custom_caption_requires_synced_translation(studio, monkeypatch):
     from poster_server import caption_policy
 
@@ -322,9 +355,15 @@ def test_custom_caption_requires_synced_translation(studio, monkeypatch):
     assert b'key_names-&gt;adult_mega' in detail.data and b'Adult Mega' in detail.data
     assert b'href="https://translations.kometa.wiki/"' in detail.data
     status_url = saved.location + '/1/caption-status'
-    assert studio.author.get(status_url, base_url=ORIGIN).json == {
-        'state': 'missing', 'key': 'key_names->adult_mega', 'value': 'Adult Mega',
-    }
+    response = studio.author.get(status_url, base_url=ORIGIN)
+    assert response.json == {'state': 'missing', 'key': 'key_names->adult_mega', 'value': 'Adult Mega'}
+    assert response.headers['Cache-Control'] == 'no-store'
+    other = studio.author.application.test_client()
+    other.set_cookie('session', 'other')
+    with patch.object(LogscanIdentity, 'actor', return_value=(
+        200, {'id': '33', 'name': 'Other contributor', 'maintainer': False},
+    )):
+        assert other.get(status_url, base_url=ORIGIN).status_code == 403
     identity = studio.submit(saved.location, render=True)
     assert studio.store.item(identity)['request']['caption'] == 'ADULT MEGA'
     assert studio.decision(saved.location).status_code == 302

@@ -54,9 +54,11 @@ def canonical_path(path, category):
 
 def new_poster_path(category, filename, original):
     filename = unicodedata.normalize('NFC', filename.strip())
-    stem = filename[:-4] if filename.lower().endswith('.jpg') else filename
+    has_jpg = filename.lower().endswith('.jpg')
+    stem = filename[:-4] if has_jpg else filename
     if (not 1 <= len(stem) <= 120 or stem.startswith('.') or stem.endswith(('.', ' '))
             or re.search(r'[<>:"/\\|?*\x00-\x1f]', stem)
+            or (not has_jpg and PurePosixPath(filename).suffix)
             or stem.lower().endswith(('.jpg', '.jpeg', '.png'))):
         raise Invalid('Enter a poster filename such as Monster.jpg (no folders or other file extensions)')
     stem = re.sub(r'(^|[\s(-])([^\W\d_])', lambda part: part[1] + part[2].upper(), stem)

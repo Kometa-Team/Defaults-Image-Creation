@@ -41,12 +41,13 @@ def test_synced_resource_is_cached_and_conditionally_revalidated(monkeypatch):
     response.raw = BytesIO(b'key_names: {comedy: Comedy, title: "<<unresolved>>"}')
     updated.raw = BytesIO(b'key_names: {comedy: Comedy, adult_mega: Adult Mega}')
     with patch.object(requests.Session, 'get', side_effect=[response, unchanged, updated]) as fetch:
-        assert cache() == {'comedy': 'COMEDY'}
+        captions = {'comedy': 'COMEDY', 'title': ''}
+        assert cache() == captions
         now += 299
-        assert cache() == {'comedy': 'COMEDY'}
+        assert cache() == captions
         assert fetch.call_count == 1
         now += 1
-        assert cache() == {'comedy': 'COMEDY'}
+        assert cache() == captions
         assert fetch.call_args.kwargs['headers'] == {'If-None-Match': '"original"'}
         now += 300
         assert cache()['adult_mega'] == 'ADULT MEGA'
@@ -54,6 +55,7 @@ def test_synced_resource_is_cached_and_conditionally_revalidated(monkeypatch):
 
 
 def test_suggested_key_preserves_existing_translation():
-    issue = caption_policy.missing_translation('ADULT MEGA', {'adult_mega'})
+    names = caption_policy.names({'key_names': {'adult_mega': '<<placeholder>>', 'comedy': 'Comedy'}})
+    issue = caption_policy.missing_translation('ADULT MEGA', names)
     assert issue.key.startswith('key_names->adult_mega_')
     assert issue.value == 'Adult Mega'
