@@ -14,7 +14,7 @@ import sys
 import time
 from urllib.parse import urlencode
 
-from flask import Flask, abort, g, redirect, render_template, request, send_file, session, url_for
+from flask import Flask, abort, g, jsonify, redirect, render_template, request, send_file, session, url_for
 from itsdangerous import BadData, URLSafeTimedSerializer
 from werkzeug.security import check_password_hash, generate_password_hash
 from werkzeug.datastructures import FileStorage
@@ -28,7 +28,7 @@ from create_people_posters.people_process import run_process
 from .adapters import ROOT, choices
 from .logscan_identity import LogscanIdentity
 from .storage import Store, Invalid, MAX_UPLOAD
-from .caption_policy import MissingTranslation, WEBLATE, validate_caption
+from .caption_policy import MissingTranslation, TranslationUnavailable, WEBLATE, validate_caption
 
 
 LOGGER = logging.getLogger(__name__)
@@ -45,7 +45,6 @@ PREVIEW_FAILURES = {
 def process(store, identity):
     item = store.item(identity)
     revision = item['revision']
-    validate_caption(item['request'])
     store.claim(identity,revision)
     folder = store.directory(identity,revision)
     # No dotenv, Python injection variables, credentials, model settings or
@@ -201,13 +200,13 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                     500:'The request could not be completed. Contact the maintainer.'}
         return render_template('error.html',message=messages[error.code]),error.code
 
-    def accessible(identity, revision=None):
+    def accessible(identity, revision=None, *, inspect=True):
         item = store.item(identity,revision)
         if authority and item['request']['kind'] != 'default':
             abort(404)
         if g.user['role'] != 'maintainer' and item['owner'] != g.user['id']:
             abort(403)
-        return store.inspect(identity,revision)
+        return store.inspect(identity,revision) if inspect else item
 
     @app.route('/login',methods=['GET','POST'])
     def login():
@@ -502,8 +501,26 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             dependency = DEFINITION_REQUIRED
         elif intent.get('action') == 'delete':
             dependency = deletion_dependency(intent['destination'])
+        receipt = store.publication_receipt(identity,item['revision'])
+        issue = caption_issue(item['request']) if not receipt or receipt['state'] != 'published' else None
         return render_template('detail.html',item=item,history=store.history(identity), intent=intent,
-                               dependency=dependency, receipt=store.publication_receipt(identity,item['revision']))
+                               dependency=dependency, receipt=receipt, translation_issue=issue, weblate=WEBLATE)
+
+    def caption_issue(submission):
+        try:
+            validate_caption(submission)
+        except MissingTranslation as error:
+            return dict(state='missing', key=error.key, value=error.value)
+        except TranslationUnavailable as error:
+            return dict(state='unavailable', message=str(error))
+        except Invalid as error:
+            return dict(state='invalid', message=str(error))
+        return None
+
+    @app.get('/submissions/<identity>/<int:revision>/caption-status')
+    def caption_status(identity, revision):
+        item = accessible(identity, revision, inspect=False)
+        return jsonify(caption_issue(item['request']) or {'state': 'ready'})
 
     @app.post('/submissions/<identity>/process')
     def generate(identity):

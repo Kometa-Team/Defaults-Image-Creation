@@ -269,33 +269,32 @@ def test_custom_caption_requires_synced_translation(studio, monkeypatch):
     path = 'genre/Adult Cartoon.jpg'
     studio.remote.put(path, image_bytes('JPEG', 'green'))
     key = next(key for key, (_, destination) in guided.catalog_targets('genre').items() if destination == path)
-    names = set()
+    names = {}
 
-    def synced_names(window):
+    def synced_names():
         if names is None:
             raise caption_policy.TranslationUnavailable('Could not check the synced English translations. Try again shortly.')
         return names
 
     monkeypatch.setattr(caption_policy, 'synced_names', synced_names)
-    rejected = studio.create('replace', 'genre', key, caption='Adult mega', source=logo())
-    assert rejected.status_code == 409
-    assert b'TRANSLATION NOT FOUND' in rejected.data and b'ADULT MEGA' in rejected.data
-    assert b'href="https://translations.kometa.wiki/"' in rejected.data
-    assert studio.store.list(studio.store.logscan_user(
-        {'id': '11', 'name': 'Contributor', 'maintainer': False})) == []
-
-    # Once Weblate syncs the name, the same input can move forward without a Studio update.
-    names = {'ADULT MEGA'}
     saved = studio.create('replace', 'genre', key, caption='Adult mega', source=logo())
     assert saved.status_code == 302
+    detail = studio.author.get(saved.location, base_url=ORIGIN)
+    assert b'TRANSLATION NOT FOUND' in detail.data
+    assert b'key_names.adult_mega' in detail.data and b'ADULT MEGA' in detail.data
+    assert b'href="https://translations.kometa.wiki/"' in detail.data
+    status_url = saved.location + '/1/caption-status'
+    assert studio.author.get(status_url, base_url=ORIGIN).json == {
+        'state': 'missing', 'key': 'key_names.adult_mega', 'value': 'ADULT MEGA',
+    }
     identity = studio.submit(saved.location, render=True)
     assert studio.store.item(identity)['request']['caption'] == 'ADULT MEGA'
-
-    names = set()
-    blocked = studio.decision(saved.location)
-    assert blocked.status_code == 409 and b'TRANSLATION NOT FOUND' in blocked.data
-    names = {'ADULT MEGA'}
     assert studio.decision(saved.location).status_code == 302
+    blocked = studio.plan(identity)
+    assert b'TRANSLATION NOT FOUND' in blocked.data
+
+    names = {'adult_mega': 'ADULT MEGA'}
+    assert studio.author.get(status_url, base_url=ORIGIN).json == {'state': 'ready'}
     studio.confirm(studio.plan(identity))
 
     names = None
@@ -304,7 +303,7 @@ def test_custom_caption_requires_synced_translation(studio, monkeypatch):
     assert receipt['state'] == 'publishing'
     assert (studio.remote.pr_writes, studio.remote.ref_writes) == (0, 0)
 
-    names = {'ADULT MEGA'}
+    names = {'adult_mega': 'ADULT MEGA'}
     studio.due()
     studio.draft_and_restart()
     names = None

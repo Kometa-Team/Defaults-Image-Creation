@@ -19,23 +19,41 @@ def test_unusable_synced_resource_is_a_retryable_lookup_failure(status, data):
     response = requests.Response()
     response.status_code = status
     response.raw = BytesIO(data)
+    cache = caption_policy.SyncedNames()
     with patch.object(requests.Session, 'get', return_value=response) as fetch:
-        with pytest.raises(caption_policy.TranslationUnavailable, match='Try again shortly'):
-            caption_policy.synced_names(1000)
+        for _ in range(2):
+            with pytest.raises(caption_policy.TranslationUnavailable, match='Try again shortly'):
+                cache()
     fetch.assert_called_once_with(
-        caption_policy.SYNCED_ENGLISH, timeout=(3, 5), stream=True, allow_redirects=False,
+        caption_policy.SYNCED_ENGLISH, headers={}, timeout=(3, 5), stream=True, allow_redirects=False,
     )
 
 
-def test_synced_resource_names_are_cached_for_the_current_window():
-    response = requests.Response()
-    response.status_code = 200
+def test_synced_resource_is_cached_and_conditionally_revalidated(monkeypatch):
+    now = 10
+    monkeypatch.setattr(caption_policy, 'monotonic', lambda: now)
+    cache = caption_policy.SyncedNames()
+    response, unchanged, updated = (requests.Response() for _ in range(3))
+    response.status_code = updated.status_code = 200
+    unchanged.status_code = 304
+    unchanged.raw = BytesIO()
+    response.headers['ETag'] = '"original"'
     response.raw = BytesIO(b'key_names: {comedy: Comedy, title: "<<unresolved>>"}')
-    caption_policy.synced_names.cache_clear()
-    try:
-        with patch.object(requests.Session, 'get', return_value=response) as fetch:
-            assert caption_policy.synced_names(1000) == {'COMEDY'}
-            assert caption_policy.synced_names(1000) == {'COMEDY'}
+    updated.raw = BytesIO(b'key_names: {comedy: Comedy, adult_mega: Adult Mega}')
+    with patch.object(requests.Session, 'get', side_effect=[response, unchanged, updated]) as fetch:
+        assert cache() == {'comedy': 'COMEDY'}
+        now += 299
+        assert cache() == {'comedy': 'COMEDY'}
         assert fetch.call_count == 1
-    finally:
-        caption_policy.synced_names.cache_clear()
+        now += 1
+        assert cache() == {'comedy': 'COMEDY'}
+        assert fetch.call_args.kwargs['headers'] == {'If-None-Match': '"original"'}
+        now += 300
+        assert cache()['adult_mega'] == 'ADULT MEGA'
+        assert fetch.call_count == 3
+
+
+def test_suggested_key_preserves_existing_translation():
+    issue = caption_policy.missing_translation('ADULT MEGA', {'adult_mega'})
+    assert issue.key.startswith('key_names.adult_mega_')
+    assert issue.value == 'ADULT MEGA'

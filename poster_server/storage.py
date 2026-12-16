@@ -238,8 +238,6 @@ class Store:
                        source_hash=hashlib.sha256(raw).hexdigest())
         if guided:
             request['guided'] = guided
-        from .caption_policy import validate_caption
-        validate_caption(request)
         return self._save_revision(user, request, raw, identity, expected_revision=expected_revision)
 
     def create_deletion(self, user, guided, raw, identity=None):
@@ -367,9 +365,6 @@ class Store:
             status = decision
         else:
             raise Invalid('Unsupported decision')
-        if decision in {'submit', 'approved'}:
-            from .caption_policy import validate_caption
-            validate_caption(item['request'])
         if len(reason) > 1000:
             raise Invalid('Keep the explanation under 1000 characters')
         with self.db() as db:

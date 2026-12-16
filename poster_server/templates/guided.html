@@ -13,9 +13,10 @@
 <h2>Choose an English category</h2>
 <div class="actions">
   {% for key,policy in categories.items() %}
-  <a class="button" href="{{ url_for('new', revise=previous, action=action, category=key) }}">{{ policy.name }}</a>
+  <a class="button" data-category-loading href="{{ url_for('new', revise=previous, action=action, category=key) }}">{{ policy.name }}<span class="preview-spinner" aria-hidden="true" hidden></span></a>
   {% endfor %}
 </div>
+<p class="small muted" role="status" data-category-status></p>
 {% else %}
 {% set policy = categories[category] %}
 <a class="back" href="{{ url_for('new', revise=previous, action=action) }}">Choose another category</a>

@@ -9,6 +9,23 @@
 </p>
 {% endif %}
 {% if dependency %}<p class="notice">{{ dependency }}</p>{% endif %}
+{% if translation_issue %}
+<section class="notice translation-notice" aria-label="Translation status"{% if translation_issue.state in ('missing', 'unavailable') %}
+         data-caption-status="{{ url_for('caption_status', identity=item.id, revision=item.revision) }}"{% endif %}>
+  <p role="status" data-translation-message>{{ 'TRANSLATION NOT FOUND' if translation_issue.state == 'missing' else translation_issue.message }}</p>
+  <div data-translation-fields{% if translation_issue.state != 'missing' %} hidden{% endif %}>
+    <p>Enter this key and value in Kometa Weblate’s English Defaults resource.</p>
+    <dl>
+      <dt>Key</dt><dd><code data-translation-key>{{ translation_issue.key }}</code></dd>
+      <dt>English value</dt><dd><code data-translation-value>{{ translation_issue.value }}</code></dd>
+    </dl>
+    <p><a href="{{ weblate }}" target="_blank" rel="noopener noreferrer">Open Kometa Weblate</a></p>
+  </div>
+  {% if translation_issue.state != 'invalid' %}
+  <p data-translation-pending>Keep editing and previewing this poster. Studio checks for the synced translation while this page is open. Publication waits until the caption is verified.</p>
+  {% endif %}
+</section>
+{% endif %}
 {% if item.status == 'stale' %}<p class="notice">Source, artifact, request or template changed. This revision is no longer approved or eligible for review. Create a new revision.</p>{% endif %}<div class="split">
 <section class="panel preview">
 {% set comparing = intent.action == 'replace' and intent.previous %}
