@@ -81,6 +81,7 @@ def new_genre_path(caption, original):
         destination = new_poster_path('genre', stem + '.jpg', original)
     except Invalid:
         raise Invalid('Use a Genre caption that can form a distinct JPEG filename.') from None
+    destination = unicodedata.normalize('NFC', destination)
     if genre_caption(destination) != caption:
         raise Invalid('Use a Genre caption that can form a JPEG filename with the same lettering.')
     return destination

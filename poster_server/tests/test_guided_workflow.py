@@ -296,6 +296,7 @@ def test_genre_filename_follows_caption_and_checks_collisions(studio, monkeypatc
     assert accented_request['caption'] == 'CAF\u00c9 STRA\u1e9eE'
     assert accented_request['guided']['destination'] == 'genre/CAF\u00c9 STRA\u1e9eE.jpg'
     guided.validate_filename_choice(accented_request)
+    assert guided.new_genre_path('\u03aa\u0301\u03a1\u0399\u03a3', path) == 'genre/\u03aa\u0301\u03c1\u03b9\u03c2.jpg'
 
     draft = studio.create('replace', 'genre', key, caption='studio monster',
                           new_filename='Ignored Name.jpg', source=logo())

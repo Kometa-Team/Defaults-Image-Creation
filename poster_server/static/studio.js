@@ -161,7 +161,7 @@ for (const form of document.querySelectorAll('[data-replace-form]')) {
         if (genreDestination) {
             const {originalCaption, originalPath} = genreDestination.dataset;
             const uppercase = text.toUpperCase().normalize('NFC');
-            const lowercase = uppercase.toLowerCase();
+            const lowercase = uppercase.toLowerCase().normalize('NFC');
             const stem = lowercase.toUpperCase().normalize('NFC') === uppercase
                 ? lowercase.replace(/(^|[\s(-])[\p{L}\p{Nl}\p{No}]/gu, match => match.toUpperCase()).normalize('NFC')
                 : uppercase;
