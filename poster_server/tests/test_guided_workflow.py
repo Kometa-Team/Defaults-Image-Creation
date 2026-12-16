@@ -62,6 +62,7 @@ class Studio:
         page = self.author.get(endpoint,base_url=ORIGIN)
         if action == 'replace':
             data['published_blob'] = field(page,'published_blob')
+            data.setdefault('filename_action', 'keep')
         return self.author.post(endpoint,base_url=ORIGIN,data=dict(csrf=field(page,'csrf'),selection=selection,**data))
 
     def submit(self, path, *, render=False):
@@ -221,7 +222,8 @@ def test_corrected_replacement_keeps_logo_and_rejects_stale_form(studio):
     form = studio.author.get(linked.location,base_url=ORIGIN)
     assert b'Save corrected revision' in form.data and b'value="#445566"' in form.data
     payload = dict(csrf=field(form,'csrf'),selection=key,published_blob=field(form,'published_blob'),
-                   expected_revision=field(form,'expected_revision'),caption='dRaMa',background='#AABBCC')
+                   expected_revision=field(form,'expected_revision'),caption='dRaMa',background='#AABBCC',
+                   filename_action='keep')
     saved = studio.author.post(linked.location,base_url=ORIGIN,data=payload)
     assert saved.location == created.location
     new = studio.store.item(identity)
@@ -261,6 +263,42 @@ def test_corrected_replacement_keeps_logo_and_rejects_stale_form(studio):
     assert item['revision'] == 4 and item['request']['guided']['logo_source'] == 'catalog'
     assert 'genre_frame' not in item['request']['guided']
     assert item['source_hash'] == hashlib.sha256(guided.catalog_logo('genre', key).read_bytes()).hexdigest()
+
+
+def test_changed_caption_requires_filename_choice_and_checks_collisions(studio, monkeypatch):
+    path = 'genre/Adult Cartoon.jpg'
+    monster = 'genre/Monster.jpg'
+    studio.remote.put(path, image_bytes('JPEG', 'green'))
+    original = studio.remote.default_files[path]
+    studio.remote.put(monster, image_bytes('JPEG', 'red'))
+    key = next(key for key, (_, destination) in guided.catalog_targets('genre').items() if destination == path)
+    monkeypatch.setattr('poster_server.caption_policy.synced_names', lambda: {'monster': 'MONSTER'})
+
+    undecided = studio.create('replace', 'genre', key, caption='Monster', filename_action='', source=logo())
+    assert undecided.status_code == 409 and b'The caption changed' in undecided.data
+    collision = studio.create('replace', 'genre', key, caption='Monster', filename_action='new',
+                              new_filename='Monster.jpg', source=logo())
+    assert collision.status_code == 409 and b'genre/Monster.jpg already exists' in collision.data
+    alias = studio.create('replace', 'genre', key, caption='Monster', filename_action='new',
+                          new_filename='MONSTER.jpg', source=logo())
+    assert alias.status_code == 409 and b'collision' in alias.data
+
+    draft = studio.create('replace', 'genre', key, caption='Monster', filename_action='new',
+                          new_filename='studio monster.jpg', source=logo())
+    assert draft.status_code == 302, draft.text
+    identity = draft.location.rsplit('/', 1)[1]
+    item = studio.store.item(identity)
+    assert item['request']['caption'] == 'MONSTER'
+    intent = item['request']['guided']
+    assert intent['destination'] == 'genre/Studio Monster.jpg'
+    assert intent['previous'] is None and intent['reference']['blob'] == original and intent['proposed']
+    assert studio.remote.default_files[path] == original and studio.remote.pr_writes == 0
+    detail = studio.author.get(draft.location, base_url=ORIGIN)
+    assert b'The published <code>genre/Adult Cartoon.jpg</code> stays in place.' in detail.data
+    assert studio.submit(draft.location, render=True) == identity
+    assert studio.decision(draft.location).status_code == 302
+    assert guided.DEFINITION_REQUIRED.encode() in studio.plan(identity).data
+    assert studio.remote.default_files[path] == original and studio.remote.pr_writes == 0
 
 
 def test_custom_caption_requires_synced_translation(studio, monkeypatch):

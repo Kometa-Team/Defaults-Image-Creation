@@ -143,3 +143,73 @@ for (const notice of document.querySelectorAll('[data-caption-status]')) {
         }
     }, 60_000);
 }
+
+for (const form of document.querySelectorAll('[data-replace-form]')) {
+    const caption = form.elements.caption;
+    const choice = form.querySelector('[data-filename-choice]');
+    const action = form.elements.filename_action;
+    const filename = form.elements.new_filename;
+    const reset = form.querySelector('[data-replace-reset]');
+    const save = form.querySelector('button[type="submit"], .actions button');
+    const status = form.querySelector('[data-replace-status]');
+    let suggestion = '';
+    let lastCaption = caption.value.trim().toUpperCase();
+
+    function updateFilename() {
+        const text = caption.value.trim();
+        const changed = text && text.toUpperCase() !== choice.dataset.originalCaption.trim().toUpperCase();
+        choice.hidden = !changed;
+        action.disabled = !changed;
+        action.required = Boolean(changed);
+        const adding = changed && action.value === 'new';
+        filename.disabled = !adding;
+        filename.required = Boolean(adding);
+        for (const node of choice.querySelectorAll('[data-new-filename]')) node.hidden = !adding;
+        choice.querySelector('[data-keep-filename]').hidden = action.value !== 'keep';
+
+        const title = text.toLowerCase().replace(/(^|[\s(-])\p{L}/gu, match => match.toUpperCase());
+        const stem = choice.dataset.originalPath.split('/').pop().replace(/\s*\([^()]+\)\.jpg$|\.jpg$/i, '');
+        const next = choice.dataset.category === 'playlist' ? `${stem} (${title}).jpg` : `${title}.jpg`;
+        if (adding && (!filename.value || filename.value === suggestion)) {
+            filename.value = next;
+            suggestion = next;
+        }
+    }
+
+    function busy(control, message, event) {
+        if (form.hasAttribute('aria-busy')) {
+            event.preventDefault();
+            return;
+        }
+        form.setAttribute('aria-busy', 'true');
+        control.querySelector('.preview-spinner').hidden = false;
+        save.disabled = true;
+        status.textContent = message;
+    }
+
+    function updateCaptionChoice() {
+        const value = caption.value.trim().toUpperCase();
+        if (value !== lastCaption) {
+            action.value = '';
+            lastCaption = value;
+        }
+        updateFilename();
+    }
+
+    caption.addEventListener('input', updateCaptionChoice);
+    caption.addEventListener('change', updateCaptionChoice);
+    action.addEventListener('change', updateFilename);
+    form.addEventListener('submit', event => busy(save, 'Saving draft…', event));
+    reset.addEventListener('click', event => {
+        if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+        busy(reset, 'Restoring original settings…', event);
+    });
+    window.addEventListener('pageshow', () => {
+        form.removeAttribute('aria-busy');
+        for (const control of [save, reset]) control.querySelector('.preview-spinner').hidden = true;
+        save.disabled = false;
+        status.textContent = '';
+        updateFilename();
+    });
+    updateFilename();
+}

@@ -52,6 +52,30 @@ def canonical_path(path, category):
     return path
 
 
+def new_poster_path(category, filename, original):
+    filename = unicodedata.normalize('NFC', filename.strip())
+    stem = filename[:-4] if filename.lower().endswith('.jpg') else filename
+    if (not 1 <= len(stem) <= 120 or stem.startswith('.') or stem.endswith(('.', ' '))
+            or re.search(r'[<>:"/\\|?*\x00-\x1f]', stem)
+            or stem.lower().endswith(('.jpg', '.jpeg', '.png'))):
+        raise Invalid('Enter a poster filename such as Monster.jpg (no folders or other file extensions)')
+    stem = re.sub(r'(^|[\s(-])([^\W\d_])', lambda part: part[1] + part[2].upper(), stem)
+    path = canonical_path(f'{category}/{stem}.jpg', category)
+    if collision_key(path) == collision_key(original):
+        raise Invalid('Choose a different filename or explicitly keep the original filename')
+    return path
+
+
+def validate_filename_choice(request):
+    intent = request.get('guided', {})
+    caption = request.get('caption')
+    if intent.get('action') != 'replace' or not caption or intent.get('filename_action') in {'keep', 'new'}:
+        return
+    _, original, _ = replacement_defaults(intent['category'], request['template'])
+    if caption.strip().upper() != original.strip().upper():
+        raise Invalid('The caption changed. Create a corrected revision and confirm the filename before publishing.')
+
+
 @lru_cache(maxsize=2)
 def catalog_targets(category):
     return {row.id: (row.data['display_name'], path)

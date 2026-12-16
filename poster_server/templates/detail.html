@@ -9,6 +9,11 @@
 </p>
 {% endif %}
 {% if dependency %}<p class="notice">{{ dependency }}</p>{% endif %}
+{% if intent.reference %}
+<p class="notice">Separate poster at <code>{{ intent.destination }}</code>. The published <code>{{ intent.reference.path }}</code> stays in place.</p>
+{% elif intent.filename_action == 'keep' %}
+<p class="notice">This caption change uses the original filename <code>{{ intent.destination }}</code>.</p>
+{% endif %}
 {% if translation_issue %}
 <section class="notice translation-notice" aria-label="Translation status"{% if translation_issue.state in ('missing', 'unavailable') %}
          data-caption-status="{{ url_for('caption_status', identity=item.id, revision=item.revision) }}"{% endif %}>
@@ -28,7 +33,7 @@
 {% endif %}
 {% if item.status == 'stale' %}<p class="notice">Source, artifact, request or template changed. This revision is no longer approved or eligible for review. Create a new revision.</p>{% endif %}<div class="split">
 <section class="panel preview">
-{% set comparing = intent.action == 'replace' and intent.previous %}
+{% set comparing = intent.action == 'replace' and (intent.previous or intent.reference) %}
 {% set show_artifact = item.artifact and item.status not in ('stale','failed','processing') %}
 <div class="{{ 'poster-comparison' if comparing else '' }}">
   {% if comparing %}
@@ -37,7 +42,7 @@
     <a href="{{ current_url }}" data-source-dialog="source-preview" data-preview-title="Current artwork">
       <img src="{{ current_url }}" alt="Current artwork">
     </a>
-    <figcaption>Current artwork</figcaption>
+    <figcaption>{{ 'Reference artwork' if intent.reference else 'Current artwork' }}</figcaption>
   </figure>
   {% endif %}
   <figure>

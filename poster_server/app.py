@@ -353,7 +353,7 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         if action != 'delete' and category == 'playlist':
             fields.add('background')
         if action == 'replace':
-            fields.update(('published_blob', 'background', 'caption'))
+            fields.update(('published_blob', 'background', 'caption', 'filename_action', 'new_filename'))
         correcting = bool(previous and action == 'replace' and prior_intent.get('action') == 'replace'
                           and prior_request['template'] == selection)
         if correcting:
@@ -388,6 +388,26 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         if action == 'delete' and observed is None:
             raise Invalid('The selected poster is no longer published. Review the current inventory.')
         details = dict(action=action,category=category,destination=path,previous=observed,proposed=proposed)
+        if action == 'replace':
+            _, catalog_caption, _ = guided.replacement_defaults(category, selection)
+            filename_action = request.form.get('filename_action', '')
+            changed_caption = caption and caption != catalog_caption.strip().upper()
+            if changed_caption and filename_action not in {'keep', 'new'}:
+                raise Invalid('The caption changed. Choose whether to keep the original filename or create a separate poster.')
+            if filename_action == 'new':
+                from .publication_plan import collision_key
+                destination = guided.new_poster_path(category, request.form.get('new_filename',''), path)
+                if current(destination) is not None:
+                    raise Invalid(f'{destination} already exists. Select it directly in Replace if you intend to replace it.')
+                if any(collision_key(mapped) == collision_key(destination)
+                       for _, mapped in guided.catalog_targets(category).values()):
+                    raise Invalid(f'{destination} already has a catalog mapping. Choose that mapping in New.')
+                details.update(destination=destination, previous=None, reference=observed, proposed=True,
+                               filename_action='new')
+                # Proposed Genre renders use the reviewed caption as their title.
+                title = caption or catalog_caption
+            elif changed_caption:
+                details['filename_action'] = 'keep'
         if action == 'delete':
             details['reason'] = reason
             identity = store.create_deletion(g.user,details,image_from(observed),previous)
@@ -438,15 +458,22 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             if selected is None:
                 abort(404, description='Published poster is unavailable for replacement.')
             color, caption, _ = guided.replacement_defaults(category, key)
+            original_caption = caption
+            filename_action, new_filename = '', ''
             correcting = (prior_request.get('template') == key
                           and prior_request.get('guided', {}).get('action') == 'replace')
             reset = request.args.get('reset') == '1'
             if correcting and not reset:
                 color = prior_request['guided']['background'] or color
                 caption = prior_request['caption'] or caption
+                filename_action = prior_request['guided'].get('filename_action', '')
+                if filename_action == 'new':
+                    new_filename = prior_request['guided']['destination'].rsplit('/', 1)[1]
             return render_template('replace.html', category=category, policy=guided.CATEGORIES[category],
                                    previous=previous, query=query, page=requested_page, selected=selected, color=color,
                                    caption=caption, captions=guided.PLAYLIST_CAPTIONS,
+                                   original_caption=original_caption, filename_action=filename_action,
+                                   new_filename=new_filename,
                                    correcting=correcting, revision=revision, reset=reset,
                                    catalog_logo=(not correcting or reset) and guided.catalog_logo(category, key) is not None)
         matches = [item for item in inventory
@@ -613,7 +640,8 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         if asset == 'source':
             name = 'source'
         elif asset == 'prior':
-            previous = item['request'].get('guided', {}).get('previous')
+            intent = item['request'].get('guided', {})
+            previous = intent.get('reference') or intent.get('previous')
             if not previous:
                 abort(404)
             from .replacement import image_from
