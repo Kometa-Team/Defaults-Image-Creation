@@ -464,10 +464,16 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                     original_paths = companion_paths(path)
                     details['reuse_companions'] = bool(details.get('logo_source') in {'catalog', 'published'}
                                                        and paths == original_paths)
-                    if details['reuse_companions'] and details['companions']['logo']:
-                        upload = FileStorage(BytesIO(companion_image(details['companions']['logo'])),
-                                             filename='published-logo.png')
-                        details['logo_source'] = 'published'
+                    if details['reuse_companions']:
+                        published_logo = details['companions']['logo']
+                        if keep_logo:
+                            from create_people_posters.github_inventory_core import blob_sha
+                            if ((published_logo and published_logo != blob_sha(raw))
+                                    or (not published_logo and details['logo_source'] == 'published')):
+                                raise Invalid('The published logo changed. Reset to the current artwork or upload an icon.')
+                        elif published_logo:
+                            upload = FileStorage(BytesIO(companion_image(published_logo)), filename='published-logo.png')
+                            details['logo_source'] = 'published'
                     if details['previous'] is None and any(details['companions'].values()):
                         if category != 'playlist' or not details['reuse_companions']:
                             raise Invalid('A logo or overlay already exists for this filename. Choose a different destination or replace the existing artwork.')

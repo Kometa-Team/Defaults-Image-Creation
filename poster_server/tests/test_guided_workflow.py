@@ -212,7 +212,21 @@ def test_color_only_preview_preserves_published_companions(studio):
     selection = next(key for key, (_, path) in guided.catalog_targets('genre').items() if path == ACTION)
     saved = studio.create('replace', 'genre', selection, background='#78485A')
     assert saved.status_code == 302, saved.text
-    identity = studio.submit(saved.location, render=True)
+    identity = saved.location.rsplit('/', 1)[1]
+    redirected = studio.author.get(f'/posters/new?revise={identity}', base_url=ORIGIN)
+    revision_url = redirected.location
+    revision_form = studio.author.get(revision_url, base_url=ORIGIN)
+    studio.remote.put(companions['logo'], logo(padding=20)[0].getvalue())
+    correction = studio.author.post(revision_url, base_url=ORIGIN, data={
+        'csrf': field(revision_form, 'csrf'), 'selection': selection, 'caption': 'ACTION',
+        'expected_revision': field(revision_form, 'expected_revision'),
+        'published_blob': field(revision_form, 'published_blob'), 'background': '#78485A',
+    })
+    assert correction.status_code == 409 and b'The published logo changed' in correction.data
+    assert studio.store.item(identity)['source_hash'] == hashlib.sha256(originals).hexdigest()
+    studio.remote.put(companions['logo'], originals)
+
+    studio.submit(saved.location, render=True)
     review = studio.reviewer.get(saved.location+'/destination', base_url=ORIGIN)
     assert review.data.count(b'Unchanged') == 3
     assert studio.reviewer.get(saved.location+'/1/logo', base_url=ORIGIN).data == originals
@@ -405,7 +419,10 @@ def test_existing_pr_with_legacy_filename_choice_still_reconciles(studio):
     actor = studio.store.logscan_user({'id': '11', 'name': 'Contributor', 'maintainer': False})
     intent = dict(action='replace', category='genre', destination=ACTION, previous=current(ACTION),
                   proposed=False, background='', filename_action='keep')
-    with source.open('rb') as stream:
+    from poster_server.adapters import template
+    old_template = template('default', key)
+    old_template['application']['adapters.py'] = '279e8c820fe885ab7368da3a66cf55260a77cb5bd998f82f209aad55f64d9bf8'
+    with patch('poster_server.storage.template', return_value=old_template), source.open('rb') as stream:
         identity = studio.store.create(
             actor, dict(kind='default', template=key, title='Action', caption='COMEDY'),
             FileStorage(stream, filename=source.name), guided=intent,

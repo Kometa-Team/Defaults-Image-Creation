@@ -342,7 +342,10 @@ def reconcile(github, lease, pr, branch, expected):
     for file in files:
         path = file['destination']
         if file.get('change') == 'unchanged':
-            matched = github.lookup(tree, path) == file['previous']['blob']
+            blob = file['previous']['blob']
+            matched = github.lookup(tree, path) == blob
+            if matched and 'sha256' in file:
+                matched = hashlib.sha256(github.contents(blob, file['size'])).hexdigest() == file['sha256']
         else:
             _, _, blob = expected[path]
             if blob is None:

@@ -6,6 +6,7 @@ async function loadStudioPage(url, options = {}) {
     loadingStudioPage = true;
     try {
         const response = await fetch(url, {...options, headers: {Accept: 'text/html'}});
+        if (!response.ok) throw new Error('Studio page unavailable');
         const target = new URL(response.url);
         if (target.origin !== window.location.origin) throw new Error('Unexpected Studio destination');
         const next = new DOMParser().parseFromString(await response.text(), 'text/html');
