@@ -264,10 +264,19 @@ def test_corrected_replacement_keeps_logo_and_rejects_stale_form(studio):
 
 
 def test_custom_caption_requires_synced_translation(studio, monkeypatch):
+    from poster_server import caption_policy
+
     path = 'genre/Adult Cartoon.jpg'
     studio.remote.put(path, image_bytes('JPEG', 'green'))
     key = next(key for key, (_, destination) in guided.catalog_targets('genre').items() if destination == path)
-    monkeypatch.setattr('poster_server.caption_policy.synced_names', lambda window: frozenset())
+    names = set()
+
+    def synced_names(window):
+        if names is None:
+            raise caption_policy.TranslationUnavailable('Could not check the synced English translations. Try again shortly.')
+        return names
+
+    monkeypatch.setattr(caption_policy, 'synced_names', synced_names)
     rejected = studio.create('replace', 'genre', key, caption='Adult mega', source=logo())
     assert rejected.status_code == 409
     assert b'TRANSLATION NOT FOUND' in rejected.data and b'ADULT MEGA' in rejected.data
@@ -276,11 +285,32 @@ def test_custom_caption_requires_synced_translation(studio, monkeypatch):
         {'id': '11', 'name': 'Contributor', 'maintainer': False})) == []
 
     # Once Weblate syncs the name, the same input can move forward without a Studio update.
-    monkeypatch.setattr('poster_server.caption_policy.synced_names', lambda window: frozenset({'ADULT MEGA'}))
+    names = {'ADULT MEGA'}
     saved = studio.create('replace', 'genre', key, caption='Adult mega', source=logo())
     assert saved.status_code == 302
     identity = studio.submit(saved.location, render=True)
     assert studio.store.item(identity)['request']['caption'] == 'ADULT MEGA'
+
+    names = set()
+    blocked = studio.decision(saved.location)
+    assert blocked.status_code == 409 and b'TRANSLATION NOT FOUND' in blocked.data
+    names = {'ADULT MEGA'}
+    assert studio.decision(saved.location).status_code == 302
+    studio.confirm(studio.plan(identity))
+
+    names = None
+    assert run_once(studio.store, studio.remote)
+    receipt, = receipts(studio.store)
+    assert receipt['state'] == 'publishing'
+    assert (studio.remote.pr_writes, studio.remote.ref_writes) == (0, 0)
+
+    names = {'ADULT MEGA'}
+    studio.due()
+    studio.draft_and_restart()
+    names = None
+    studio.remote.default_files[path] = studio.remote.files[path]
+    merged = studio.merge()
+    assert merged['state'] == 'published' and merged['verified_head'] == MERGE
 
 
 def test_framed_genre_preview_detects_changed_frame(studio):

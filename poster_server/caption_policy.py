@@ -22,12 +22,19 @@ class MissingTranslation(Invalid):
     pass
 
 
+class TranslationUnavailable(Invalid):
+    pass
+
+
 def names(document):
     entries = document['key_names']
-    if not isinstance(entries, dict) or not entries:
+    if not isinstance(entries, dict):
+        raise ValueError('Invalid English translation names')
+    resolved = frozenset(value.strip().upper() for value in entries.values()
+                         if isinstance(value, str) and value.strip() and '<<' not in value and '>>' not in value)
+    if not resolved:
         raise ValueError('Missing English translation names')
-    return frozenset(value.strip().upper() for value in entries.values()
-                     if isinstance(value, str) and value.strip() and '<<' not in value and '>>' not in value)
+    return resolved
 
 
 @lru_cache(maxsize=1)
@@ -50,8 +57,8 @@ def synced_names(cache_window):
                     if len(data) > MAX_RESOURCE_BYTES:
                         raise ValueError('English translation resource exceeds the size limit')
         return names(yaml.load(bytes(data), Loader=SafeLoader))
-    except (requests.RequestException, yaml.YAMLError, ValueError, KeyError, TypeError, OSError, RecursionError):
-        raise Invalid('Could not check the synced English translations. Try again shortly.') from None
+    except (requests.RequestException, yaml.YAMLError, BulkError, ValueError, KeyError, TypeError, OSError, RecursionError):
+        raise TranslationUnavailable('Could not check the synced English translations. Try again shortly.') from None
 
 
 def validate_caption(request):
@@ -70,6 +77,8 @@ def validate_caption(request):
     missing = f'TRANSLATION NOT FOUND for “{normalized}”. Add the English caption in Kometa Weblate and wait for it to sync.'
     if 'TRANSLATION NOT FOUND' in normalized or '<<' in normalized or '>>' in normalized:
         raise MissingTranslation(missing)
+    if caption != normalized:
+        raise Invalid('Create a corrected revision to render the caption in uppercase.')
     from .guided import PLAYLIST_CAPTIONS
     approved_playlist = intent.get('category') == 'playlist' and normalized in PLAYLIST_CAPTIONS
     if not approved_playlist and normalized not in bundled_names():
@@ -82,5 +91,3 @@ def validate_caption(request):
                 pass
         if normalized != official.strip().upper() and normalized not in synced_names(int(monotonic() // 300)):
             raise MissingTranslation(missing)
-    if caption != normalized:
-        raise Invalid('This revision contains lowercase caption text. Create a corrected revision to render it in uppercase.')

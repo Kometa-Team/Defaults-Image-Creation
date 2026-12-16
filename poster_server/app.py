@@ -45,6 +45,7 @@ PREVIEW_FAILURES = {
 def process(store, identity):
     item = store.item(identity)
     revision = item['revision']
+    validate_caption(item['request'])
     store.claim(identity,revision)
     folder = store.directory(identity,revision)
     # No dotenv, Python injection variables, credentials, model settings or
@@ -509,7 +510,6 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         item = accessible(identity)
         if item['owner'] != g.user['id']:
             abort(403)
-        validate_caption(item['request'])
         process(store,identity)
         return redirect(url_for('detail',identity=identity))
 

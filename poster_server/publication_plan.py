@@ -67,8 +67,6 @@ def approved_member(store, item):
     deleting = intent.get('action') == 'delete'
     if item['status'] != 'approved' or item['artifact'] != ('source' if deleting else 'poster.jpg'):
         raise Invalid('Current revision is not an approved JPEG')
-    from .caption_policy import validate_caption
-    validate_caption(item['request'])
     destination = destination_for(item)
     if intent.get('proposed') or deleting:
         from .guided import DEFINITION_REQUIRED, deletion_dependency
@@ -140,10 +138,13 @@ def preview(store, actor, selected=None, *, client=None):
     rows = {item['id']: item for item in store.list(actor, kind='default') if item['status'] == 'approved'}
     if selected is not None and (not selected or len(selected) != len(set(selected)) or set(selected) - rows.keys()):
         raise Invalid('Select current approved revisions and retry')
+    from .caption_policy import validate_caption
     excluded, members = [], []
     for identity in sorted(rows if selected is None else selected):
         try:
-            member = approved_member(store, store.inspect(identity))
+            item = store.inspect(identity)
+            member = approved_member(store, item)
+            validate_caption(item['request'])
         except Invalid as error:
             excluded.append(dict(id=identity, reason=str(error)))
             continue
