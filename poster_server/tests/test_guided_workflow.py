@@ -220,6 +220,23 @@ def test_corrected_replacement_keeps_logo_and_rejects_stale_form(studio):
     assert new['request']['caption'] == 'Corrected caption'
     assert studio.author.post(linked.location,base_url=ORIGIN,data=payload).status_code == 409
 
+    source = studio.store.directory(identity, 2) / 'source'
+    source.write_bytes(b'changed bytes')
+    fresh = studio.author.get(linked.location, base_url=ORIGIN)
+    payload.update(csrf=field(fresh, 'csrf'), expected_revision=field(fresh, 'expected_revision'))
+    blocked = studio.author.post(linked.location, base_url=ORIGIN, data=payload)
+    assert blocked.status_code == 409
+    assert b'The saved logo could not be verified' in blocked.data
+    source.unlink()
+    missing = studio.author.post(linked.location, base_url=ORIGIN, data=payload)
+    assert missing.status_code == 409
+    assert b'The saved logo could not be verified' in missing.data
+    assert studio.store.item(identity)['revision'] == 2
+
+    recovered = studio.author.post(linked.location, base_url=ORIGIN, data=dict(payload, source=logo()))
+    assert recovered.status_code == 302
+    assert studio.store.item(identity)['revision'] == 3
+
 
 def test_replace_gallery_caches_browsing_and_rechecks_selected_artwork(studio, monkeypatch):
     remote = studio.remote

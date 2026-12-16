@@ -394,9 +394,12 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             try:
                 with ExitStack() as sources:
                     if upload is None and correcting:
-                        source = regular(store.directory(previous,prior_item['revision']), 'source')
-                        stream = sources.enter_context(source.open('rb'))
-                        raw = stream.read(MAX_UPLOAD + 1)
+                        try:
+                            folder = store.directory(previous, prior_item['revision'])
+                            with regular(folder, 'source').open('rb') as stream:
+                                raw = stream.read(MAX_UPLOAD + 1)
+                        except (ValueError, OSError):
+                            raise Invalid('The saved logo could not be verified. Upload it again.') from None
                         if len(raw) > MAX_UPLOAD or hashlib.sha256(raw).hexdigest() != prior_item['source_hash']:
                             raise Invalid('The saved logo could not be verified. Upload it again.')
                         upload = FileStorage(BytesIO(raw), filename='previous-logo.png')
