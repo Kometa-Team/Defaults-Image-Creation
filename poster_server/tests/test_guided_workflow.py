@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 from PIL import Image, ImageDraw, PngImagePlugin
 import pytest
+from werkzeug.datastructures import FileStorage
 
 from poster_server import guided
 from poster_server.adapters import fingerprint, template_matches
@@ -207,6 +208,7 @@ def test_corrected_replacement_keeps_logo_and_rejects_stale_form(studio):
     old = studio.store.item(identity)
     detail = studio.author.get(created.location,base_url=ORIGIN)
     assert b'data-source-dialog="source-preview"' in detail.data
+    assert b'data-preview-status' in detail.data and b'data-preview-title="Current artwork"' in detail.data
     route = f'/posters/new?revise={identity}'
     linked = studio.author.get(route,base_url=ORIGIN)
     form = studio.author.get(linked.location,base_url=ORIGIN)
@@ -217,6 +219,7 @@ def test_corrected_replacement_keeps_logo_and_rejects_stale_form(studio):
     assert saved.location == created.location
     new = studio.store.item(identity)
     assert new['revision'] == 2 and new['source_hash'] == old['source_hash']
+    assert new['request']['guided']['genre_frame'] == old['request']['guided']['genre_frame']
     assert new['request']['caption'] == 'Corrected caption'
     assert studio.author.post(linked.location,base_url=ORIGIN,data=payload).status_code == 409
 
@@ -236,6 +239,87 @@ def test_corrected_replacement_keeps_logo_and_rejects_stale_form(studio):
     recovered = studio.author.post(linked.location, base_url=ORIGIN, data=dict(payload, source=logo()))
     assert recovered.status_code == 302
     assert studio.store.item(identity)['revision'] == 3
+
+    reset_url = linked.location + '&reset=1'
+    reset = studio.author.get(reset_url, base_url=ORIGIN)
+    color, caption, _ = guided.replacement_defaults('genre', key)
+    assert f'value="{color}"'.encode() in reset.data
+    assert f'value="{caption}"'.encode() in reset.data
+    assert studio.store.item(identity)['revision'] == 3
+    payload.update(csrf=field(reset,'csrf'), expected_revision=field(reset,'expected_revision'),
+                   caption=caption, background=color, published_blob=field(reset,'published_blob'))
+    restored = studio.author.post(reset_url, base_url=ORIGIN, data=payload)
+    assert restored.status_code == 302
+    item = studio.store.item(identity)
+    assert item['revision'] == 4 and item['request']['guided']['logo_source'] == 'catalog'
+    assert 'genre_frame' not in item['request']['guided']
+    assert item['source_hash'] == hashlib.sha256(guided.catalog_logo('genre', key).read_bytes()).hexdigest()
+
+
+def test_framed_genre_preview_detects_changed_frame(studio):
+    from poster_server.genre_frame import frame_identity
+
+    studio.remote.put(ACTION, image_bytes('JPEG', 'green'))
+    key = next(key for key, (_, destination) in guided.catalog_targets('genre').items() if destination == ACTION)
+    stream, name = logo()
+    source_hash = hashlib.sha256(stream.getvalue()).hexdigest()
+    response = studio.create('replace', 'genre', key, source=(stream, name))
+    assert response.status_code == 302, response.text
+    identity = studio.submit(response.location, render=True)
+    item = studio.store.inspect(identity)
+    assert item['source_hash'] == source_hash
+    assert item['request']['guided']['genre_frame'] == frame_identity()
+    changed_frame = dict(frame_identity(), artwork='0' * 64)
+    with patch('poster_server.genre_frame.frame_identity', return_value=changed_frame):
+        review = studio.reviewer.get(response.location + '/destination', base_url=ORIGIN)
+        assert review.status_code == 409
+        assert studio.store.item(identity)['status'] == 'stale'
+
+
+def test_correction_preserves_legacy_genre_logo_without_adding_a_frame(studio):
+    from poster_server.replacement import current
+
+    studio.remote.put(ACTION, image_bytes('JPEG', 'green'))
+    key = next(key for key, (_, destination) in guided.catalog_targets('genre').items() if destination == ACTION)
+    source = guided.catalog_logo('genre', key)
+    actor = studio.store.logscan_user({'id': '11', 'name': 'Contributor', 'maintainer': False})
+    intent = dict(action='replace', category='genre', destination=ACTION, previous=current(ACTION),
+                  proposed=False, background='')
+    with source.open('rb') as stream:
+        identity = studio.store.create(actor, dict(kind='default', template=key, title='Action'),
+                                       FileStorage(stream, filename=source.name), guided=intent)
+
+    redirect = studio.author.get(f'/posters/new?revise={identity}', base_url=ORIGIN)
+    form = studio.author.get(redirect.location, base_url=ORIGIN)
+    corrected = studio.author.post(redirect.location, base_url=ORIGIN, data={
+        'csrf': field(form, 'csrf'), 'selection': key, 'expected_revision': field(form, 'expected_revision'),
+        'published_blob': field(form, 'published_blob'), 'caption': 'ACTION MOVIES',
+    })
+    assert corrected.status_code == 302
+    item = studio.store.item(identity)
+    assert item['revision'] == 2 and 'genre_frame' not in item['request']['guided']
+    assert item['source_hash'] == hashlib.sha256(source.read_bytes()).hexdigest()
+
+
+@pytest.mark.parametrize('size', [(400, 20), (20, 400)])
+def test_genre_frame_preserves_tv_and_fits_white_icon(tmp_path, size):
+    from poster_server.genre_frame import FRAME, SCREEN, compose
+
+    source, target = tmp_path/'icon.png', tmp_path/'framed.png'
+    with Image.new('RGBA', (450, 450)) as image:
+        image.paste((20, 30, 70, 255), (20, 20, 20 + size[0], 20 + size[1]))
+        image.save(source)
+    compose(source, target, 1800)
+    with Image.open(FRAME) as reference, Image.open(target) as framed:
+        screen = framed.crop(SCREEN)
+        expected_frame = reference.convert('RGBA')
+        expected_frame.paste((0, 0, 0, 0), SCREEN)
+        actual_frame = framed.copy()
+        actual_frame.paste((0, 0, 0, 0), SCREEN)
+        assert actual_frame.tobytes() == expected_frame.tobytes()
+        left, top, right, bottom = screen.getchannel('A').getbbox()
+        assert min(left, top, screen.width-right, screen.height-bottom) == 42
+        assert screen.getpixel(((left+right)//2, (top+bottom)//2)) == (255,255,255,255)
 
 
 def test_replace_gallery_caches_browsing_and_rechecks_selected_artwork(studio, monkeypatch):
@@ -437,6 +521,15 @@ def test_legacy_review_template_accepts_unrelated_application_changes():
     request = {'template_snapshot':old,'template_hash':fingerprint(old)}
     assert template_matches(request,new)
     assert not template_matches(request,dict(new,version='changed renderer'))
+
+    before_frames = dict(old, application={
+        'adapters.py': 'e34c30566a3e9b533582b5385bc5ab90f1a72ca780c639adbcb7a6554276fe1b',
+        'worker.py': 'retained',
+    })
+    request = dict(template_snapshot=before_frames, template_hash=fingerprint(before_frames),
+                   guided={'action': 'replace', 'category': 'genre', 'background': '#445566'})
+    assert template_matches(request, new)
+    assert not template_matches(request, dict(new, version='changed renderer'))
 
 
 def test_expanded_generator_child_is_a_deletion_dependency(monkeypatch):

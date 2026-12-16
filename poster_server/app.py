@@ -320,6 +320,7 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         prior_intent = prior_request.get('guided', {})
         action = request.args.get('action')
         category = request.args.get('category')
+        reset = action == 'replace' and request.args.get('reset') == '1'
         if (action is not None and action not in guided.ACTIONS) or (
                 category is not None and (not action or category not in guided.CATEGORIES)):
             abort(404)
@@ -391,9 +392,10 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         else:
             upload, details['background'] = guided.render_inputs(action, category, request.files, request.form.get('background', ''))
             metadata = dict(kind='default',template=selection,title=title,caption=caption)
+            keep_logo = upload is None and correcting and not reset
             try:
                 with ExitStack() as sources:
-                    if upload is None and correcting:
+                    if keep_logo:
                         try:
                             folder = store.directory(previous, prior_item['revision'])
                             with regular(folder, 'source').open('rb') as stream:
@@ -411,6 +413,11 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                             raise Invalid('The catalog logo is unavailable. Upload a transparent PNG instead.')
                         upload = FileStorage(sources.enter_context(logo.open('rb')), filename=logo.name)
                         details['logo_source'] = 'catalog'
+                    if (action == 'replace' and category == 'genre' and details.get('logo_source') != 'catalog'
+                            and (not keep_logo or prior_intent.get('genre_frame'))):
+                        # Saved logos from before frame support may already include the bezel.
+                        from .genre_frame import frame_identity
+                        details['genre_frame'] = frame_identity()
                     identity = store.create(g.user,metadata,upload,previous,guided=details,
                                             expected_revision=expected_revision)
             except Invalid:
@@ -431,14 +438,15 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             color, caption, _ = guided.replacement_defaults(category, key)
             correcting = (prior_request.get('template') == key
                           and prior_request.get('guided', {}).get('action') == 'replace')
-            if correcting:
+            reset = request.args.get('reset') == '1'
+            if correcting and not reset:
                 color = prior_request['guided']['background'] or color
                 caption = prior_request['caption'] or caption
             return render_template('replace.html', category=category, policy=guided.CATEGORIES[category],
                                    previous=previous, query=query, page=requested_page, selected=selected, color=color,
                                    caption=caption, captions=guided.PLAYLIST_CAPTIONS,
-                                   correcting=correcting, revision=revision,
-                                   catalog_logo=not correcting and guided.catalog_logo(category, key) is not None)
+                                   correcting=correcting, revision=revision, reset=reset,
+                                   catalog_logo=(not correcting or reset) and guided.catalog_logo(category, key) is not None)
         matches = [item for item in inventory
                    if query.casefold() in (item['label'] + ' ' + item['path']).casefold()]
         page_size = 12

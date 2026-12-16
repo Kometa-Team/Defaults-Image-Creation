@@ -45,7 +45,28 @@ for (const link of document.querySelectorAll('[data-source-dialog]')) {
     link.addEventListener('click', event => {
         if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
         event.preventDefault();
-        dialog.querySelector('img').src = link.href;
+        const title = link.dataset.previewTitle || 'Artwork';
+        const image = dialog.querySelector('img');
+        dialog.querySelector('h2').textContent = title;
+        image.alt = title;
+        image.src = link.href;
         dialog.showModal();
+    });
+}
+
+for (const form of document.querySelectorAll('[data-generate-preview]')) {
+    const button = form.querySelector('button');
+    const status = form.querySelector('[data-preview-status]');
+    form.addEventListener('submit', event => {
+        if (button.disabled) {
+            event.preventDefault();
+            return;
+        }
+        status.hidden = false;
+        button.disabled = true;
+    });
+    window.addEventListener('pageshow', () => {
+        button.disabled = false;
+        status.hidden = true;
     });
 }
