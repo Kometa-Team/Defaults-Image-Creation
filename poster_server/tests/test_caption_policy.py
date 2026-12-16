@@ -55,5 +55,5 @@ def test_synced_resource_is_cached_and_conditionally_revalidated(monkeypatch):
 
 def test_suggested_key_preserves_existing_translation():
     issue = caption_policy.missing_translation('ADULT MEGA', {'adult_mega'})
-    assert issue.key.startswith('key_names.adult_mega_')
-    assert issue.value == 'ADULT MEGA'
+    assert issue.key.startswith('key_names->adult_mega_')
+    assert issue.value == 'Adult Mega'

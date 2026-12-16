@@ -104,7 +104,10 @@ def missing_translation(value, occupied):
         index += 1
         digest = hashlib.sha256(f'{value}:{index}'.encode()).hexdigest()[:10]
         key = f'{slug}_{digest}'
-    return MissingTranslation(f'key_names.{key}', value)
+    # Weblate's YAML editor uses an arrow between nested keys. The English
+    # source text follows title casing while Studio renders uppercase.
+    english = re.sub(r'(^|[\s(-])([^\W\d_])', lambda part: part[1] + part[2].upper(), value.lower())
+    return MissingTranslation(f'key_names->{key}', english)
 
 
 def validate_caption(request):

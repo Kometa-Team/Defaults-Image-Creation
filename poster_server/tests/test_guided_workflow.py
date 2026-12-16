@@ -319,11 +319,11 @@ def test_custom_caption_requires_synced_translation(studio, monkeypatch):
     assert saved.status_code == 302
     detail = studio.author.get(saved.location, base_url=ORIGIN)
     assert b'TRANSLATION NOT FOUND' in detail.data
-    assert b'key_names.adult_mega' in detail.data and b'ADULT MEGA' in detail.data
+    assert b'key_names-&gt;adult_mega' in detail.data and b'Adult Mega' in detail.data
     assert b'href="https://translations.kometa.wiki/"' in detail.data
     status_url = saved.location + '/1/caption-status'
     assert studio.author.get(status_url, base_url=ORIGIN).json == {
-        'state': 'missing', 'key': 'key_names.adult_mega', 'value': 'ADULT MEGA',
+        'state': 'missing', 'key': 'key_names->adult_mega', 'value': 'Adult Mega',
     }
     identity = studio.submit(saved.location, render=True)
     assert studio.store.item(identity)['request']['caption'] == 'ADULT MEGA'

@@ -19,10 +19,10 @@
          data-caption-status="{{ url_for('caption_status', identity=item.id, revision=item.revision) }}"{% endif %}>
   <p role="status" data-translation-message>{{ 'TRANSLATION NOT FOUND' if translation_issue.state == 'missing' else translation_issue.message }}</p>
   <div data-translation-fields{% if translation_issue.state != 'missing' %} hidden{% endif %}>
-    <p>Enter this key and value in Kometa Weblate’s English Defaults resource.</p>
+    <p>In Kometa Weblate, open Kometa / Defaults — English and enter these two fields.</p>
     <dl>
       <dt>Key</dt><dd><code data-translation-key>{{ translation_issue.key }}</code></dd>
-      <dt>English value</dt><dd><code data-translation-value>{{ translation_issue.value }}</code></dd>
+      <dt>English text</dt><dd><code data-translation-value>{{ translation_issue.value }}</code></dd>
     </dl>
     <p><a href="{{ weblate }}" target="_blank" rel="noopener noreferrer">Open Kometa Weblate</a></p>
   </div>
