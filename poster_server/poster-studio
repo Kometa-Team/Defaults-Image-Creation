@@ -11,6 +11,14 @@ COMPOSE=(docker compose -p poster-studio --env-file "$APP/.env" -f "$APP/poster_
 
 fail() { printf '%s\n' "$*" >&2; exit 1; }
 
+timed() {
+  local label="$1" started=$SECONDS
+  shift
+  printf '%s...\n' "$label"
+  "$@"
+  printf '%s finished in %ss.\n' "$label" "$((SECONDS - started))"
+}
+
 install_cli() {
   local source="$APP/poster_server/poster-studio" temp
   [[ -f $source && ! -L $source && ! -L $CLI ]] || fail 'Missing or unsafe management script.'
@@ -38,10 +46,14 @@ read_container() {
   fi
 }
 
-read_deployment() {
+check_deployment() {
   [[ -d $APP && ! -L $APP && -f $APP/.env && ! -L $APP/.env &&
      -f $APP/poster_server/compose.yml && ! -L $APP/poster_server/compose.yml ]] ||
     fail 'Poster Studio checkout or configuration is missing or unsafe.'
+}
+
+read_deployment() {
+  check_deployment
   read_container posters
   studio_id=$container studio_state=$state
   [[ -n $studio_id ]] || fail 'Start the existing Poster Studio deployment before using this command.'
@@ -51,15 +63,31 @@ read_deployment() {
 
 studio_stopped=0
 publisher_stopped=0
-recover_backup() {
+publisher_cutover=0
+recover_services() {
+  if (( publisher_cutover )); then
+    echo 'Update stopped during replacement. Check the publisher separately after verifying Studio.' >&2
+  fi
+  local web_ready=1
   if (( studio_stopped )); then
-    docker start "$studio_id" >/dev/null || echo 'WARNING: Could not restart the previous Studio container.' >&2
+    echo 'Attempting to bring the Studio web container back online...' >&2
+    if ! { docker start "$studio_id" >/dev/null 2>&1 || "${COMPOSE[@]}" start posters; } || ! check_http; then
+      echo 'Could not recover Studio. Run poster-studio start and check its output.' >&2
+      web_ready=0
+    fi
   fi
   if (( publisher_stopped )); then
-    docker start "$publisher_id" >/dev/null || echo 'WARNING: Could not restart the previous publisher.' >&2
+    if (( web_ready )); then
+      docker start "$publisher_id" >/dev/null || echo 'Could not restart the previous publisher.' >&2
+    else
+      echo 'The publisher remains stopped until Studio is healthy.' >&2
+    fi
   fi
 }
-trap recover_backup EXIT
+trap recover_services EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 pause_services() {
   if [[ $publisher_state == running ]]; then
@@ -101,6 +129,10 @@ print("Poster Studio backup checksums and SQLite integrity verified.")
 PY
 }
 
+write_checksums() (
+  cd "$1" && find . -type f ! -path './SHA256SUMS' -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS
+)
+
 make_backup() {
   local previous="$1" staged destination stamp volume mountpoint publisher_token=""
   volume=$(docker inspect --format '{{range .Mounts}}{{if and (eq .Destination "/data") (eq .Type "volume")}}{{.Name}}{{end}}{{end}}' "$studio_id")
@@ -131,15 +163,15 @@ make_backup() {
   echo 'Pausing Poster Studio services for a consistent backup...'
   pause_services
   mkdir -- "$staged/data"
-  cp -a -- "$mountpoint/." "$staged/data"
+  timed 'Copying Studio data to backup' cp -a -- "$mountpoint/." "$staged/data"
   if [[ -n $publisher_token ]]; then
     install -m 600 -- "$publisher_token" "$staged/publisher-token"
   fi
   if [[ -n $(find "$staged" ! -type f ! -type d -print -quit) ]]; then
     fail 'Unexpected non-regular member in the Studio backup.'
   fi
-  (cd "$staged" && find . -type f ! -path './SHA256SUMS' -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS)
-  verify_backup "$staged"
+  timed 'Writing backup checksums' write_checksums "$staged"
+  timed 'Verifying backup checksums and SQLite' verify_backup "$staged"
   mv -T -- "$staged" "$destination"
   printf 'Backup saved: %s\n' "$destination"
 }
@@ -159,7 +191,7 @@ select_revision() {
   local requested="${1:-}"
   git -C "$APP" diff --quiet HEAD -- || fail 'Resolve local tracked changes in the Poster Studio checkout before updating.'
   [[ -z $requested || $requested =~ ^[0-9a-f]{40}$ ]] || fail 'Supply a full commit SHA from DIC main.'
-  git -C "$APP" fetch --no-tags origin refs/heads/main
+  timed 'Fetching DIC main' git -C "$APP" fetch --no-tags origin refs/heads/main
   revision=$(git -C "$APP" rev-parse --verify "${requested:-FETCH_HEAD}^{commit}")
   git -C "$APP" merge-base --is-ancestor "$revision" FETCH_HEAD || fail 'The revision must be reachable from DIC main.'
 }
@@ -179,11 +211,28 @@ with opener.open(request, timeout=2) as response:
     assert response.status == 200 and response.headers.get_content_type() == "text/css"
 ' >/dev/null 2>&1; then
       echo 'Poster Studio HTTP check passed.'
-      return
+      return 0
     fi
     sleep 2
   done
-  fail 'Poster Studio HTTP check failed. Inspect the web container before starting the publisher.'
+  return 1
+}
+
+require_http() {
+  check_http || fail 'Poster Studio HTTP check failed. Check the web container logs.'
+}
+
+build_services() {
+  local studio_image publisher_image
+  if [[ $publisher_state != absent ]]; then
+    studio_image=$("${COMPOSE[@]}" config --images posters)
+    publisher_image=$("${COMPOSE[@]}" config --images publisher)
+    if [[ -z $studio_image || $studio_image != "$publisher_image" ]]; then
+      timed 'Building Studio and publisher images' "${COMPOSE[@]}" build posters publisher
+      return
+    fi
+  fi
+  timed 'Building Studio image' "${COMPOSE[@]}" build posters
 }
 
 replace_service() {
@@ -203,6 +252,16 @@ case "${1:-}" in
     [[ $# == 1 ]] || fail 'Usage: poster-studio install'
     install_cli
     ;;
+  start)
+    [[ $# == 1 ]] || fail 'Usage: poster-studio start'
+    check_deployment
+    read_container posters
+    [[ -n $container ]] || fail 'The Studio web container is missing. Inspect the existing deployment before recreating it.'
+    if [[ $state != running ]]; then
+      docker start "$container" >/dev/null
+    fi
+    require_http
+    ;;
   backup)
     [[ $# == 1 ]] || fail 'Usage: poster-studio backup'
     read_deployment
@@ -217,21 +276,27 @@ case "${1:-}" in
     # Git uses the process umask for rewritten source files. Keep the
     # restrictive backup umask outside this source checkout.
     (umask 022; git -C "$APP" switch --detach "$revision")
-    services=(posters)
     if [[ $publisher_state != absent ]]; then
       COMPOSE+=(--profile publication)
-      services+=(publisher)
     fi
     "${COMPOSE[@]}" config --quiet
-    "${COMPOSE[@]}" build "${services[@]}"
+    build_services
     make_backup "$previous"
-    studio_stopped=0 publisher_stopped=0
-    replace_service posters "$studio_state"
-    if [[ $studio_state == running ]]; then check_http; fi
-    replace_service publisher "$publisher_state"
-    if [[ $publisher_state == running ]]; then
-      read_container publisher
-      [[ $state == running ]] || fail 'The Poster Studio publisher failed to start.'
+    # Resume publication only after the replacement web service passes its check.
+    publisher_cutover=$publisher_stopped
+    publisher_stopped=0
+    timed 'Replacing Studio web container' replace_service posters "$studio_state"
+    studio_stopped=0
+    if [[ $studio_state == running ]]; then
+      timed 'Checking Studio HTTP' require_http
+    fi
+    if [[ $publisher_state != absent ]]; then
+      timed 'Replacing publisher container' replace_service publisher "$publisher_state"
+      if [[ $publisher_state == running ]]; then
+        read_container publisher
+        [[ $state == running ]] || fail 'The Poster Studio publisher failed to start.'
+      fi
+      publisher_cutover=0
     fi
     install_cli
     printf 'Poster Studio updated to %s (previous publisher state: %s).\n' "$revision" "$publisher_state"
@@ -241,5 +306,5 @@ case "${1:-}" in
     [[ $2 == "$BACKUPS"/auto-* && ${2#"$BACKUPS"/} != */* && -d $2 && ! -L $2 ]] || fail 'Choose a backup directory directly under the backup root.'
     verify_backup "$2"
     ;;
-  *) fail 'Usage: poster-studio {install|backup|verify BACKUP_DIRECTORY|update [REVISION]}' ;;
+  *) fail 'Usage: poster-studio {install|start|backup|verify BACKUP_DIRECTORY|update [REVISION]}' ;;
 esac

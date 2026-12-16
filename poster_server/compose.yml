@@ -1,5 +1,6 @@
 services:
   posters:
+    image: "${COMPOSE_PROJECT_NAME:-poster-studio}-runtime:local"
     restart: unless-stopped
     build:
       context: ..
@@ -26,6 +27,7 @@ services:
     security_opt:
       - no-new-privileges:true
   publisher:
+    image: "${COMPOSE_PROJECT_NAME:-poster-studio}-runtime:local"
     profiles: ["publication"]
     build:
       context: ..

@@ -44,7 +44,7 @@ def deployment(tmp_path):
     (volume / "posters/artifact.jpg").write_bytes(b"existing artifact")
     token = tmp_path / "host-token"
     token.write_bytes(b"fixture publisher token")
-    fake = """import json, os, pathlib, sys
+    fake = """import json, os, pathlib, signal, sys
 
 args = sys.argv[1:]
 with open(os.environ["TRACE"], "a") as log:
@@ -56,9 +56,19 @@ if pathlib.Path(sys.argv[0]).name == "git":
         print("services: {}")
     if "switch" in args:
         (pathlib.Path(args[1]) / "checkout-probe").write_text("source")
+elif pathlib.Path(sys.argv[0]).name == "cp":
+    if os.environ["INTERRUPT_AT"] == "copy" and args[:3] == ["-a", "--", os.environ["VOLUME"] + "/."]:
+        os.kill(os.getppid(), signal.SIGHUP)
+        sys.exit(0)
+    os.execv("/bin/cp", ["/bin/cp", *args])
+elif args[0] == "compose" and "up" in args and args[-1] == "posters" and os.environ["INTERRUPT_AT"] == "cutover":
+    os.kill(os.getppid(), signal.SIGHUP)
+elif args[0] == "compose" and "--images" in args:
+    print("poster-studio-runtime:local" if os.environ["SHARED_IMAGE"] == "1" else args[-1] + ":old")
 elif args[0] == "ps":
     if args[-1].endswith("=posters"):
-        print("a" * 12)
+        if os.environ["STUDIO_STATE"] != "absent":
+            print("a" * 12)
     elif os.environ["PUBLISHER_STATE"] != "absent":
         print("b" * 12)
 elif args[:2] == ["volume", "inspect"]:
@@ -69,20 +79,25 @@ elif args[0] == "inspect":
     elif ".Mounts" in args[2]:
         print("poster-studio_poster-data")
     else:
-        print("running" if args[-1] == "a" * 12 else os.environ["PUBLISHER_STATE"])
+        print(os.environ["STUDIO_STATE"] if args[-1] == "a" * 12 else os.environ["PUBLISHER_STATE"])
 """
-    for name in ("docker", "git"):
+    for name in ("docker", "git", "cp"):
         executable = binaries / name
         executable.write_text(f"#!{sys.executable}\n" + fake)
         executable.chmod(0o755)
 
-    def run(*args, publisher="absent", bad_backup=False, missing_token=False):
+    def run(
+        *args, publisher="absent", studio="running", bad_backup=False, missing_token=False, shared_image=True, interrupt_at=""
+    ):
         if bad_backup:
             db.unlink()
         env = {
             **os.environ,
             "PATH": f"{binaries}:{os.environ['PATH']}",
             "TRACE": str(trace),
+            "STUDIO_STATE": studio,
+            "SHARED_IMAGE": str(int(shared_image)),
+            "INTERRUPT_AT": interrupt_at,
             "PUBLISHER_STATE": publisher,
             "VOLUME": str(volume),
             "PUBLISHER_TOKEN": "" if missing_token else str(token),
@@ -119,6 +134,10 @@ def test_update_preserves_publisher_state_and_verifies_backup(deployment, publis
         assert token_backup.read_bytes() == b"fixture publisher token"
         assert token_backup.stat().st_mode & 0o777 == 0o600
         assert "./publisher-token" in (backup / "SHA256SUMS").read_text()
+    [build] = [call for call in calls if "build" in call]
+    assert build[-2:] == ["build", "posters"]
+    assert "Copying Studio data to backup finished in" in result.stdout
+    assert "Verifying backup checksums and SQLite finished in" in result.stdout
     web_check = next(i for i, call in enumerate(calls) if "exec" in call)
     publisher_updates = [(i, call) for i, call in enumerate(calls) if "up" in call and call[-1] == "publisher"]
     if publisher == "absent":
@@ -127,6 +146,48 @@ def test_update_preserves_publisher_state_and_verifies_backup(deployment, publis
         [(index, update)] = publisher_updates
         assert web_check < index
         assert ("--no-start" in update) == (publisher == "exited")
+
+
+@pytest.mark.parametrize("studio", ["running", "exited"])
+def test_start_checks_existing_web_without_updating_or_touching_publisher(deployment, studio):
+    run, backups = deployment
+    result, calls = run("start", studio=studio, publisher="exited")
+    assert result.returncode == 0, result.stderr
+    assert "Poster Studio HTTP check passed." in result.stdout
+    starts = [call[-1] for call in calls if call[:2] == ["docker", "start"]]
+    assert starts == (["a" * 12] if studio == "exited" else [])
+    assert all(call[0] == "docker" and not any("publisher" in arg for arg in call) for call in calls)
+    assert not any({"build", "up", "stop"}.intersection(call) for call in calls)
+    assert not backups.exists()
+
+
+def test_start_reports_a_missing_web_container(deployment):
+    run, _ = deployment
+    result, calls = run("start", studio="absent")
+    assert result.returncode != 0
+    assert "Studio web container is missing" in result.stderr
+    assert len(calls) == 1
+    assert calls[0][:2] == ["docker", "ps"]
+
+
+def test_update_builds_distinct_images_for_older_revisions(deployment):
+    run, _ = deployment
+    result, calls = run("update", publisher="exited", shared_image=False)
+    assert result.returncode == 0, result.stderr
+    [build] = [call for call in calls if "build" in call]
+    assert build[-3:] == ["build", "posters", "publisher"]
+
+
+@pytest.mark.parametrize("interrupt_at", ["copy", "cutover"])
+def test_hangup_recovers_web_and_resumes_publisher_only_before_cutover(deployment, interrupt_at):
+    run, backups = deployment
+    result, calls = run("update", publisher="running", interrupt_at=interrupt_at)
+    assert result.returncode == 129, result.stderr
+    assert "Attempting to bring the Studio web container back online" in result.stderr
+    starts = [call[-1] for call in calls if call[:2] == ["docker", "start"]]
+    assert starts == (["a" * 12, "b" * 12] if interrupt_at == "copy" else ["a" * 12])
+    assert not any("up" in call and call[-1] == "publisher" for call in calls)
+    assert len(list(backups.glob("auto-*"))) == int(interrupt_at == "cutover")
 
 
 def test_bad_backup_restarts_old_containers_without_replacement(deployment):

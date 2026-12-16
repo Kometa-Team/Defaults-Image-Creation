@@ -134,12 +134,25 @@ sudo bash /opt/poster-studio/poster_server/poster-studio install
 For normal operation:
 
 ```sh
+sudo poster-studio start
 sudo poster-studio backup
 sudo poster-studio update
 ```
 
-Update fetches DIC `main` and builds it while the original containers are
-still running. Use `poster-studio update REVISION` to select a reviewed
+The `start` command starts the existing Studio web container and checks its
+HTTP endpoint. It leaves the publisher's state alone. On a host with an
+older CLI, the web container can also be resumed with:
+
+```sh
+sudo docker compose -p poster-studio --env-file /opt/poster-studio/.env \
+  -f /opt/poster-studio/poster_server/compose.yml start posters
+```
+
+Update fetches DIC `main` and builds the shared runtime image once while the
+original containers are still running. Older revisions with separate web
+and publisher images still build both. The CLI reports elapsed time for
+fetch, build, backup copy, checksum creation, verification, and replacement.
+Backup time can grow with the amount of saved artwork. Use `poster-studio update REVISION` to select a reviewed
 full commit SHA reachable from `main`. Install and update keep the deployment
 environment file and the existing named volume.
 
@@ -158,10 +171,12 @@ resuming a previously running publisher. An absent publisher stays absent
 and a stopped publisher stays stopped. Logscan and the People publisher use
 their own deployment tools.
 
-If a build fails, the original containers keep running. If the backup fails,
-the CLI attempts to resume the original services and aborts the update.
-After container replacement starts, inspect failures before resuming the
-publisher or restoring from backup. The CLI does not automatically roll a
+If a build fails, the original containers keep running. If the backup fails
+or the session receives a hangup, interrupt, or termination signal during
+backup, the CLI attempts to resume the previously running services. If an
+interruption lands during replacement, use `sudo poster-studio start` to
+bring the existing web container back and inspect the publisher separately.
+An interrupted replacement can leave the publisher stopped. The CLI does not automatically roll a
 database back to an earlier schema.
 
 ## Collection publication
