@@ -1,5 +1,6 @@
 services:
   posters:
+    restart: unless-stopped
     build:
       context: ..
       dockerfile: poster_server/Dockerfile

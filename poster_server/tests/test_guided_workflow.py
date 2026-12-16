@@ -425,13 +425,17 @@ def test_replace_prefills_catalog_logo_and_saves_optional_overrides(studio, cate
     assert saved['request']['guided']['logo_source'] == 'catalog'
 
 
-def test_failed_replacement_preview_can_retry_the_exact_source(studio):
-    studio.remote.put(ACTION, image_bytes('JPEG', 'green'))
-    key = next(key for key, (_, path) in guided.catalog_targets('genre').items() if path == ACTION)
-    draft = studio.create('replace', 'genre', key, source=logo())
+def test_failed_replacement_preview_can_retry_the_exact_source(studio, monkeypatch):
+    monkeypatch.setenv('POSTER_SECURE_COOKIE', '1')
+    destination = 'genre/Adult Cartoon.jpg'
+    studio.remote.put(destination, image_bytes('JPEG', 'green'))
+    key = next(key for key, (_, path) in guided.catalog_targets('genre').items() if path == destination)
+    draft = studio.create('replace', 'genre', key)
     assert draft.status_code == 302
     identity = draft.location.rsplit('/', 1)[1]
     before = studio.store.inspect(identity)
+    assert before['request']['guided']['logo_source'] == 'catalog'
+    assert before['source_hash'] == hashlib.sha256(guided.catalog_logo('genre', key).read_bytes()).hexdigest()
     page = studio.author.get(draft.location, base_url=ORIGIN)
     with patch('poster_server.app.run_process', return_value=SimpleNamespace(returncode=70, stderr='private value')):
         failed = studio.author.post(draft.location + '/process', base_url=ORIGIN, data={'csrf': field(page, 'csrf')})

@@ -204,6 +204,8 @@ def test_interruption_timeout_credentials_and_single_processing(setup,monkeypatc
     identity = response.location.rsplit('/',1)[1]
     monkeypatch.setenv('GH_TOKEN','must-not-reach-worker')
     monkeypatch.setenv('GITHUB_TOKEN','must-not-reach-worker')
+    monkeypatch.setenv('POSTER_SECURE_COOKIE', '1')
+    monkeypatch.setenv('STUDIO_SESSION_COOKIE', 'fixture-session-cookie-value')
     from poster_server.adapters import ROOT
     monkeypatch.setenv('PWD',str(ROOT))
     monkeypatch.setattr(web.sys,'executable',str(ROOT/'..'/'.test-venv'/'bin'/'python'))
@@ -215,8 +217,11 @@ def test_interruption_timeout_credentials_and_single_processing(setup,monkeypatc
     client.post('/submissions/'+identity+'/process',data={'csrf':csrf(client)})
     assert len(captured)==1
     argv,kwargs=captured[0]
+    from create_people_posters.people_diagnostics import sanitize_text
     from create_people_posters.people_process import secure_argv
     assert secure_argv(argv)==argv
+    assert sanitize_text('fixture-session-cookie-value') == '[REDACTED]'
+    assert 'STUDIO_SESSION_COOKIE' not in kwargs['env']
     assert '..' not in argv[0].split('/')
     assert argv[-2]=='poster_server/worker.py' and kwargs['cwd']==ROOT
     assert 'GH_TOKEN' not in kwargs['env'] and 'GITHUB_TOKEN' not in kwargs['env']
