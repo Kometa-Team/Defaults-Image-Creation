@@ -8,6 +8,8 @@ import unittest
 from unittest.mock import patch
 from urllib.error import HTTPError
 
+from werkzeug.datastructures import MultiDict
+
 from poster_server.app import create_app
 from poster_server.logscan_identity import LogscanIdentity
 
@@ -149,12 +151,18 @@ class MountAndIdentityTests(unittest.TestCase):
                 for path, data in (
                     (f'/posters/submissions/{identity}/decide', {'decision': 'approved'}),
                     (f'/posters/submissions/{identity}/decide', {'decision': 'rejected'}),
-                    ('/posters/publication', {'confirm': 'test'}),
+                    (f'/posters/submissions/{identity}/decide', {'decision': 'changes_requested'}),
+                    ('/posters/publication?access=read', {'confirm': 'test'}),
                     ('/posters/publication', {'retry': 'test'}),
                     (f'/posters/submissions/{identity}/withdraw', {}),
                 ):
                     response = client.post(path, base_url=base, data={'csrf': csrf, **data})
                     self.assertEqual(response.status_code, 429, response.text)
+                ambiguous = client.post(
+                    f'/posters/submissions/{identity}/decide', base_url=base,
+                    data=MultiDict([('csrf', csrf), ('decision', 'submit'), ('decision', 'approved')]),
+                )
+                self.assertEqual(ambiguous.status_code, 429, ambiguous.text)
                 self.assertEqual(client.get('/posters/', base_url=base).status_code, 200)
 
     def test_requires_safe_hosting_and_identity_transport(self):

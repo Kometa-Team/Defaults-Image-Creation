@@ -128,16 +128,15 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         if authority:
             # Draft routes and contributor submission enforce ownership locally.
             # Review decisions, queue removal and publication writes require a live role check.
+            cookie = request.cookies.get('session')
             permits_cached_membership = request.method in {'GET', 'HEAD'} or (
-                request.method == 'POST' and (
+                bool(cookie) and request.method == 'POST' and (
                     request.endpoint in {'new', 'generate'}
-                    or (request.endpoint == 'decide' and request.form.get('decision') == 'submit')
+                    or (request.endpoint == 'decide' and request.form.getlist('decision') == ['submit'])
                     or (request.endpoint == 'publication' and not {'confirm', 'retry'}.intersection(request.form))
                 )
             )
-            status, result = authority.actor(
-                request.cookies.get('session'), read_only=permits_cached_membership
-            )
+            status, result = authority.actor(cookie, read_only=permits_cached_membership)
             if status == 401:
                 session.clear()
                 if request.method == 'GET':
