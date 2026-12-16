@@ -207,6 +207,7 @@ def test_corrected_replacement_keeps_logo_and_rejects_stale_form(studio):
     old = studio.store.item(identity)
     detail = studio.author.get(created.location,base_url=ORIGIN)
     assert b'data-source-dialog="source-preview"' in detail.data
+    assert b'data-preview-status' in detail.data and b'data-preview-title="Current artwork"' in detail.data
     route = f'/posters/new?revise={identity}'
     linked = studio.author.get(route,base_url=ORIGIN)
     form = studio.author.get(linked.location,base_url=ORIGIN)
@@ -236,6 +237,37 @@ def test_corrected_replacement_keeps_logo_and_rejects_stale_form(studio):
     recovered = studio.author.post(linked.location, base_url=ORIGIN, data=dict(payload, source=logo()))
     assert recovered.status_code == 302
     assert studio.store.item(identity)['revision'] == 3
+
+    reset_url = linked.location + '&reset=1'
+    reset = studio.author.get(reset_url, base_url=ORIGIN)
+    color, caption, _ = guided.replacement_defaults('genre', key)
+    assert f'value="{color}"'.encode() in reset.data
+    assert f'value="{caption}"'.encode() in reset.data
+    assert studio.store.item(identity)['revision'] == 3
+    payload.update(csrf=field(reset,'csrf'), expected_revision=field(reset,'expected_revision'),
+                   caption=caption, background=color, published_blob=field(reset,'published_blob'))
+    restored = studio.author.post(reset_url, base_url=ORIGIN, data=payload)
+    assert restored.status_code == 302
+    item = studio.store.item(identity)
+    assert item['revision'] == 4 and item['request']['guided']['logo_source'] == 'catalog'
+    assert item['source_hash'] == hashlib.sha256(guided.catalog_logo('genre', key).read_bytes()).hexdigest()
+
+
+@pytest.mark.parametrize('size', [(400, 20), (20, 400)])
+def test_genre_frame_preserves_tv_and_fits_white_icon(tmp_path, size):
+    from poster_server.genre_frame import FRAME, SCREEN, compose
+
+    source, target = tmp_path/'icon.png', tmp_path/'framed.png'
+    with Image.new('RGBA', (450, 450)) as image:
+        image.paste((20, 30, 70, 255), (20, 20, 20 + size[0], 20 + size[1]))
+        image.save(source)
+    compose(source, target, 1800)
+    with Image.open(FRAME) as reference, Image.open(target) as framed:
+        assert framed.crop((0, 0, framed.width, 50)).tobytes() == reference.convert('RGBA').crop((0, 0, framed.width, 50)).tobytes()
+        screen = framed.crop(SCREEN)
+        left, top, right, bottom = screen.getchannel('A').getbbox()
+        assert min(left, top, screen.width-right, screen.height-bottom) == 42
+        assert screen.getpixel(((left+right)//2, (top+bottom)//2)) == (255,255,255,255)
 
 
 def test_replace_gallery_caches_browsing_and_rechecks_selected_artwork(studio, monkeypatch):

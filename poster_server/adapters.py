@@ -3,6 +3,7 @@ import hashlib
 import json
 from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
 
 from create_defaults.bulk.common import canonical, confined, sha256
 
@@ -72,7 +73,11 @@ def template_matches(request, selected):
     }
     old_code = original.get('application', {})
     new_code = selected.get('application', {})
-    return (old_code.get('adapters.py') in legacy_adapters and not request.get('guided')
+    guided = request.get('guided', {})
+    previous_adapter = 'e34c30566a3e9b533582b5385bc5ab90f1a72ca780c639adbcb7a6554276fe1b'
+    compatible = ((old_code.get('adapters.py') in legacy_adapters and not guided)
+                  or (old_code.get('adapters.py') == previous_adapter and not guided.get('genre_frame')))
+    return (compatible
             and old_code.get('worker.py') == new_code.get('worker.py')
             and {k:v for k,v in original.items() if k != 'application'}
             == {k:v for k,v in selected.items() if k != 'application'})
@@ -144,8 +149,19 @@ def render(request, source, directory):
         options['font'] = font
         options['logo'] = source
         target = directory/'poster.jpg'
-        create_poster(PosterOptions(**options), output_path=target, asset_dir=ROOT/'create_defaults',
-                      style=PLAYLIST.id if data['category'] == 'Playlist' else None)
+        if guided and guided.get('genre_frame'):
+            from .genre_frame import compose, frame_identity
+            if frame_identity() != guided['genre_frame']:
+                raise ValueError('Genre frame changed before rendering')
+            with TemporaryDirectory(prefix='genre-frame-', dir=directory) as scratch:
+                options['logo'] = Path(scratch) / 'framed.png'
+                compose(source, options['logo'], options['logo_resize'] or 2000)
+                if frame_identity() != guided['genre_frame']:
+                    raise ValueError('Genre frame changed during rendering')
+                create_poster(PosterOptions(**options), output_path=target, asset_dir=ROOT/'create_defaults')
+        else:
+            create_poster(PosterOptions(**options), output_path=target, asset_dir=ROOT/'create_defaults',
+                          style=PLAYLIST.id if data['category'] == 'Playlist' else None)
         _check_image(target)  # Existing real output validator, including full decode.
         diagnostics = dict(validator='Definition.create/typography.evaluate/workers._check_image',
                            typography=geometry['state'], warnings=[])

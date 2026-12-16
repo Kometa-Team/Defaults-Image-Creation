@@ -24,9 +24,11 @@
         <figcaption>Catalog logo. Used unless you upload a replacement.</figcaption>
       </figure>
       {% endif %}
-      <label>{{ 'Upload a different transparent PNG logo (optional)' if catalog_logo or correcting else 'Transparent PNG logo' }}
-        <input type="file" name="source" accept="image/png"{% if not catalog_logo and not correcting %} required{% endif %}>
-        {% if correcting %}<small>Leave blank to use the logo from the current revision.</small>{% endif %}
+      {% set keep_logo = correcting and not reset %}
+      <label>{{ 'Transparent PNG icon' if category == 'genre' else 'Transparent PNG logo' }}{% if catalog_logo or keep_logo %} (optional){% endif %}
+        <input type="file" name="source" accept="image/png"{% if not catalog_logo and not keep_logo %} required{% endif %}>
+        {% if category == 'genre' %}<small>Upload the icon alone. Studio makes it white and fits it inside the standard TV frame.</small>{% endif %}
+        {% if keep_logo %}<small>Leave blank to use the logo from the current revision.</small>{% endif %}
       </label>
       <fieldset class="poster-color" data-poster-color>
         <legend>Background color</legend>
@@ -49,7 +51,16 @@
         {% endif %}
       </label>
       <p class="small muted">The caption is the text rendered on the poster. Studio uses the catalog font, layout, and repository filename.</p>
-      <button>{{ 'Save corrected revision' if correcting else 'Save draft' }}</button>
+      <div class="actions">
+        <button>{{ 'Save corrected revision' if correcting else 'Save draft' }}</button>
+        <a class="button quiet" href="{{ url_for('new', revise=previous, action='replace', category=category, poster=selected.key, q=query, page=page, reset=1) }}">Reset to original</a>
+      </div>
+      {% if reset %}
+      <p class="small muted">
+        {% if catalog_logo %}The original catalog logo, caption and color are selected.{% else %}The catalog caption and color are restored. Upload an icon to continue.{% endif %}
+        Save the draft to preview these settings.
+      </p>
+      {% endif %}
     </form>
   </section>
 </div>

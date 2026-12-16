@@ -4,22 +4,29 @@
 <p><code>{{ path }}</code></p>
 {% if intent.reason %}<p>Deletion reason: {{ intent.reason }}</p>{% endif %}
 {% if dependency %}<p class="notice">{{ dependency }}</p>{% endif %}
-<div class="split">
+<div class="{{ 'poster-comparison' if previous and intent.action != 'delete' else 'split' }}">
 {% if previous %}
   <section class="panel preview">
+    {% set current_url = url_for('canonical_preview',identity=item.id,target=target) %}
+    <a href="{{ current_url }}" data-source-dialog="source-preview" data-preview-title="Current artwork">
+      <img src="{{ current_url }}" alt="Current artwork on Default-Images">
+    </a>
     <h2>Current artwork</h2>
-    <img src="{{ url_for('canonical_preview',identity=item.id,target=target) }}" alt="Current artwork on Default-Images">
     <p>SHA-256 <code>{{ previous.sha256 }}</code></p>
   </section>
 {% endif %}
   {% if intent.action != "delete" %}
   <section class="panel preview">
+    {% set poster_url = url_for('image',identity=item.id,revision=item.revision,asset='poster') %}
+    <a href="{{ poster_url }}" data-source-dialog="source-preview" data-preview-title="Proposed artwork">
+      <img src="{{ poster_url }}" alt="Proposed collection poster">
+    </a>
     <h2>Proposed artwork</h2>
-    <img src="{{ url_for('image',identity=item.id,revision=item.revision,asset='poster') }}" alt="Proposed collection poster">
     <p>SHA-256 <code>{{ item.artifact_hash }}</code></p>
   </section>
   {% endif %}
 </div>
+{% include '_artwork_dialog.html' %}
 <form method="post" action="{{ url_for('decide',identity=item.id) }}">
   <input type="hidden" name="csrf" value="{{ session.csrf }}">
   <input type="hidden" name="revision" value="{{ item.revision }}">

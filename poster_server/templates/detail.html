@@ -9,19 +9,40 @@
 </p>
 {% endif %}
 {% if dependency %}<p class="notice">{{ dependency }}</p>{% endif %}
-{% if item.status == 'stale' %}<p class="notice">Source, artifact, request or template changed. This revision is no longer approved or eligible for review. Create a new revision.</p>{% endif %}<div class="split"><section class="panel preview">{% if intent.action == 'replace' and intent.previous %}
-<div class="split">
-<div><h3>Current artwork</h3><img src="{{ url_for('image',identity=item.id,revision=item.revision,asset='prior') }}" alt="Exact current JPEG reviewed for replacement"></div>
-<div><h3>Proposed artwork</h3>
-{% endif %}
-{% if item.artifact and item.status not in ('stale','failed','processing') %}<a href="{{ url_for('image',identity=item.id,revision=item.revision,asset='poster') }}"><img src="{{ url_for('image',identity=item.id,revision=item.revision,asset='poster') }}" alt="{{ 'Exact JPEG selected for deletion' if intent.action == 'delete' else 'Exact rendered poster for this revision' }}"></a><p class="muted small">{{ 'Exact published image selected for deletion.' if intent.action == 'delete' else 'Full-resolution staged artifact. Open to inspect the actual bytes.' }}</p>{% else %}<div class="placeholder">{{ 'Processing…' if item.status == 'processing' else 'Your preview will appear here.' }}</div>{% endif %}{% if intent.action == 'replace' and intent.previous %}</div></div>{% endif %}</section><section class="panel"><h2>Revision details</h2><dl><dt>Source</dt><dd>
-<a href="{{ url_for('image',identity=item.id,revision=item.revision,asset='source') }}" data-source-dialog="source-preview">{{ 'Inspect catalog logo' if intent.logo_source == 'catalog' else 'Inspect original upload' }}</a>
-<dialog class="studio-dialog" id="source-preview" aria-labelledby="source-preview-title">
-  <h2 id="source-preview-title">{{ 'Catalog logo' if intent.logo_source == 'catalog' else 'Original upload' }}</h2>
-  <form method="dialog"><button autofocus>Close</button></form>
-  <img alt="{{ 'Catalog logo' if intent.logo_source == 'catalog' else 'Original uploaded artwork' }}">
-</dialog>
+{% if item.status == 'stale' %}<p class="notice">Source, artifact, request or template changed. This revision is no longer approved or eligible for review. Create a new revision.</p>{% endif %}<div class="split">
+<section class="panel preview">
+{% set comparing = intent.action == 'replace' and intent.previous %}
+{% set show_artifact = item.artifact and item.status not in ('stale','failed','processing') %}
+<div class="{{ 'poster-comparison' if comparing else '' }}">
+  {% if comparing %}
+  {% set current_url = url_for('image',identity=item.id,revision=item.revision,asset='prior') %}
+  <figure>
+    <a href="{{ current_url }}" data-source-dialog="source-preview" data-preview-title="Current artwork">
+      <img src="{{ current_url }}" alt="Current artwork">
+    </a>
+    <figcaption>Current artwork</figcaption>
+  </figure>
+  {% endif %}
+  <figure>
+    {% if show_artifact %}
+    {% set poster_url = url_for('image',identity=item.id,revision=item.revision,asset='poster') %}
+    {% set poster_label = 'Published artwork selected for deletion' if intent.action == 'delete' else 'Proposed artwork' %}
+    <a href="{{ poster_url }}" data-source-dialog="source-preview" data-preview-title="{{ poster_label }}">
+      <img src="{{ poster_url }}" alt="{{ poster_label }}">
+    </a>
+    <figcaption>{{ poster_label }}</figcaption>
+    {% else %}
+    <div class="placeholder">{{ 'Processing…' if item.status == 'processing' else 'Your preview will appear here.' }}</div>
+    {% if comparing %}<figcaption>Proposed artwork</figcaption>{% endif %}
+    {% endif %}
+  </figure>
+</div>
+</section>
+<section class="panel"><h2>Revision details</h2><dl><dt>Source</dt><dd>
+{% set source_title = 'Catalog logo' if intent.logo_source == 'catalog' else 'Original upload' %}
+<a href="{{ url_for('image',identity=item.id,revision=item.revision,asset='source') }}" data-source-dialog="source-preview" data-preview-title="{{ source_title }}">Inspect {{ source_title|lower }}</a>
+{% include '_artwork_dialog.html' %}
 </dd><dt>Source SHA-256</dt><dd><code>{{ item.source_hash }}</code></dd><dt>Artifact SHA-256</dt><dd><code>{{ item.artifact_hash or 'Not generated' }}</code></dd>{% if intent.destination %}<dt>Repository path</dt><dd><code>{{ intent.destination }}</code></dd>{% if intent.reason %}<dt>Deletion reason</dt><dd>{{ intent.reason }}</dd>{% endif %}
 {% elif item.request.kind == 'default' %}<dt>Catalog destination</dt><dd><code>{{ item.request.template_snapshot.definition.output.remote_paths.get('en', 'Unavailable') }}</code></dd>{% endif %}<dt>Template identity</dt><dd><code>{{ item.request.template_hash }}</code></dd></dl><h3>Validation</h3><pre>{{ item.report|tojson(indent=2) }}</pre><details><summary>Template and submitted metadata</summary><pre>{{ item.request|tojson(indent=2) }}</pre></details>
-{% if item.owner == g.user.id %}{% if item.status in ('draft', 'failed') %}<form action="{{ url_for('generate',identity=item.id) }}" method="post"><input type="hidden" name="csrf" value="{{ session.csrf }}"><button>{{ 'Retry preview' if item.status == 'failed' else 'Generate preview' }}</button><p class="small muted">This request may take up to 90 seconds.</p></form>{% endif %}{% if item.status == 'preview' %}<form action="{{ url_for('decide',identity=item.id) }}" method="post"><input type="hidden" name="csrf" value="{{ session.csrf }}"><input type="hidden" name="revision" value="{{ item.revision }}"><input type="hidden" name="binding" value="{{ item.binding }}"><button name="decision" value="submit">Submit for maintainer review</button></form>{% endif %}{% if item.status not in ('processing', 'withdrawn', 'superseded') %}<p><a href="{{ url_for('new', revise=item.id, action='replace', category=intent.category, poster=item.request.template) if intent.action == 'replace' else url_for('new', revise=item.id) }}">Create a corrected revision →</a></p>{% endif %}{% endif %}
+{% if item.owner == g.user.id %}{% if item.status in ('draft', 'failed') %}<form action="{{ url_for('generate',identity=item.id) }}" method="post" data-generate-preview><input type="hidden" name="csrf" value="{{ session.csrf }}"><button>{{ 'Retry preview' if item.status == 'failed' else 'Generate preview' }}</button><p class="small muted" role="status" data-preview-status hidden><span class="preview-spinner" aria-hidden="true"></span> Generating preview. This can take up to 90 seconds.</p></form>{% endif %}{% if item.status == 'preview' %}<form action="{{ url_for('decide',identity=item.id) }}" method="post"><input type="hidden" name="csrf" value="{{ session.csrf }}"><input type="hidden" name="revision" value="{{ item.revision }}"><input type="hidden" name="binding" value="{{ item.binding }}"><button name="decision" value="submit">Submit for maintainer review</button></form>{% endif %}{% if item.status not in ('processing', 'withdrawn', 'superseded') %}<p><a href="{{ url_for('new', revise=item.id, action='replace', category=intent.category, poster=item.request.template) if intent.action == 'replace' else url_for('new', revise=item.id) }}">Create a corrected revision →</a></p>{% endif %}{% endif %}
 {% if g.user.role == 'maintainer' and item.owner != g.user.id and item.status == 'ready_for_review' %}<hr><h2>Maintainer decision</h2><p>Review this exact revision. Publication requires a separate confirmation.</p><form action="{{ url_for('decide',identity=item.id) }}" method="post"><input type="hidden" name="csrf" value="{{ session.csrf }}"><input type="hidden" name="revision" value="{{ item.revision }}"><input type="hidden" name="binding" value="{{ item.binding }}"><label>Review explanation<textarea name="reason" maxlength="1000" rows="3"></textarea></label><div class="actions">{% if config.POSTER_LOGSCAN_SIGN_IN %}<a class="button" href="{{ url_for('destination_review',identity=item.id) }}">Review destination</a>{% else %}<button name="decision" value="approved">Approve</button>{% endif %}<button class="quiet" name="decision" value="changes_requested">Request changes</button><button class="danger" name="decision" value="rejected">Reject</button></div></form>{% endif %}</section></div><section class="panel history"><h2>Review history</h2>{% for event in history %}<p><a href="{{ url_for('detail',identity=item.id,revision=event.revision) }}">Revision {{ event.revision }}</a> · {{ event.actor_name }} · <strong>{{ event.decision|replace('_',' ') }}</strong> · {{ event.created|timestamp }}</p><p>{{ event.reason }}</p>{% else %}<p class="muted">No decisions yet.</p>{% endfor %}</section>{% endblock %}
