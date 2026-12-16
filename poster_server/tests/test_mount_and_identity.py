@@ -110,7 +110,7 @@ class MountAndIdentityTests(unittest.TestCase):
                 self.assertEqual(response.headers['Retry-After'], '137')
                 self.assertIn(b'Try again in 137 seconds.', response.data)
                 self.assertNotIn(b'Sign in with Discord', response.data)
-                response = client.post('/posters/new', base_url=base)
+                response = client.post('/posters/publication', base_url=base, data={'confirm': 'test'})
                 self.assertEqual(response.status_code, 429)
                 self.assertEqual(fetch.call_args.kwargs, {'read_only': False})
 
@@ -121,6 +121,40 @@ class MountAndIdentityTests(unittest.TestCase):
             self.assertEqual(client.get_cookie('kometa_poster_session', path='/posters'), cookie)
 
             with patch.object(LogscanIdentity, 'actor', return_value=(200, actor)):
+                self.assertEqual(client.get('/posters/', base_url=base).status_code, 200)
+
+    def test_draft_work_uses_cached_identity_but_review_and_publication_require_live_check(self):
+        base = 'https://localhost'
+        identity = '0' * 32
+        actor = {'id': '111', 'name': 'Discord Reviewer', 'maintainer': True}
+        with self.app_client(url_prefix='/posters', secure_cookie=True, logscan_origin='https://logscan.example') as client:
+            client.set_cookie('session', 'test.actor')
+
+            def check(cookie, *, read_only=False):
+                self.assertEqual(cookie, 'test.actor')
+                return (200, actor) if read_only else (429, 137)
+
+            with patch.object(LogscanIdentity, 'actor', side_effect=check):
+                page = client.get('/posters/new?action=add&category=genre&propose=1', base_url=base)
+                csrf = re.search(rb'name="csrf" value="([^"]+)"', page.data)[1].decode()
+                # These intentionally invalid requests reach their normal Studio validation.
+                for path, data in (
+                    ('/posters/new', {}),
+                    (f'/posters/submissions/{identity}/process', {}),
+                    (f'/posters/submissions/{identity}/decide', {'decision': 'submit'}),
+                    ('/posters/publication', {}),
+                ):
+                    response = client.post(path, base_url=base, data={'csrf': csrf, **data})
+                    self.assertEqual(response.status_code, 409, response.text)
+                for path, data in (
+                    (f'/posters/submissions/{identity}/decide', {'decision': 'approved'}),
+                    (f'/posters/submissions/{identity}/decide', {'decision': 'rejected'}),
+                    ('/posters/publication', {'confirm': 'test'}),
+                    ('/posters/publication', {'retry': 'test'}),
+                    (f'/posters/submissions/{identity}/withdraw', {}),
+                ):
+                    response = client.post(path, base_url=base, data={'csrf': csrf, **data})
+                    self.assertEqual(response.status_code, 429, response.text)
                 self.assertEqual(client.get('/posters/', base_url=base).status_code, 200)
 
     def test_requires_safe_hosting_and_identity_transport(self):
