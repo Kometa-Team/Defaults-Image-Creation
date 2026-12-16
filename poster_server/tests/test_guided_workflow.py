@@ -532,6 +532,37 @@ def test_replace_gallery_caches_browsing_and_rechecks_selected_artwork(studio, m
     assert field(updated, 'published_blob') == remote.default_files[PLAYLIST]
 
 
+def test_replace_gallery_page_sizes_and_navigation(studio, monkeypatch):
+    key = next(key for key, (_, path) in guided.catalog_targets('genre').items() if path == ACTION)
+    inventory = [dict(key=key, label='Action', path=ACTION, blob='a' * 40)]
+    inventory.extend(
+        dict(key=f'genre-{index}', label=f'Genre {index}', path=f'genre/Genre {index}.jpg', blob='b' * 40)
+        for index in range(1, 110)
+    )
+    monkeypatch.setattr(guided, 'replacement_inventory', lambda category: inventory)
+    root = '/posters/new?action=replace&category=genre'
+
+    for query, size in [('', 10), ('&per_page=invalid', 10), ('&per_page=20', 10),
+                        ('&per_page=5', 5), ('&per_page=25', 25), ('&per_page=50', 50), ('&per_page=100', 100)]:
+        page = studio.author.get(root + query, base_url=ORIGIN)
+        assert page.status_code == 200
+        assert page.data.count(b'loading="lazy"') == size
+        assert f'<option value="{size}" selected>'.encode() in page.data
+
+    last = studio.author.get(root + '&q=genre&per_page=100&page=99', base_url=ORIGIN)
+    assert last.data.count(b'loading="lazy"') == 10
+    assert b'Page 2 of 2' in last.data
+    assert b'q=genre&amp;page=1&amp;per_page=100' in last.data
+    assert b'action=replace&amp;per_page=100' in last.data
+
+    categories = studio.author.get('/posters/new?action=replace&per_page=100', base_url=ORIGIN)
+    assert b'category=playlist&amp;per_page=100' in categories.data
+
+    selected = studio.author.get(root + f'&poster={key}&q=Action&per_page=25&page=1', base_url=ORIGIN)
+    assert selected.status_code == 200
+    assert b'q=Action&amp;page=1&amp;per_page=25' in selected.data
+
+
 @pytest.mark.parametrize('padding', [37 * 1024, 160 * 1024])
 def test_replace_accepts_png_above_the_old_multipart_buffer_limit(studio, padding):
     studio.remote.put(ACTION, image_bytes('JPEG', 'green'))

@@ -476,6 +476,10 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         inventory = guided.replacement_inventory(category)
         query = request.args.get('q', '').strip()[:120]
         requested_page = request.args.get('page', 1, type=int)
+        page_sizes = (5, 10, 25, 50, 100)
+        page_size = request.args.get('per_page', 10, type=int)
+        if page_size not in page_sizes:
+            page_size = 10
         key = request.args.get('poster')
         if key is not None:
             selected = next((item for item in inventory if item['key'] == key), None)
@@ -496,7 +500,8 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                 if filename_action == 'new':
                     new_filename = prior_request['guided']['destination'].rsplit('/', 1)[1]
             return render_template('replace.html', category=category, policy=guided.CATEGORIES[category],
-                                   previous=previous, query=query, page=requested_page, selected=selected, color=color,
+                                   previous=previous, query=query, page=requested_page, page_size=page_size,
+                                   selected=selected, color=color,
                                    caption=caption, captions=guided.PLAYLIST_CAPTIONS,
                                    original_caption=original_caption, filename_action=filename_action,
                                    new_filename=new_filename,
@@ -504,13 +509,12 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                                    catalog_logo=(not correcting or reset) and guided.catalog_logo(category, key) is not None)
         matches = [item for item in inventory
                    if query.casefold() in (item['label'] + ' ' + item['path']).casefold()]
-        page_size = 12
         pages = max(1, (len(matches) + page_size - 1) // page_size)
         page = max(1, min(pages, requested_page))
         start = (page - 1) * page_size
         return render_template('replace.html', category=category, policy=guided.CATEGORIES[category],
                                previous=previous, query=query, matches=matches[start:start+page_size],
-                               count=len(matches), page=page, pages=pages)
+                               count=len(matches), page=page, pages=pages, page_size=page_size, page_sizes=page_sizes)
 
     @app.get('/published/<category>/<blob>.jpg')
     def replacement_thumbnail(category, blob):
