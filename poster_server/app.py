@@ -28,6 +28,7 @@ from create_people_posters.people_process import run_process
 from .adapters import ROOT, choices
 from .logscan_identity import LogscanIdentity
 from .storage import Store, Invalid, MAX_UPLOAD
+from .caption_policy import MissingTranslation, WEBLATE, validate_caption
 
 
 LOGGER = logging.getLogger(__name__)
@@ -165,7 +166,8 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
 
     @app.errorhandler(Invalid)
     def invalid(error):
-        return render_template('error.html',message=str(error)),409
+        return render_template('error.html', message=str(error),
+                               translation_url=WEBLATE if isinstance(error, MissingTranslation) else None),409
 
     @app.errorhandler(400)
     @app.errorhandler(401)
@@ -361,7 +363,7 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             raise Invalid('The submission changed. Reopen the current revision to make corrections.')
         if set(request.form) - fields or any(len(request.form.getlist(k)) != 1 for k in request.form):
             raise Invalid('One or more inputs are unavailable for this action or category')
-        caption = request.form.get('caption', '')
+        caption = request.form.get('caption', '').strip().upper()
         if category == 'playlist' and caption and caption not in guided.PLAYLIST_CAPTIONS:
             raise Invalid('Choose an approved playlist caption')
 
@@ -507,6 +509,7 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         item = accessible(identity)
         if item['owner'] != g.user['id']:
             abort(403)
+        validate_caption(item['request'])
         process(store,identity)
         return redirect(url_for('detail',identity=identity))
 

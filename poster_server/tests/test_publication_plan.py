@@ -41,7 +41,8 @@ class ApprovalFixture:
                 'id': identity, 'revision': 1, 'owner': 11,
                 'status': 'approved', 'artifact': 'poster.jpg',
                 'artifact_hash': 'c' * 64, 'binding': 'b' * 64,
-                'request': {'kind': 'default', 'template_snapshot': template, 'template_hash': fingerprint(template)},
+                'request': {'kind': 'default', 'caption': '', 'template_snapshot': template,
+                            'template_hash': fingerprint(template)},
             }
 
     def list(self, user, *, kind):

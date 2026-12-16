@@ -47,7 +47,8 @@
           {% endfor %}
         </select>
         {% else %}
-        <input type="text" name="caption" value="{{ caption }}" maxlength="200">
+        <input type="text" name="caption" value="{{ caption }}" maxlength="200" data-uppercase-caption autocapitalize="characters">
+        <small>Use an English caption from Kometa’s Defaults translations.</small>
         {% endif %}
       </label>
       <p class="small muted">The caption is the text rendered on the poster. Studio uses the catalog font, layout, and repository filename.</p>

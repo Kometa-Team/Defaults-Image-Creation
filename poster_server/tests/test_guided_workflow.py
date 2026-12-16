@@ -210,7 +210,7 @@ def test_queue_removal_respects_ownership_and_uses_display_names(studio):
 def test_corrected_replacement_keeps_logo_and_rejects_stale_form(studio):
     studio.remote.put(ACTION,image_bytes('JPEG','green'))
     key = next(key for key, (_, path) in guided.catalog_targets('genre').items() if path == ACTION)
-    created = studio.create('replace','genre',key,source=logo(),caption='Original caption',background='#445566')
+    created = studio.create('replace','genre',key,source=logo(),caption='CoMeDy',background='#445566')
     identity = created.location.rsplit('/',1)[1]
     old = studio.store.item(identity)
     detail = studio.author.get(created.location,base_url=ORIGIN)
@@ -221,13 +221,13 @@ def test_corrected_replacement_keeps_logo_and_rejects_stale_form(studio):
     form = studio.author.get(linked.location,base_url=ORIGIN)
     assert b'Save corrected revision' in form.data and b'value="#445566"' in form.data
     payload = dict(csrf=field(form,'csrf'),selection=key,published_blob=field(form,'published_blob'),
-                   expected_revision=field(form,'expected_revision'),caption='Corrected caption',background='#AABBCC')
+                   expected_revision=field(form,'expected_revision'),caption='dRaMa',background='#AABBCC')
     saved = studio.author.post(linked.location,base_url=ORIGIN,data=payload)
     assert saved.location == created.location
     new = studio.store.item(identity)
     assert new['revision'] == 2 and new['source_hash'] == old['source_hash']
     assert new['request']['guided']['genre_frame'] == old['request']['guided']['genre_frame']
-    assert new['request']['caption'] == 'Corrected caption'
+    assert new['request']['caption'] == 'DRAMA'
     assert studio.author.post(linked.location,base_url=ORIGIN,data=payload).status_code == 409
 
     source = studio.store.directory(identity, 2) / 'source'
@@ -261,6 +261,26 @@ def test_corrected_replacement_keeps_logo_and_rejects_stale_form(studio):
     assert item['revision'] == 4 and item['request']['guided']['logo_source'] == 'catalog'
     assert 'genre_frame' not in item['request']['guided']
     assert item['source_hash'] == hashlib.sha256(guided.catalog_logo('genre', key).read_bytes()).hexdigest()
+
+
+def test_custom_caption_requires_synced_translation(studio, monkeypatch):
+    path = 'genre/Adult Cartoon.jpg'
+    studio.remote.put(path, image_bytes('JPEG', 'green'))
+    key = next(key for key, (_, destination) in guided.catalog_targets('genre').items() if destination == path)
+    monkeypatch.setattr('poster_server.caption_policy.synced_names', lambda window: frozenset())
+    rejected = studio.create('replace', 'genre', key, caption='Adult mega', source=logo())
+    assert rejected.status_code == 409
+    assert b'TRANSLATION NOT FOUND' in rejected.data and b'ADULT MEGA' in rejected.data
+    assert b'href="https://translations.kometa.wiki/"' in rejected.data
+    assert studio.store.list(studio.store.logscan_user(
+        {'id': '11', 'name': 'Contributor', 'maintainer': False})) == []
+
+    # Once Weblate syncs the name, the same input can move forward without a Studio update.
+    monkeypatch.setattr('poster_server.caption_policy.synced_names', lambda window: frozenset({'ADULT MEGA'}))
+    saved = studio.create('replace', 'genre', key, caption='Adult mega', source=logo())
+    assert saved.status_code == 302
+    identity = studio.submit(saved.location, render=True)
+    assert studio.store.item(identity)['request']['caption'] == 'ADULT MEGA'
 
 
 def test_framed_genre_preview_detects_changed_frame(studio):
@@ -300,7 +320,7 @@ def test_correction_preserves_legacy_genre_logo_without_adding_a_frame(studio):
     form = studio.author.get(redirect.location, base_url=ORIGIN)
     corrected = studio.author.post(redirect.location, base_url=ORIGIN, data={
         'csrf': field(form, 'csrf'), 'selection': key, 'expected_revision': field(form, 'expected_revision'),
-        'published_blob': field(form, 'published_blob'), 'caption': 'ACTION MOVIES',
+        'published_blob': field(form, 'published_blob'), 'caption': 'ACTION',
     })
     assert corrected.status_code == 302
     item = studio.store.item(identity)
@@ -397,7 +417,7 @@ def test_replace_distinguishes_file_size_from_multipart_limits(studio):
 
 
 @pytest.mark.parametrize(('category', 'path', 'color', 'caption', 'override'), [
-    ('genre', 'genre/Astronaut.jpg', '#773A54', 'ASTRONAUT', 'SPACE TRAVEL'),
+    ('genre', 'genre/Astronaut.jpg', '#773A54', 'ASTRONAUT', 'SCIENCE FICTION'),
     ('playlist', PLAYLIST, '#2B8F40', 'TIMELINE ORDER', 'PROPER VIEWING ORDER'),
 ])
 def test_replace_prefills_catalog_logo_and_saves_optional_overrides(studio, category, path, color, caption, override):

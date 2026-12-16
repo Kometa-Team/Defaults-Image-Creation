@@ -67,6 +67,8 @@ def approved_member(store, item):
     deleting = intent.get('action') == 'delete'
     if item['status'] != 'approved' or item['artifact'] != ('source' if deleting else 'poster.jpg'):
         raise Invalid('Current revision is not an approved JPEG')
+    from .caption_policy import validate_caption
+    validate_caption(item['request'])
     destination = destination_for(item)
     if intent.get('proposed') or deleting:
         from .guided import DEFINITION_REQUIRED, deletion_dependency

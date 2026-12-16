@@ -204,6 +204,8 @@ class Store:
     def create(self, user, metadata, upload, identity=None, *, guided=None, expected_revision=None):
         kind, selection = metadata.get('kind'), metadata.get('template')
         title, caption = metadata.get('title','').strip(), metadata.get('caption','').strip()
+        if kind == 'default':
+            caption = caption.upper()
         if not 1 <= len(title) <= 120 or len(caption) > 200 or any(ord(c)<32 for c in title+caption):
             raise Invalid('Enter a title up to 120 characters and a caption up to 200 characters')
         selected = template(kind, selection)
@@ -236,6 +238,8 @@ class Store:
                        source_hash=hashlib.sha256(raw).hexdigest())
         if guided:
             request['guided'] = guided
+        from .caption_policy import validate_caption
+        validate_caption(request)
         return self._save_revision(user, request, raw, identity, expected_revision=expected_revision)
 
     def create_deletion(self, user, guided, raw, identity=None):
@@ -363,6 +367,9 @@ class Store:
             status = decision
         else:
             raise Invalid('Unsupported decision')
+        if decision in {'submit', 'approved'}:
+            from .caption_policy import validate_caption
+            validate_caption(item['request'])
         if len(reason) > 1000:
             raise Invalid('Keep the explanation under 1000 characters')
         with self.db() as db:

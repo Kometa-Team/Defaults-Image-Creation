@@ -221,6 +221,13 @@ def verify_branch(github, head, expected):
 
 
 def stage(github, lease, branch, expected):
+    from .caption_policy import MissingTranslation, validate_caption
+
+    for member, _, _ in expected.values():
+        try:
+            validate_caption(lease.store.item(member['id'], member['revision'])['request'])
+        except MissingTranslation:
+            raise Failure('TRANSLATION NOT FOUND. Add the English caption in Kometa Weblate and submit a corrected revision.') from None
     head,occupied = destinations(github,expected)
     if not all(matches_destination(member,occupied) for member,_,_ in expected.values()):
         raise Failure('Destination collision or approved replacement preimage changed')
