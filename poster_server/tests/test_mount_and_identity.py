@@ -8,7 +8,6 @@ import unittest
 from unittest.mock import patch
 from urllib.error import HTTPError
 
-from werkzeug.datastructures import MultiDict
 
 from poster_server.app import create_app
 from poster_server.logscan_identity import LogscanIdentity
@@ -114,7 +113,7 @@ class MountAndIdentityTests(unittest.TestCase):
                 self.assertNotIn(b'Sign in with Discord', response.data)
                 response = client.post('/posters/publication', base_url=base, data={'confirm': 'test'})
                 self.assertEqual(response.status_code, 429)
-                self.assertEqual(fetch.call_args.kwargs, {'read_only': False})
+                self.assertEqual(fetch.call_args.kwargs, {'read_only': True})
 
             with patch.object(LogscanIdentity, 'actor', return_value=(503, None)):
                 response = client.get('/posters/', base_url=base)
@@ -125,7 +124,7 @@ class MountAndIdentityTests(unittest.TestCase):
             with patch.object(LogscanIdentity, 'actor', return_value=(200, actor)):
                 self.assertEqual(client.get('/posters/', base_url=base).status_code, 200)
 
-    def test_draft_work_uses_cached_identity_but_review_and_publication_require_live_check(self):
+    def test_studio_actions_use_recent_verification(self):
         base = 'https://localhost'
         identity = '0' * 32
         actor = {'id': '111', 'name': 'Discord Reviewer', 'maintainer': True}
@@ -134,35 +133,27 @@ class MountAndIdentityTests(unittest.TestCase):
 
             def check(cookie, *, read_only=False):
                 self.assertEqual(cookie, 'test.actor')
-                return (200, actor) if read_only else (429, 137)
+                self.assertTrue(read_only)
+                return 200, actor
 
             with patch.object(LogscanIdentity, 'actor', side_effect=check):
                 page = client.get('/posters/new?action=add&category=genre&propose=1', base_url=base)
                 csrf = re.search(rb'name="csrf" value="([^"]+)"', page.data)[1].decode()
                 # These intentionally invalid requests reach their normal Studio validation.
-                for path, data in (
-                    ('/posters/new', {}),
-                    (f'/posters/submissions/{identity}/process', {}),
-                    (f'/posters/submissions/{identity}/decide', {'decision': 'submit'}),
-                    ('/posters/publication', {}),
+                for path, data, expected in (
+                    ('/posters/new', {}, 409),
+                    (f'/posters/submissions/{identity}/process', {}, 409),
+                    (f'/posters/submissions/{identity}/decide', {'decision': 'submit'}, 409),
+                    (f'/posters/submissions/{identity}/decide', {'decision': 'approved'}, 409),
+                    (f'/posters/submissions/{identity}/decide', {'decision': 'rejected'}, 409),
+                    (f'/posters/submissions/{identity}/decide', {'decision': 'changes_requested'}, 409),
+                    (f'/posters/submissions/{identity}/withdraw', {}, 409),
+                    ('/posters/publication', {}, 409),
+                    ('/posters/publication?access=read', {'confirm': 'test'}, 409),
+                    ('/posters/publication', {'retry': 'test'}, 403),
                 ):
                     response = client.post(path, base_url=base, data={'csrf': csrf, **data})
-                    self.assertEqual(response.status_code, 409, response.text)
-                for path, data in (
-                    (f'/posters/submissions/{identity}/decide', {'decision': 'approved'}),
-                    (f'/posters/submissions/{identity}/decide', {'decision': 'rejected'}),
-                    (f'/posters/submissions/{identity}/decide', {'decision': 'changes_requested'}),
-                    ('/posters/publication?access=read', {'confirm': 'test'}),
-                    ('/posters/publication', {'retry': 'test'}),
-                    (f'/posters/submissions/{identity}/withdraw', {}),
-                ):
-                    response = client.post(path, base_url=base, data={'csrf': csrf, **data})
-                    self.assertEqual(response.status_code, 429, response.text)
-                ambiguous = client.post(
-                    f'/posters/submissions/{identity}/decide', base_url=base,
-                    data=MultiDict([('csrf', csrf), ('decision', 'submit'), ('decision', 'approved')]),
-                )
-                self.assertEqual(ambiguous.status_code, 429, ambiguous.text)
+                    self.assertEqual(response.status_code, expected, response.text)
                 self.assertEqual(client.get('/posters/', base_url=base).status_code, 200)
 
     def test_requires_safe_hosting_and_identity_transport(self):

@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from PIL import Image, ImageDraw, PngImagePlugin
 import pytest
-from werkzeug.datastructures import FileStorage
+from werkzeug.datastructures import FileStorage, MultiDict
 
 from poster_server import guided
 from poster_server.adapters import fingerprint, template_matches
@@ -154,6 +154,13 @@ def test_guided_render_draft_restart_and_merge(studio,action,category,path):
     review = studio.reviewer.get(response.location+'/destination',base_url=ORIGIN)
     assert (b'Current artwork' in review.data) == (action == 'replace')
     assert b'Proposed artwork' in review.data
+    ambiguous = MultiDict((key, field(review, key)) for key in ('csrf', 'revision', 'binding', 'target'))
+    ambiguous.add('decision', 'approved')
+    ambiguous.add('decision', 'rejected')
+    rejected = studio.reviewer.post(response.location + '/decide', base_url=ORIGIN, data=ambiguous)
+    assert rejected.status_code == 409
+    assert b'Choose exactly one review decision' in rejected.data
+    assert studio.store.inspect(identity)['status'] == 'ready_for_review'
     assert studio.decision(response.location,page=review).status_code == 302
     studio.confirm(studio.plan(identity))
     queue = studio.reviewer.get('/posters/',base_url=ORIGIN)
