@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import patch
 from urllib.error import HTTPError
 
+
 from poster_server.app import create_app
 from poster_server.logscan_identity import LogscanIdentity
 
@@ -110,9 +111,9 @@ class MountAndIdentityTests(unittest.TestCase):
                 self.assertEqual(response.headers['Retry-After'], '137')
                 self.assertIn(b'Try again in 137 seconds.', response.data)
                 self.assertNotIn(b'Sign in with Discord', response.data)
-                response = client.post('/posters/new', base_url=base)
+                response = client.post('/posters/publication', base_url=base, data={'confirm': 'test'})
                 self.assertEqual(response.status_code, 429)
-                self.assertEqual(fetch.call_args.kwargs, {'read_only': False})
+                self.assertEqual(fetch.call_args.kwargs, {'read_only': True})
 
             with patch.object(LogscanIdentity, 'actor', return_value=(503, None)):
                 response = client.get('/posters/', base_url=base)
@@ -121,6 +122,38 @@ class MountAndIdentityTests(unittest.TestCase):
             self.assertEqual(client.get_cookie('kometa_poster_session', path='/posters'), cookie)
 
             with patch.object(LogscanIdentity, 'actor', return_value=(200, actor)):
+                self.assertEqual(client.get('/posters/', base_url=base).status_code, 200)
+
+    def test_studio_actions_use_recent_verification(self):
+        base = 'https://localhost'
+        identity = '0' * 32
+        actor = {'id': '111', 'name': 'Discord Reviewer', 'maintainer': True}
+        with self.app_client(url_prefix='/posters', secure_cookie=True, logscan_origin='https://logscan.example') as client:
+            client.set_cookie('session', 'test.actor')
+
+            def check(cookie, *, read_only=False):
+                self.assertEqual(cookie, 'test.actor')
+                self.assertTrue(read_only)
+                return 200, actor
+
+            with patch.object(LogscanIdentity, 'actor', side_effect=check):
+                page = client.get('/posters/new?action=add&category=genre&propose=1', base_url=base)
+                csrf = re.search(rb'name="csrf" value="([^"]+)"', page.data)[1].decode()
+                # These intentionally invalid requests reach their normal Studio validation.
+                for path, data, expected in (
+                    ('/posters/new', {}, 409),
+                    (f'/posters/submissions/{identity}/process', {}, 409),
+                    (f'/posters/submissions/{identity}/decide', {'decision': 'submit'}, 409),
+                    (f'/posters/submissions/{identity}/decide', {'decision': 'approved'}, 409),
+                    (f'/posters/submissions/{identity}/decide', {'decision': 'rejected'}, 409),
+                    (f'/posters/submissions/{identity}/decide', {'decision': 'changes_requested'}, 409),
+                    (f'/posters/submissions/{identity}/withdraw', {}, 409),
+                    ('/posters/publication', {}, 409),
+                    ('/posters/publication?access=read', {'confirm': 'test'}, 409),
+                    ('/posters/publication', {'retry': 'test'}, 403),
+                ):
+                    response = client.post(path, base_url=base, data={'csrf': csrf, **data})
+                    self.assertEqual(response.status_code, expected, response.text)
                 self.assertEqual(client.get('/posters/', base_url=base).status_code, 200)
 
     def test_requires_safe_hosting_and_identity_transport(self):

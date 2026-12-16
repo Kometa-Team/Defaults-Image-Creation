@@ -126,9 +126,9 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         if authority and request.endpoint == 'login':
             return None
         if authority:
-            status, result = authority.actor(
-                request.cookies.get('session'), read_only=request.method in {'GET', 'HEAD'}
-            )
+            # Logscan reuses recent Discord verification for the session.
+            # Studio still authorizes each action against its own rules.
+            status, result = authority.actor(request.cookies.get('session'), read_only=True)
             if status == 401:
                 session.clear()
                 if request.method == 'GET':
@@ -569,7 +569,10 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             revision = int(request.form.get('revision',''))
         except ValueError:
             raise Invalid('An exact revision is required')
-        decision = request.form.get('decision')
+        decisions = request.form.getlist('decision')
+        if len(decisions) != 1:
+            raise Invalid('Choose exactly one review decision')
+        decision, = decisions
         replacement = None
         if authority and decision == 'approved':
             if g.user['role'] != 'maintainer' or item['owner'] == g.user['id']:
