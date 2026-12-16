@@ -86,3 +86,130 @@ for (const input of document.querySelectorAll('[data-uppercase-caption]')) {
     });
     input.addEventListener('compositionend', uppercaseCaption);
 }
+const categoryLinks = [...document.querySelectorAll('[data-category-loading]')];
+const categoryStatus = document.querySelector('[data-category-status]');
+for (const link of categoryLinks) {
+    link.addEventListener('click', event => {
+        if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+        if (categoryLinks.some(category => category.hasAttribute('aria-busy'))) {
+            event.preventDefault();
+            return;
+        }
+        link.setAttribute('aria-busy', 'true');
+        link.querySelector('.preview-spinner').hidden = false;
+        categoryStatus.textContent = `Loading ${link.textContent.trim()} posters…`;
+    });
+}
+if (categoryStatus) {
+    window.addEventListener('pageshow', () => {
+        categoryStatus.textContent = '';
+        for (const link of categoryLinks) {
+            link.removeAttribute('aria-busy');
+            link.querySelector('.preview-spinner').hidden = true;
+        }
+    });
+}
+
+for (const notice of document.querySelectorAll('[data-caption-status]')) {
+    const status = notice.querySelector('[data-translation-message]');
+    const fields = notice.querySelector('[data-translation-fields]');
+    const pending = notice.querySelector('[data-translation-pending]');
+    let checking = false;
+    const timer = window.setInterval(async () => {
+        if (document.hidden || checking) return;
+        checking = true;
+        try {
+            const response = await fetch(notice.dataset.captionStatus, {redirect: 'error'});
+            if (!response.ok) return;
+            const result = await response.json();
+            const missing = result.state === 'missing';
+            fields.hidden = !missing;
+            if (missing) {
+                notice.querySelector('[data-translation-key]').textContent = result.key;
+                notice.querySelector('[data-translation-value]').textContent = result.value;
+            }
+            const ready = result.state === 'ready';
+            const message = ready ? 'Translation found. This caption is eligible for publication.' :
+                missing ? 'TRANSLATION NOT FOUND' : result.message;
+            if (status.textContent !== message) status.textContent = message;
+            if (ready || result.state === 'invalid') {
+                pending.hidden = true;
+                window.clearInterval(timer);
+            }
+        } catch {
+            // Keep the last status visible and retry on the next interval.
+        } finally {
+            checking = false;
+        }
+    }, 60_000);
+}
+
+for (const form of document.querySelectorAll('[data-replace-form]')) {
+    const caption = form.elements.caption;
+    const choice = form.querySelector('[data-filename-choice]');
+    const action = form.elements.filename_action;
+    const filename = form.elements.new_filename;
+    const reset = form.querySelector('[data-replace-reset]');
+    const save = form.querySelector('button[type="submit"], .actions button');
+    const status = form.querySelector('[data-replace-status]');
+    let suggestion = '';
+    let lastCaption = caption.value.trim().toUpperCase();
+
+    function updateFilename() {
+        const text = caption.value.trim();
+        const changed = text && text.toUpperCase() !== choice.dataset.originalCaption.trim().toUpperCase();
+        choice.hidden = !changed;
+        action.disabled = !changed;
+        action.required = Boolean(changed);
+        const adding = changed && action.value === 'new';
+        filename.disabled = !adding;
+        filename.required = Boolean(adding);
+        for (const node of choice.querySelectorAll('[data-new-filename]')) node.hidden = !adding;
+        choice.querySelector('[data-keep-filename]').hidden = action.value !== 'keep';
+
+        const title = text.toLowerCase().replace(/(^|[\s(-])\p{L}/gu, match => match.toUpperCase());
+        const stem = choice.dataset.originalPath.split('/').pop().replace(/\s*\([^()]+\)\.jpg$|\.jpg$/i, '');
+        const next = choice.dataset.category === 'playlist' ? `${stem} (${title}).jpg` : `${title}.jpg`;
+        if (adding && (!filename.value || filename.value === suggestion)) {
+            filename.value = next;
+            suggestion = next;
+        }
+    }
+
+    function busy(control, message, event) {
+        if (form.hasAttribute('aria-busy')) {
+            event.preventDefault();
+            return;
+        }
+        form.setAttribute('aria-busy', 'true');
+        control.querySelector('.preview-spinner').hidden = false;
+        save.disabled = true;
+        status.textContent = message;
+    }
+
+    function updateCaptionChoice() {
+        const value = caption.value.trim().toUpperCase();
+        if (value !== lastCaption) {
+            action.value = '';
+            lastCaption = value;
+        }
+        updateFilename();
+    }
+
+    caption.addEventListener('input', updateCaptionChoice);
+    caption.addEventListener('change', updateCaptionChoice);
+    action.addEventListener('change', updateFilename);
+    form.addEventListener('submit', event => busy(save, 'Saving draft…', event));
+    reset.addEventListener('click', event => {
+        if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+        busy(reset, 'Restoring original settings…', event);
+    });
+    window.addEventListener('pageshow', () => {
+        form.removeAttribute('aria-busy');
+        for (const control of [save, reset]) control.querySelector('.preview-spinner').hidden = true;
+        save.disabled = false;
+        status.textContent = '';
+        updateFilename();
+    });
+    updateFilename();
+}

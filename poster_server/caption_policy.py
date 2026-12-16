@@ -1,7 +1,11 @@
 """Apply the English Defaults translation policy to Studio captions."""
 
 from functools import lru_cache
+import hashlib
+import re
+from threading import Lock
 from time import monotonic
+import unicodedata
 
 import requests
 import yaml
@@ -19,7 +23,10 @@ MAX_RESOURCE_BYTES = 256 * 1024
 
 
 class MissingTranslation(Invalid):
-    pass
+    def __init__(self, key, value):
+        super().__init__(f'TRANSLATION NOT FOUND. In Kometa Weblate, add {key} with the English value “{value}”.')
+        self.key = key
+        self.value = value
 
 
 class TranslationUnavailable(Invalid):
@@ -30,9 +37,14 @@ def names(document):
     entries = document['key_names']
     if not isinstance(entries, dict):
         raise ValueError('Invalid English translation names')
-    resolved = frozenset(value.strip().upper() for value in entries.values()
-                         if isinstance(value, str) and value.strip() and '<<' not in value and '>>' not in value)
-    if not resolved:
+    resolved = {}
+    for key, value in entries.items():
+        caption = value.strip().upper() if isinstance(value, str) else ''
+        if '<<' in caption or '>>' in caption or 'TRANSLATION NOT FOUND' in caption:
+            caption = ''
+        # Keep occupied keys even when their text cannot be rendered.
+        resolved[key.lower()] = caption
+    if not any(resolved.values()):
         raise ValueError('Missing English translation names')
     return resolved
 
@@ -42,13 +54,39 @@ def bundled_names():
     return names(load_yaml(ENGLISH))
 
 
-@lru_cache(maxsize=1)
-def synced_names(cache_window):
-    # Only captions absent from the bundled catalog need a network request.
-    try:
+class SyncedNames:
+    """Share one bounded conditional refresh across requests in this process."""
+
+    def __init__(self):
+        self.lock = Lock()
+        self.entries = None
+        self.etag = None
+        self.refresh_at = 0
+        self.available = False
+
+    def __call__(self):
+        with self.lock:
+            if monotonic() >= self.refresh_at:
+                try:
+                    self.refresh()
+                    self.available = True
+                    self.refresh_at = monotonic() + 300
+                except (requests.RequestException, yaml.YAMLError, BulkError, ValueError, KeyError,
+                        TypeError, OSError, RecursionError):
+                    self.available = False
+                    self.refresh_at = monotonic() + 60
+            if not self.available:
+                raise TranslationUnavailable('Could not check the synced English translations. Try again shortly.')
+            return self.entries
+
+    def refresh(self):
+        headers = {'If-None-Match': self.etag} if self.etag else {}
         with requests.Session() as session:
             session.trust_env = False
-            with session.get(SYNCED_ENGLISH, timeout=(3, 5), stream=True, allow_redirects=False) as response:
+            with session.get(SYNCED_ENGLISH, headers=headers, timeout=(3, 5), stream=True,
+                             allow_redirects=False) as response:
+                if response.status_code == 304 and self.entries is not None and self.etag:
+                    return
                 if response.status_code != 200:
                     raise ValueError('English translation resource unavailable')
                 data = bytearray()
@@ -56,13 +94,30 @@ def synced_names(cache_window):
                     data.extend(chunk)
                     if len(data) > MAX_RESOURCE_BYTES:
                         raise ValueError('English translation resource exceeds the size limit')
-        return names(yaml.load(bytes(data), Loader=SafeLoader))
-    except (requests.RequestException, yaml.YAMLError, BulkError, ValueError, KeyError, TypeError, OSError, RecursionError):
-        raise TranslationUnavailable('Could not check the synced English translations. Try again shortly.') from None
+                self.entries = names(yaml.load(bytes(data), Loader=SafeLoader))
+                self.etag = response.headers.get('ETag')
+
+
+synced_names = SyncedNames()
+
+
+def missing_translation(value, occupied):
+    plain = unicodedata.normalize('NFKD', value).encode('ascii', 'ignore').decode()
+    slug = re.sub('[^a-z0-9]+', '_', plain.lower()).strip('_')[:180] or 'caption'
+    key = slug
+    index = 0
+    while key in occupied:
+        index += 1
+        digest = hashlib.sha256(f'{value}:{index}'.encode()).hexdigest()[:10]
+        key = f'{slug}_{digest}'
+    # Weblate's YAML editor uses an arrow between nested keys. The English
+    # source text follows title casing while Studio renders uppercase.
+    english = re.sub(r'(^|[\s(-])([^\W\d_])', lambda part: part[1] + part[2].upper(), value.lower())
+    return MissingTranslation(f'key_names->{key}', english)
 
 
 def validate_caption(request):
-    """Block unresolved captions before rendering or accepting an existing preview."""
+    """Require translated uppercase text at the publication boundary."""
     if request['kind'] != 'default':
         return
     intent = request.get('guided', {})
@@ -74,14 +129,14 @@ def validate_caption(request):
     if not caption:
         return
     normalized = caption.strip().upper()
-    missing = f'TRANSLATION NOT FOUND for “{normalized}”. Add the English caption in Kometa Weblate and wait for it to sync.'
     if 'TRANSLATION NOT FOUND' in normalized or '<<' in normalized or '>>' in normalized:
-        raise MissingTranslation(missing)
+        raise Invalid('Replace unresolved placeholders or the missing-translation label in a corrected revision.')
     if caption != normalized:
         raise Invalid('Create a corrected revision to render the caption in uppercase.')
     from .guided import PLAYLIST_CAPTIONS
     approved_playlist = intent.get('category') == 'playlist' and normalized in PLAYLIST_CAPTIONS
-    if not approved_playlist and normalized not in bundled_names():
+    bundled = bundled_names()
+    if not approved_playlist and normalized not in bundled.values():
         definition = request['template_snapshot']['definition']
         official = ''
         if not intent.get('proposed'):
@@ -89,5 +144,7 @@ def validate_caption(request):
                 official = Translations({'en': ENGLISH}).resolve(definition['caption'], 'en').text
             except BulkError:
                 pass
-        if normalized != official.strip().upper() and normalized not in synced_names(int(monotonic() // 300)):
-            raise MissingTranslation(missing)
+        if normalized != official.strip().upper():
+            synced = synced_names()
+            if normalized not in synced.values():
+                raise missing_translation(normalized, bundled.keys() | synced.keys())

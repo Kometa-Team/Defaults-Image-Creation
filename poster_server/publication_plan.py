@@ -139,11 +139,13 @@ def preview(store, actor, selected=None, *, client=None):
     if selected is not None and (not selected or len(selected) != len(set(selected)) or set(selected) - rows.keys()):
         raise Invalid('Select current approved revisions and retry')
     from .caption_policy import validate_caption
+    from .guided import validate_filename_choice
     excluded, members = [], []
     for identity in sorted(rows if selected is None else selected):
         try:
             item = store.inspect(identity)
             member = approved_member(store, item)
+            validate_filename_choice(item['request'])
             validate_caption(item['request'])
         except Invalid as error:
             excluded.append(dict(id=identity, reason=str(error)))

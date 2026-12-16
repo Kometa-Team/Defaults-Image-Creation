@@ -62,6 +62,7 @@ class Studio:
         page = self.author.get(endpoint,base_url=ORIGIN)
         if action == 'replace':
             data['published_blob'] = field(page,'published_blob')
+            data.setdefault('filename_action', 'keep')
         return self.author.post(endpoint,base_url=ORIGIN,data=dict(csrf=field(page,'csrf'),selection=selection,**data))
 
     def submit(self, path, *, render=False):
@@ -221,7 +222,8 @@ def test_corrected_replacement_keeps_logo_and_rejects_stale_form(studio):
     form = studio.author.get(linked.location,base_url=ORIGIN)
     assert b'Save corrected revision' in form.data and b'value="#445566"' in form.data
     payload = dict(csrf=field(form,'csrf'),selection=key,published_blob=field(form,'published_blob'),
-                   expected_revision=field(form,'expected_revision'),caption='dRaMa',background='#AABBCC')
+                   expected_revision=field(form,'expected_revision'),caption='dRaMa',background='#AABBCC',
+                   filename_action='keep')
     saved = studio.author.post(linked.location,base_url=ORIGIN,data=payload)
     assert saved.location == created.location
     new = studio.store.item(identity)
@@ -263,39 +265,113 @@ def test_corrected_replacement_keeps_logo_and_rejects_stale_form(studio):
     assert item['source_hash'] == hashlib.sha256(guided.catalog_logo('genre', key).read_bytes()).hexdigest()
 
 
+def test_changed_caption_requires_filename_choice_and_checks_collisions(studio, monkeypatch):
+    path = 'genre/Adult Cartoon.jpg'
+    monster = 'genre/Monster.jpg'
+    studio.remote.put(path, image_bytes('JPEG', 'green'))
+    original = studio.remote.default_files[path]
+    studio.remote.put(monster, image_bytes('JPEG', 'red'))
+    key = next(key for key, (_, destination) in guided.catalog_targets('genre').items() if destination == path)
+    monkeypatch.setattr('poster_server.caption_policy.synced_names', lambda: {'monster': 'MONSTER'})
+
+    undecided = studio.create('replace', 'genre', key, caption='Monster', filename_action='', source=logo())
+    assert undecided.status_code == 409 and b'The caption changed' in undecided.data
+    unchanged = studio.create('replace', 'genre', key, filename_action='new',
+                              new_filename='Another Poster.jpg', source=logo())
+    assert unchanged.status_code == 409 and b'Change the caption' in unchanged.data
+    wrong_extension = studio.create('replace', 'genre', key, caption='Monster', filename_action='new',
+                                    new_filename='Monster.webp', source=logo())
+    assert wrong_extension.status_code == 409 and b'no folders or other file extensions' in wrong_extension.data
+    collision = studio.create('replace', 'genre', key, caption='Monster', filename_action='new',
+                              new_filename='Monster.jpg', source=logo())
+    assert collision.status_code == 409 and b'genre/Monster.jpg already exists' in collision.data
+    alias = studio.create('replace', 'genre', key, caption='Monster', filename_action='new',
+                          new_filename='MONSTER.jpg', source=logo())
+    assert alias.status_code == 409 and b'collision' in alias.data
+
+    draft = studio.create('replace', 'genre', key, caption='Monster', filename_action='new',
+                          new_filename='studio monster.jpg', source=logo())
+    assert draft.status_code == 302, draft.text
+    identity = draft.location.rsplit('/', 1)[1]
+    item = studio.store.item(identity)
+    assert item['request']['caption'] == 'MONSTER'
+    intent = item['request']['guided']
+    assert intent['destination'] == 'genre/Studio Monster.jpg'
+    assert intent['previous'] is None and intent['reference']['blob'] == original and intent['proposed']
+    assert studio.remote.default_files[path] == original and studio.remote.pr_writes == 0
+    detail = studio.author.get(draft.location, base_url=ORIGIN)
+    assert b'The published <code>genre/Adult Cartoon.jpg</code> stays in place.' in detail.data
+    assert studio.submit(draft.location, render=True) == identity
+    assert studio.decision(draft.location).status_code == 302
+    assert guided.DEFINITION_REQUIRED.encode() in studio.plan(identity).data
+    assert studio.remote.default_files[path] == original and studio.remote.pr_writes == 0
+
+
+def test_existing_pr_with_legacy_filename_choice_still_reconciles(studio):
+    from poster_server.replacement import current
+
+    studio.remote.put(ACTION, image_bytes('JPEG', 'green'))
+    key = next(key for key, (_, path) in guided.catalog_targets('genre').items() if path == ACTION)
+    source = guided.catalog_logo('genre', key)
+    actor = studio.store.logscan_user({'id': '11', 'name': 'Contributor', 'maintainer': False})
+    intent = dict(action='replace', category='genre', destination=ACTION, previous=current(ACTION),
+                  proposed=False, background='')
+    with source.open('rb') as stream:
+        identity = studio.store.create(
+            actor, dict(kind='default', template=key, title='Action', caption='COMEDY'),
+            FileStorage(stream, filename=source.name), guided=intent,
+        )
+    path = f'/posters/submissions/{identity}'
+    studio.submit(path, render=True)
+    assert studio.decision(path).status_code == 302
+    assert b'confirm the filename before publishing' in studio.plan(identity).data
+    with patch.object(guided, 'validate_filename_choice'):
+        # Simulate a draft opened by the preceding deployment.
+        studio.confirm(studio.plan(identity))
+        studio.draft_and_restart()
+    studio.remote.default_files[ACTION] = studio.remote.files[ACTION]
+    merged = studio.merge()
+    assert merged['state'] == 'published' and merged['verified_head'] == MERGE
+
+
 def test_custom_caption_requires_synced_translation(studio, monkeypatch):
     from poster_server import caption_policy
 
     path = 'genre/Adult Cartoon.jpg'
     studio.remote.put(path, image_bytes('JPEG', 'green'))
     key = next(key for key, (_, destination) in guided.catalog_targets('genre').items() if destination == path)
-    names = set()
+    names = {}
 
-    def synced_names(window):
+    def synced_names():
         if names is None:
             raise caption_policy.TranslationUnavailable('Could not check the synced English translations. Try again shortly.')
         return names
 
     monkeypatch.setattr(caption_policy, 'synced_names', synced_names)
-    rejected = studio.create('replace', 'genre', key, caption='Adult mega', source=logo())
-    assert rejected.status_code == 409
-    assert b'TRANSLATION NOT FOUND' in rejected.data and b'ADULT MEGA' in rejected.data
-    assert b'href="https://translations.kometa.wiki/"' in rejected.data
-    assert studio.store.list(studio.store.logscan_user(
-        {'id': '11', 'name': 'Contributor', 'maintainer': False})) == []
-
-    # Once Weblate syncs the name, the same input can move forward without a Studio update.
-    names = {'ADULT MEGA'}
     saved = studio.create('replace', 'genre', key, caption='Adult mega', source=logo())
     assert saved.status_code == 302
+    detail = studio.author.get(saved.location, base_url=ORIGIN)
+    assert b'TRANSLATION NOT FOUND' in detail.data
+    assert b'key_names-&gt;adult_mega' in detail.data and b'Adult Mega' in detail.data
+    assert b'href="https://translations.kometa.wiki/"' in detail.data
+    status_url = saved.location + '/1/caption-status'
+    response = studio.author.get(status_url, base_url=ORIGIN)
+    assert response.json == {'state': 'missing', 'key': 'key_names->adult_mega', 'value': 'Adult Mega'}
+    assert response.headers['Cache-Control'] == 'no-store'
+    other = studio.author.application.test_client()
+    other.set_cookie('session', 'other')
+    with patch.object(LogscanIdentity, 'actor', return_value=(
+        200, {'id': '33', 'name': 'Other contributor', 'maintainer': False},
+    )):
+        assert other.get(status_url, base_url=ORIGIN).status_code == 403
     identity = studio.submit(saved.location, render=True)
     assert studio.store.item(identity)['request']['caption'] == 'ADULT MEGA'
-
-    names = set()
-    blocked = studio.decision(saved.location)
-    assert blocked.status_code == 409 and b'TRANSLATION NOT FOUND' in blocked.data
-    names = {'ADULT MEGA'}
     assert studio.decision(saved.location).status_code == 302
+    blocked = studio.plan(identity)
+    assert b'TRANSLATION NOT FOUND' in blocked.data
+
+    names = {'adult_mega': 'ADULT MEGA'}
+    assert studio.author.get(status_url, base_url=ORIGIN).json == {'state': 'ready'}
     studio.confirm(studio.plan(identity))
 
     names = None
@@ -304,7 +380,7 @@ def test_custom_caption_requires_synced_translation(studio, monkeypatch):
     assert receipt['state'] == 'publishing'
     assert (studio.remote.pr_writes, studio.remote.ref_writes) == (0, 0)
 
-    names = {'ADULT MEGA'}
+    names = {'adult_mega': 'ADULT MEGA'}
     studio.due()
     studio.draft_and_restart()
     names = None

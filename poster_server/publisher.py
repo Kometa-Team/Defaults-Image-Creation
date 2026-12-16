@@ -222,9 +222,14 @@ def verify_branch(github, head, expected):
 
 def stage(github, lease, branch, expected):
     from .caption_policy import MissingTranslation, TranslationUnavailable, validate_caption
+    from .guided import validate_filename_choice
 
     for member, _, _ in expected.values():
         item = lease.store.item(member['id'], member['revision'])
+        try:
+            validate_filename_choice(item['request'])
+        except Invalid as error:
+            raise Failure(str(error)) from None
         try:
             validate_caption(item['request'])
         except MissingTranslation:
