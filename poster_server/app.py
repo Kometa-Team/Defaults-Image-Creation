@@ -172,6 +172,14 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                 and request.args.get('action') == 'replace'
                 and request.accept_mimetypes.best == 'application/json')
 
+    from .replacement import ArtworkUnavailable
+
+    @app.errorhandler(ArtworkUnavailable)
+    def artwork_unavailable(error):
+        if wants_replace_json():
+            return jsonify(error=str(error)), 503
+        return render_template('error.html', message=str(error)), 503
+
     @app.errorhandler(Invalid)
     def invalid(error):
         if wants_replace_json():
@@ -472,7 +480,8 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                                     or (not published_logo and details['logo_source'] == 'published')):
                                 raise Invalid('The published logo changed. Reset to the current artwork or upload an icon.')
                         elif published_logo:
-                            upload = FileStorage(BytesIO(companion_image(published_logo)), filename='published-logo.png')
+                            data = companion_image(published_logo, paths['logo'])
+                            upload = FileStorage(BytesIO(data), filename='published-logo.png')
                             details['logo_source'] = 'published'
                     if details['previous'] is None and any(details['companions'].values()):
                         if category != 'playlist' or not details['reuse_companions']:
@@ -708,7 +717,8 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                 from .replacement import companion_image
                 if not row['previous']:
                     abort(404)
-                return send_file(BytesIO(companion_image(row['previous']['blob'])), mimetype='image/png',
+                previous = row['previous']
+                return send_file(BytesIO(companion_image(previous['blob'], previous['path'])), mimetype='image/png',
                                  conditional=False, etag=False)
             name = COMPANIONS[asset]
         elif asset == 'source':

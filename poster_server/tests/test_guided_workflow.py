@@ -129,6 +129,7 @@ def studio(tmp_path,monkeypatch):
     monkeypatch.setenv('POSTER_PUBLICATION_ENABLED','1')
     for module in ('guided','publication_plan','replacement'):
         monkeypatch.setattr(f'poster_server.{module}.ReadOnlyGitHub',lambda **kwargs: remote)
+    monkeypatch.setattr('poster_server.replacement.raw_companion', lambda session, path, blob: None)
     monkeypatch.setattr(LogscanIdentity,'actor',lambda self,cookie,*,read_only=False: (
         (200,MAINTAINER if cookie == 'reviewer' else {'id':'11','name':'Contributor','maintainer':False})
         if cookie in {'author','reviewer'} else (401,None)
@@ -229,7 +230,13 @@ def test_color_only_preview_preserves_published_companions(studio):
     studio.submit(saved.location, render=True)
     review = studio.reviewer.get(saved.location+'/destination', base_url=ORIGIN)
     assert review.data.count(b'Unchanged') == 3
-    assert studio.reviewer.get(saved.location+'/1/logo', base_url=ORIGIN).data == originals
+    logo_path = saved.location + '/1/logo'
+    from poster_server.replacement import ArtworkUnavailable
+    with patch('poster_server.replacement.companion_image',
+               side_effect=ArtworkUnavailable('Cannot load the reviewed PNG. Try again shortly.')):
+        failed = studio.reviewer.get(logo_path, base_url=ORIGIN)
+    assert failed.status_code == 503 and b'Try again shortly' in failed.data
+    assert studio.reviewer.get(logo_path, base_url=ORIGIN).data == originals
     studio.remote.put(companions['standard'], logo(padding=12)[0].getvalue())
     stale = studio.decision(saved.location, page=review)
     assert stale.status_code == 409

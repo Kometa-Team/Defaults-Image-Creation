@@ -93,6 +93,34 @@ function initializeStudioPage() {
         });
     }
 
+    for (const figure of document.querySelectorAll('[data-companion-preview]')) {
+        const link = figure.querySelector('a');
+        const image = link.querySelector('img');
+        const retry = figure.querySelector('[data-preview-retry]');
+        const status = retry.querySelector('[role="status"]');
+        const button = retry.querySelector('button');
+        function unavailable() {
+            link.hidden = true;
+            retry.hidden = false;
+            status.textContent = 'Preview unavailable.';
+            button.disabled = false;
+        }
+        image.addEventListener('error', unavailable);
+        image.addEventListener('load', () => {
+            link.hidden = false;
+            retry.hidden = true;
+        });
+        if (image.complete && !image.naturalWidth) unavailable();
+        button.addEventListener('click', () => {
+            button.disabled = true;
+            status.textContent = 'Retrying preview…';
+            const url = new URL(link.href);
+            url.searchParams.set('retry', String(Date.now()));
+            image.loading = 'eager';
+            image.src = url.href;
+        });
+    }
+
     for (const form of document.querySelectorAll('[data-generate-preview]')) {
         const button = form.querySelector('button');
         const status = form.querySelector('[data-preview-status]');
