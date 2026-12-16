@@ -70,3 +70,19 @@ for (const form of document.querySelectorAll('[data-generate-preview]')) {
         status.hidden = true;
     });
 }
+for (const input of document.querySelectorAll('[data-uppercase-caption]')) {
+    function uppercaseCaption() {
+        const original = input.value;
+        const uppercase = original.toUpperCase();
+        if (original === uppercase) return;
+        const start = original.slice(0, input.selectionStart).toUpperCase().length;
+        const end = original.slice(0, input.selectionEnd).toUpperCase().length;
+        input.value = uppercase;
+        input.setSelectionRange(start, end);
+    }
+
+    input.addEventListener('input', event => {
+        if (!event.isComposing) uppercaseCaption();
+    });
+    input.addEventListener('compositionend', uppercaseCaption);
+}
