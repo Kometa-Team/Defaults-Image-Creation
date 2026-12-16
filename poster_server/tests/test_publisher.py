@@ -36,15 +36,26 @@ class GitHubFixture:
         return self.default, ROOT if self.default == BASE else AFTER
 
     def tree(self, sha):
-        assert sha in {ROOT,AFTER,GENRE,PLAYLIST}
-        categories = {'genre':GENRE,'playlist':PLAYLIST}
-        if sha in {ROOT,AFTER}:
-            entries = [{'path':name,'mode':'040000','sha':tree} for name,tree in categories.items()
-                       if any(path.startswith(name+'/') for path in self.default_files)]
-        else:
-            entries = [{'path':path.split('/')[1],'mode':'100644','sha':blob}
-                       for path,blob in self.default_files.items() if categories[path.split('/')[0]] == sha]
-        return {'truncated': False, 'tree': entries}
+        folders = {ROOT: '', AFTER: '', GENRE: 'genre/', PLAYLIST: 'playlist/'}
+        categories = {'genre/': GENRE, 'playlist/': PLAYLIST}
+
+        def folder_oid(path):
+            return categories.get(path) or hashlib.sha1(path.encode()).hexdigest()
+
+        for path in self.default_files:
+            folder = path.rsplit('/', 1)[0]
+            while folder:
+                folders[folder_oid(folder + '/')] = folder + '/'
+                folder = folder.rpartition('/')[0]
+        prefix = folders[sha]
+        entries = {}
+        for path, blob in self.default_files.items():
+            if not path.startswith(prefix):
+                continue
+            name, separator, _ = path.removeprefix(prefix).partition('/')
+            entries[name] = ({'path': name, 'mode': '040000', 'sha': folder_oid(prefix + name + '/')}
+                             if separator else {'path': name, 'mode': '100644', 'sha': blob})
+        return {'truncated': False, 'tree': list(entries.values())}
 
     def ref(self, branch):
         if branch == 'master':

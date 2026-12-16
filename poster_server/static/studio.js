@@ -1,227 +1,348 @@
-for (const control of document.querySelectorAll('[data-poster-color]')) {
-    const hex = control.querySelector('[name="background"]');
-    const swatch = control.querySelector('input[type="color"]');
-    const rgb = control.querySelector('[data-rgb]');
-    const eyedropper = control.querySelector('[data-eyedropper]');
+let loadingStudioPage = false;
+let studioPage = new AbortController();
 
-    function showColor() {
-        if (!/^#[0-9a-f]{6}$/i.test(hex.value)) {
-            rgb.textContent = '';
-            return;
+// Fetch while the current page stays active so Safari can keep animating.
+async function loadStudioPage(url, options = {}) {
+    loadingStudioPage = true;
+    try {
+        const response = await fetch(url, {...options, headers: {Accept: 'text/html'}});
+        if (!response.ok) throw new Error('Studio page unavailable');
+        const target = new URL(response.url);
+        if (target.origin !== window.location.origin) throw new Error('Unexpected Studio destination');
+        const next = new DOMParser().parseFromString(await response.text(), 'text/html');
+        const main = next.querySelector('main');
+        if (!main) throw new Error('Studio page unavailable');
+        const changedPage = target.href !== window.location.href;
+        const header = document.querySelector('body > header');
+        const nextHeader = next.querySelector('body > header');
+        if (header && nextHeader && !header.isEqualNode(nextHeader)) header.replaceWith(nextHeader);
+        studioPage.abort();
+        studioPage = new AbortController();
+        document.querySelector('main').replaceWith(main);
+        document.title = next.title;
+        if (changedPage) window.history.pushState(null, '', target.href);
+        initializeStudioPage();
+        if (changedPage) window.scrollTo(0, 0);
+        const heading = main.querySelector('h1');
+        if (heading) {
+            heading.tabIndex = -1;
+            heading.focus({preventScroll: !changedPage});
         }
-        swatch.value = hex.value.toLowerCase();
-        const channels = hex.value.slice(1).match(/../g).map(channel => Number.parseInt(channel, 16));
-        rgb.textContent = `RGB ${channels.join(', ')}`;
+    } finally {
+        loadingStudioPage = false;
     }
+}
 
-    function setColor(value) {
-        hex.value = value.toUpperCase();
+window.addEventListener('popstate', () => window.location.reload());
+
+function initializeStudioPage() {
+    const {signal} = studioPage;
+    for (const control of document.querySelectorAll('[data-poster-color]')) {
+        const hex = control.querySelector('[name="background"]');
+        const swatch = control.querySelector('input[type="color"]');
+        const rgb = control.querySelector('[data-rgb]');
+        const eyedropper = control.querySelector('[data-eyedropper]');
+
+        function showColor() {
+            if (!/^#[0-9a-f]{6}$/i.test(hex.value)) {
+                rgb.textContent = '';
+                return;
+            }
+            swatch.value = hex.value.toLowerCase();
+            const channels = hex.value.slice(1).match(/../g).map(channel => Number.parseInt(channel, 16));
+            rgb.textContent = `RGB ${channels.join(', ')}`;
+        }
+
+        function setColor(value) {
+            hex.value = value.toUpperCase();
+            showColor();
+        }
+
+        control.querySelector('[data-color-swatch]').hidden = false;
+        rgb.hidden = false;
+        hex.addEventListener('input', showColor);
+        swatch.addEventListener('input', () => setColor(swatch.value));
         showColor();
+        if (typeof window.EyeDropper === 'function') {
+            eyedropper.hidden = false;
+            eyedropper.addEventListener('click', async () => {
+                try {
+                    const color = await new window.EyeDropper().open();
+                    setColor(color.sRGBHex);
+                } catch (error) {
+                    if (error.name !== 'AbortError') {
+                        rgb.textContent = 'Eyedropper unavailable. Use the color picker or HEX field.';
+                    }
+                }
+            });
+        }
     }
 
-    control.querySelector('[data-color-swatch]').hidden = false;
-    rgb.hidden = false;
-    hex.addEventListener('input', showColor);
-    swatch.addEventListener('input', () => setColor(swatch.value));
-    showColor();
-    if (typeof window.EyeDropper === 'function') {
-        eyedropper.hidden = false;
-        eyedropper.addEventListener('click', async () => {
+    for (const link of document.querySelectorAll('[data-source-dialog]')) {
+        const dialog = document.getElementById(link.dataset.sourceDialog);
+        if (!dialog || typeof dialog.showModal !== 'function') continue;
+        link.addEventListener('click', event => {
+            if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+            event.preventDefault();
+            const title = link.dataset.previewTitle || 'Artwork';
+            const image = dialog.querySelector('img');
+            dialog.querySelector('h2').textContent = title;
+            image.alt = title;
+            image.src = link.href;
+            dialog.showModal();
+        });
+    }
+
+    for (const form of document.querySelectorAll('[data-generate-preview]')) {
+        const button = form.querySelector('button');
+        const status = form.querySelector('[data-preview-status]');
+        const error = form.querySelector('[data-preview-error]');
+        form.addEventListener('submit', async event => {
+            event.preventDefault();
+            if (loadingStudioPage) return;
+            const body = new FormData(form);
+            error.hidden = true;
+            status.hidden = false;
+            button.disabled = true;
             try {
-                const color = await new window.EyeDropper().open();
-                setColor(color.sRGBHex);
-            } catch (error) {
-                if (error.name !== 'AbortError') {
-                    rgb.textContent = 'Eyedropper unavailable. Use the color picker or HEX field.';
-                }
+                await loadStudioPage(form.action, {method: 'POST', body});
+            } catch {
+                button.disabled = false;
+                status.hidden = true;
+                error.hidden = false;
             }
         });
     }
-}
-
-for (const link of document.querySelectorAll('[data-source-dialog]')) {
-    const dialog = document.getElementById(link.dataset.sourceDialog);
-    if (!dialog || typeof dialog.showModal !== 'function') continue;
-    link.addEventListener('click', event => {
-        if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-        event.preventDefault();
-        const title = link.dataset.previewTitle || 'Artwork';
-        const image = dialog.querySelector('img');
-        dialog.querySelector('h2').textContent = title;
-        image.alt = title;
-        image.src = link.href;
-        dialog.showModal();
-    });
-}
-
-for (const form of document.querySelectorAll('[data-generate-preview]')) {
-    const button = form.querySelector('button');
-    const status = form.querySelector('[data-preview-status]');
-    form.addEventListener('submit', event => {
-        if (button.disabled) {
-            event.preventDefault();
-            return;
+    for (const input of document.querySelectorAll('[data-uppercase-caption]')) {
+        function uppercaseCaption() {
+            const original = input.value;
+            const uppercase = original.toUpperCase();
+            if (original === uppercase) return;
+            const start = original.slice(0, input.selectionStart).toUpperCase().length;
+            const end = original.slice(0, input.selectionEnd).toUpperCase().length;
+            input.value = uppercase;
+            input.setSelectionRange(start, end);
         }
-        status.hidden = false;
-        button.disabled = true;
-    });
-    window.addEventListener('pageshow', () => {
-        button.disabled = false;
-        status.hidden = true;
-    });
-}
-for (const input of document.querySelectorAll('[data-uppercase-caption]')) {
-    function uppercaseCaption() {
-        const original = input.value;
-        const uppercase = original.toUpperCase();
-        if (original === uppercase) return;
-        const start = original.slice(0, input.selectionStart).toUpperCase().length;
-        const end = original.slice(0, input.selectionEnd).toUpperCase().length;
-        input.value = uppercase;
-        input.setSelectionRange(start, end);
+
+        input.addEventListener('input', event => {
+            if (!event.isComposing) uppercaseCaption();
+        });
+        input.addEventListener('compositionend', uppercaseCaption);
     }
-
-    input.addEventListener('input', event => {
-        if (!event.isComposing) uppercaseCaption();
-    });
-    input.addEventListener('compositionend', uppercaseCaption);
-}
-const categoryLinks = [...document.querySelectorAll('[data-category-loading]')];
-const categoryStatus = document.querySelector('[data-category-status]');
-for (const link of categoryLinks) {
-    link.addEventListener('click', event => {
-        if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-        if (categoryLinks.some(category => category.hasAttribute('aria-busy'))) {
+    for (const link of document.querySelectorAll('[data-category-loading], [data-gallery-page]')) {
+        const status = document.querySelector(
+            link.hasAttribute('data-category-loading') ? '[data-category-status]' : '[data-gallery-status]',
+        );
+        link.addEventListener('click', async event => {
+            if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
             event.preventDefault();
-            return;
-        }
-        link.setAttribute('aria-busy', 'true');
-        link.querySelector('.preview-spinner').hidden = false;
-        categoryStatus.textContent = `Loading ${link.textContent.trim()} posters…`;
-    });
-}
-if (categoryStatus) {
-    window.addEventListener('pageshow', () => {
-        categoryStatus.textContent = '';
-        for (const link of categoryLinks) {
-            link.removeAttribute('aria-busy');
-            link.querySelector('.preview-spinner').hidden = true;
-        }
-    });
-}
-
-for (const notice of document.querySelectorAll('[data-caption-status]')) {
-    const status = notice.querySelector('[data-translation-message]');
-    const fields = notice.querySelector('[data-translation-fields]');
-    const pending = notice.querySelector('[data-translation-pending]');
-    let checking = false;
-    const timer = window.setInterval(async () => {
-        if (document.hidden || checking) return;
-        checking = true;
-        try {
-            const response = await fetch(notice.dataset.captionStatus, {redirect: 'error'});
-            if (!response.ok) return;
-            const result = await response.json();
-            const missing = result.state === 'missing';
-            fields.hidden = !missing;
-            if (missing) {
-                notice.querySelector('[data-translation-key]').textContent = result.key;
-                notice.querySelector('[data-translation-value]').textContent = result.value;
+            if (loadingStudioPage) return;
+            const spinner = link.querySelector('.preview-spinner');
+            spinner.hidden = false;
+            link.setAttribute('aria-busy', 'true');
+            status.textContent = 'Loading posters…';
+            try {
+                await loadStudioPage(link.href);
+            } catch {
+                spinner.hidden = true;
+                link.removeAttribute('aria-busy');
+                status.textContent = 'Could not load posters. Try again.';
             }
-            const ready = result.state === 'ready';
-            const message = ready ? 'Translation found. This caption is eligible for publication.' :
-                missing ? 'TRANSLATION NOT FOUND' : result.message;
-            if (status.textContent !== message) status.textContent = message;
-            if (ready || result.state === 'invalid') {
-                pending.hidden = true;
-                window.clearInterval(timer);
-            }
-        } catch {
-            // Keep the last status visible and retry on the next interval.
-        } finally {
-            checking = false;
-        }
-    }, 60_000);
-}
-
-for (const form of document.querySelectorAll('[data-replace-form]')) {
-    const caption = form.elements.caption;
-    const genreDestination = form.querySelector('[data-genre-destination]');
-    const choice = form.querySelector('[data-filename-choice]');
-    const action = form.elements.filename_action;
-    const filename = form.elements.new_filename;
-    const reset = form.querySelector('[data-replace-reset]');
-    const save = form.querySelector('button[type="submit"], .actions button');
-    const status = form.querySelector('[data-replace-status]');
-    let suggestion = '';
-    let lastCaption = caption.value.trim().toUpperCase();
-
-    function updateFilename() {
-        const text = caption.value.trim();
-        if (genreDestination) {
-            const {originalCaption, originalPath} = genreDestination.dataset;
-            const uppercase = text.toUpperCase().normalize('NFC');
-            const lowercase = uppercase.toLowerCase().normalize('NFC');
-            const stem = lowercase.toUpperCase().normalize('NFC') === uppercase
-                ? lowercase.replace(/(^|[\s(-])[\p{L}\p{Nl}\p{No}]/gu, match => match.toUpperCase()).normalize('NFC')
-                : uppercase;
-            genreDestination.textContent = !text || uppercase === originalCaption
-                ? originalPath : `genre/${stem}.jpg`;
-            return;
-        }
-        const changed = text && text.toUpperCase() !== choice.dataset.originalCaption.trim().toUpperCase();
-        choice.hidden = !changed;
-        action.disabled = !changed;
-        action.required = Boolean(changed);
-        const adding = changed && action.value === 'new';
-        filename.disabled = !adding;
-        filename.required = Boolean(adding);
-        for (const node of choice.querySelectorAll('[data-new-filename]')) node.hidden = !adding;
-        choice.querySelector('[data-keep-filename]').hidden = action.value !== 'keep';
-
-        const title = text.toLowerCase().replace(/(^|[\s(-])\p{L}/gu, match => match.toUpperCase());
-        const stem = choice.dataset.originalPath.split('/').pop().replace(/\s*\([^()]+\)\.jpg$|\.jpg$/i, '');
-        const next = `${stem} (${title}).jpg`;
-        if (adding && (!filename.value || filename.value === suggestion)) {
-            filename.value = next;
-            suggestion = next;
-        }
+        });
     }
 
-    function busy(control, message, event) {
-        if (form.hasAttribute('aria-busy')) {
+    for (const form of document.querySelectorAll('[data-poster-search]')) {
+        const status = document.querySelector('[data-gallery-status]');
+        const button = form.querySelector('button');
+        const spinner = button.querySelector('.preview-spinner');
+        const pageSize = form.elements.per_page;
+        pageSize.addEventListener('change', () => form.requestSubmit(button));
+        form.addEventListener('submit', async event => {
             event.preventDefault();
-            return;
-        }
-        form.setAttribute('aria-busy', 'true');
-        control.querySelector('.preview-spinner').hidden = false;
-        save.disabled = true;
-        status.textContent = message;
+            if (loadingStudioPage) return;
+            const url = new URL(form.action);
+            url.search = new URLSearchParams(new FormData(form)).toString();
+            button.disabled = true;
+            pageSize.disabled = true;
+            spinner.hidden = false;
+            status.textContent = 'Loading posters…';
+            try {
+                await loadStudioPage(url.href);
+            } catch {
+                button.disabled = false;
+                pageSize.disabled = false;
+                spinner.hidden = true;
+                status.textContent = 'Could not load posters. Try again.';
+            }
+        });
     }
 
-    function updateCaptionChoice() {
-        const value = caption.value.trim().toUpperCase();
-        if (value !== lastCaption) {
-            if (action) action.value = '';
-            lastCaption = value;
+    for (const notice of document.querySelectorAll('[data-caption-status]')) {
+        const status = notice.querySelector('[data-translation-message]');
+        const fields = notice.querySelector('[data-translation-fields]');
+        const pending = notice.querySelector('[data-translation-pending]');
+        let checking = false;
+        const timer = window.setInterval(async () => {
+            if (document.hidden || checking) return;
+            checking = true;
+            try {
+                const response = await fetch(notice.dataset.captionStatus, {redirect: 'error'});
+                if (!response.ok) return;
+                const result = await response.json();
+                const missing = result.state === 'missing';
+                fields.hidden = !missing;
+                if (missing) {
+                    notice.querySelector('[data-translation-key]').textContent = result.key;
+                    notice.querySelector('[data-translation-value]').textContent = result.value;
+                }
+                const ready = result.state === 'ready';
+                const message = ready ? 'Translation found. This caption is eligible for publication.' :
+                    missing ? 'TRANSLATION NOT FOUND' : result.message;
+                if (status.textContent !== message) status.textContent = message;
+                if (ready || result.state === 'invalid') {
+                    pending.hidden = true;
+                    window.clearInterval(timer);
+                }
+            } catch {
+                // Keep the last status visible and retry on the next interval.
+            } finally {
+                checking = false;
+            }
+        }, 60_000);
+        signal.addEventListener('abort', () => window.clearInterval(timer), {once: true});
+    }
+
+    for (const form of document.querySelectorAll('[data-replace-form]')) {
+        const caption = form.elements.caption;
+        const genreDestination = form.querySelector('[data-genre-destination]');
+        const choice = form.querySelector('[data-filename-choice]');
+        const action = form.elements.filename_action;
+        const filename = form.elements.new_filename;
+        const reset = form.querySelector('[data-replace-reset]');
+        const save = form.querySelector('button[type="submit"], .actions button');
+        const status = form.querySelector('[data-replace-status]');
+        const error = form.querySelector('[data-replace-error]');
+        let suggestion = '';
+        let lastCaption = caption.value.trim().toUpperCase();
+
+        function updateFilename() {
+            const text = caption.value.trim();
+            if (genreDestination) {
+                const {originalCaption, originalPath} = genreDestination.dataset;
+                const uppercase = text.toUpperCase().normalize('NFC');
+                const lowercase = uppercase.toLowerCase().normalize('NFC');
+                const stem = lowercase.toUpperCase().normalize('NFC') === uppercase
+                    ? lowercase.replace(/(^|[\s(-])[\p{L}\p{Nl}\p{No}]/gu, match => match.toUpperCase()).normalize('NFC')
+                    : uppercase;
+                genreDestination.textContent = !text || uppercase === originalCaption
+                    ? originalPath : `genre/${stem}.jpg`;
+                return;
+            }
+            const changed = text && text.toUpperCase() !== choice.dataset.originalCaption.trim().toUpperCase();
+            choice.hidden = !changed;
+            action.disabled = !changed;
+            action.required = Boolean(changed);
+            const adding = changed && action.value === 'new';
+            filename.disabled = !adding;
+            filename.required = Boolean(adding);
+            for (const node of choice.querySelectorAll('[data-new-filename]')) node.hidden = !adding;
+            choice.querySelector('[data-keep-filename]').hidden = action.value !== 'keep';
+
+            const title = text.toLowerCase().replace(/(^|[\s(-])\p{L}/gu, match => match.toUpperCase());
+            const stem = choice.dataset.originalPath.split('/').pop().replace(/\s*\([^()]+\)\.jpg$|\.jpg$/i, '');
+            const next = `${stem} (${title}).jpg`;
+            if (adding && (!filename.value || filename.value === suggestion)) {
+                filename.value = next;
+                suggestion = next;
+            }
         }
+
+        function busy(control, message, event) {
+            if (form.hasAttribute('aria-busy')) {
+                event.preventDefault();
+                return;
+            }
+            form.setAttribute('aria-busy', 'true');
+            control.querySelector('.preview-spinner').hidden = false;
+            save.disabled = true;
+            status.textContent = message;
+        }
+
+        function clearBusy() {
+            form.removeAttribute('aria-busy');
+            for (const control of [save, reset]) control.querySelector('.preview-spinner').hidden = true;
+            save.disabled = false;
+            status.textContent = '';
+        }
+
+        function updateCaptionChoice() {
+            const value = caption.value.trim().toUpperCase();
+            if (value !== lastCaption) {
+                if (action) action.value = '';
+                lastCaption = value;
+            }
+            updateFilename();
+        }
+
+        caption.addEventListener('input', updateCaptionChoice);
+        caption.addEventListener('change', updateCaptionChoice);
+        action?.addEventListener('change', updateFilename);
+        form.addEventListener('submit', async event => {
+            event.preventDefault();
+            if (form.hasAttribute('aria-busy')) return;
+            const body = new FormData(form);
+            error.hidden = true;
+            error.textContent = '';
+            busy(save, 'Saving draft…', event);
+            try {
+                const response = await fetch(form.action, {
+                    method: 'POST', headers: {Accept: 'application/json'}, body, redirect: 'error',
+                });
+                const result = response.headers.get('Content-Type')?.includes('application/json')
+                    ? await response.json() : {};
+                if (response.status === 201 && result.location) {
+                    try {
+                        await loadStudioPage(result.location);
+                    } catch {
+                        window.location.assign(result.location);
+                    }
+                    return;
+                }
+                const messages = {
+                    400: 'Your form session expired. Keep a copy of your edits before reloading.',
+                    401: 'Your sign-in expired. Keep a copy of your edits before signing in again.',
+                    403: 'This account cannot save this submission.',
+                    413: 'The upload is too large. Choose a PNG up to 8 MiB.',
+                    429: 'Membership verification is temporarily rate limited. Wait and retry.',
+                    503: 'Studio is temporarily unavailable. Try again shortly.',
+                };
+                error.textContent = result.error || messages[response.status] ||
+                    'Studio could not confirm the save. Check Submissions in another tab before retrying.';
+            } catch {
+                error.textContent = 'Studio could not confirm the save. Check Submissions in another tab before retrying.';
+            }
+            clearBusy();
+            error.hidden = false;
+        });
+        reset.addEventListener('click', async event => {
+            if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+            event.preventDefault();
+            if (loadingStudioPage || form.hasAttribute('aria-busy')) return;
+            busy(reset, 'Restoring original settings…', event);
+            try {
+                await loadStudioPage(reset.href);
+            } catch {
+                clearBusy();
+                error.textContent = 'Could not restore original settings. Your edits are still here.';
+                error.hidden = false;
+            }
+        });
+        window.addEventListener('pageshow', () => {
+            clearBusy();
+            updateFilename();
+        }, {signal});
         updateFilename();
     }
-
-    caption.addEventListener('input', updateCaptionChoice);
-    caption.addEventListener('change', updateCaptionChoice);
-    action?.addEventListener('change', updateFilename);
-    form.addEventListener('submit', event => busy(save, 'Saving draft…', event));
-    reset.addEventListener('click', event => {
-        if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-        busy(reset, 'Restoring original settings…', event);
-    });
-    window.addEventListener('pageshow', () => {
-        form.removeAttribute('aria-busy');
-        for (const control of [save, reset]) control.querySelector('.preview-spinner').hidden = true;
-        save.disabled = false;
-        status.textContent = '';
-        updateFilename();
-    });
-    updateFilename();
 }
+
+initializeStudioPage();

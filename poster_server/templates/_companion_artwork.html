@@ -1,0 +1,38 @@
+{% if companions %}
+<section class="panel preview">
+  <h2>Artwork files</h2>
+  <h3>Poster</h3>
+  <p><code>{{ intent.destination }}</code> · {{ poster_change|capitalize }}</p>
+  {% for assets in (('logo',), ('standard', 'bigger')) %}
+  <h3>{{ 'Logo' if assets == ('logo',) else 'Overlays' }}</h3>
+  <div class="split">
+    {% for asset in assets %}
+    {% set row = companions[asset] %}
+    {% set label = {'logo': 'Logo', 'standard': 'Standard overlay', 'bigger': 'Bigger overlay'}[asset] %}
+    {% set proposed = url_for('image', identity=item.id, revision=item.revision, asset=asset) %}
+    <div>
+      {% if assets|length > 1 %}<h4>{{ label }}</h4>{% endif %}
+      <p><code>{{ row.destination }}</code> · {{ row.change|capitalize }}</p>
+      <div class="actions">
+      {% if row.change == 'replace' %}
+      {% set current = url_for('image', identity=item.id, revision=item.revision, asset=asset, version='current') %}
+      <figure>
+        <a href="{{ current }}" data-source-dialog="source-preview" data-preview-title="Current {{ label }}">
+          <img class="companion-preview" src="{{ current }}" alt="Current {{ label }}">
+        </a>
+        <figcaption>Current</figcaption>
+      </figure>
+      {% endif %}
+      <figure>
+        <a href="{{ proposed }}" data-source-dialog="source-preview" data-preview-title="{{ label }}">
+          <img class="companion-preview" src="{{ proposed }}" alt="{{ label }}">
+        </a>
+        {% if row.change == 'replace' %}<figcaption>Proposed</figcaption>{% endif %}
+      </figure>
+      </div>
+    </div>
+    {% endfor %}
+  </div>
+  {% endfor %}
+</section>
+{% endif %}

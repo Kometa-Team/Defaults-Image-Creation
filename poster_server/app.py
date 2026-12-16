@@ -77,6 +77,8 @@ def process(store, identity):
                 or sha256(regular(folder,'source')) != item['source_hash']
                 or sha256(regular(folder,value['artifact'])) != value['artifact_hash']):
             raise Invalid('Processing evidence changed')
+        from .artwork import check_companions
+        check_companions(item['request'], value['validation'], folder)
         store.finish(identity,revision,value)
         return
     except DiagnosticError as error:
@@ -165,8 +167,15 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             'Content-Security-Policy':"default-src 'self'; img-src 'self'; style-src 'self'; script-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'"})
         return response
 
+    def wants_replace_json():
+        return (request.endpoint == 'new' and request.method == 'POST'
+                and request.args.get('action') == 'replace'
+                and request.accept_mimetypes.best == 'application/json')
+
     @app.errorhandler(Invalid)
     def invalid(error):
+        if wants_replace_json():
+            return jsonify(error=str(error)), 409
         return render_template('error.html', message=str(error),
                                translation_url=WEBLATE if isinstance(error, MissingTranslation) else None),409
 
@@ -317,7 +326,8 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
 
     def guided_submission(previous, prior_item):
         from . import guided
-        from .replacement import current, image_from
+        from .artwork import identity as artwork_identity, paths as companion_paths
+        from .replacement import companion_blobs, companion_image, current, image_from
 
         prior_request = prior_item['request'] if prior_item else {}
         prior_intent = prior_request.get('guided', {})
@@ -441,15 +451,34 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                         if len(raw) > MAX_UPLOAD or hashlib.sha256(raw).hexdigest() != prior_item['source_hash']:
                             raise Invalid('The saved logo could not be verified. Upload it again.')
                         upload = FileStorage(BytesIO(raw), filename='previous-logo.png')
-                        if prior_intent.get('logo_source') == 'catalog':
-                            details['logo_source'] = 'catalog'
+                        if prior_intent.get('logo_source') in {'catalog', 'published'}:
+                            details['logo_source'] = prior_intent['logo_source']
                     if upload is None:
                         logo = guided.catalog_logo(category, selection)
                         if logo is None:
                             raise Invalid('The catalog logo is unavailable. Upload a transparent PNG instead.')
                         upload = FileStorage(sources.enter_context(logo.open('rb')), filename=logo.name)
                         details['logo_source'] = 'catalog'
-                    if (action == 'replace' and category == 'genre' and details.get('logo_source') != 'catalog'
+                    paths = companion_paths(details['destination'])
+                    details['companions'] = companion_blobs(paths)
+                    original_paths = companion_paths(path)
+                    details['reuse_companions'] = bool(details.get('logo_source') in {'catalog', 'published'}
+                                                       and paths == original_paths)
+                    if details['reuse_companions']:
+                        published_logo = details['companions']['logo']
+                        if keep_logo:
+                            from create_people_posters.github_inventory_core import blob_sha
+                            if ((published_logo and published_logo != blob_sha(raw))
+                                    or (not published_logo and details['logo_source'] == 'published')):
+                                raise Invalid('The published logo changed. Reset to the current artwork or upload an icon.')
+                        elif published_logo:
+                            upload = FileStorage(BytesIO(companion_image(published_logo)), filename='published-logo.png')
+                            details['logo_source'] = 'published'
+                    if details['previous'] is None and any(details['companions'].values()):
+                        if category != 'playlist' or not details['reuse_companions']:
+                            raise Invalid('A logo or overlay already exists for this filename. Choose a different destination or replace the existing artwork.')
+                    details['artwork_identity'] = artwork_identity()
+                    if (category == 'genre' and not details.get('logo_source')
                             and (not keep_logo or prior_intent.get('genre_frame'))):
                         # Saved logos from before frame support may already include the bezel.
                         from .genre_frame import frame_identity
@@ -460,12 +489,19 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                 raise
             except (ValueError,OSError):
                 raise Invalid('That collection or its rendering resources are unavailable') from None
-        return redirect(url_for('detail',identity=identity))
+        location = url_for('detail', identity=identity)
+        if wants_replace_json():
+            return jsonify(location=location), 201
+        return redirect(location)
 
     def replace_page(guided, category, previous, prior_request, revision):
         inventory = guided.replacement_inventory(category)
         query = request.args.get('q', '').strip()[:120]
         requested_page = request.args.get('page', 1, type=int)
+        page_sizes = (5, 10, 25, 50, 100)
+        page_size = request.args.get('per_page', 10, type=int)
+        if page_size not in page_sizes:
+            page_size = 10
         key = request.args.get('poster')
         if key is not None:
             selected = next((item for item in inventory if item['key'] == key), None)
@@ -486,7 +522,8 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                 if filename_action == 'new':
                     new_filename = prior_request['guided']['destination'].rsplit('/', 1)[1]
             return render_template('replace.html', category=category, policy=guided.CATEGORIES[category],
-                                   previous=previous, query=query, page=requested_page, selected=selected, color=color,
+                                   previous=previous, query=query, page=requested_page, page_size=page_size,
+                                   selected=selected, color=color,
                                    caption=caption, captions=guided.PLAYLIST_CAPTIONS,
                                    original_caption=original_caption, filename_action=filename_action,
                                    new_filename=new_filename,
@@ -494,13 +531,12 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                                    catalog_logo=(not correcting or reset) and guided.catalog_logo(category, key) is not None)
         matches = [item for item in inventory
                    if query.casefold() in (item['label'] + ' ' + item['path']).casefold()]
-        page_size = 12
         pages = max(1, (len(matches) + page_size - 1) // page_size)
         page = max(1, min(pages, requested_page))
         start = (page - 1) * page_size
         return render_template('replace.html', category=category, policy=guided.CATEGORIES[category],
                                previous=previous, query=query, matches=matches[start:start+page_size],
-                               count=len(matches), page=page, pages=pages)
+                               count=len(matches), page=page, pages=pages, page_size=page_size, page_sizes=page_sizes)
 
     @app.get('/published/<category>/<blob>.jpg')
     def replacement_thumbnail(category, blob):
@@ -546,7 +582,10 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             dependency = deletion_dependency(intent['destination'])
         receipt = store.publication_receipt(identity,item['revision'])
         issue = caption_issue(item['request']) if not receipt or receipt['state'] != 'published' else None
+        from .artwork import companion_rows, poster_change
+        companions = companion_rows(item) if item['status'] != 'stale' else {}
         return render_template('detail.html',item=item,history=store.history(identity), intent=intent,
+                               companions=companions, poster_change=poster_change(item),
                                dependency=dependency, receipt=receipt, translation_issue=issue, weblate=WEBLATE)
 
     def caption_issue(submission):
@@ -599,7 +638,9 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         from .guided import DEFINITION_REQUIRED, deletion_dependency
         dependency = (DEFINITION_REQUIRED if intent.get('proposed') else
                       deletion_dependency(path) if intent.get('action') == 'delete' else None)
+        from .artwork import companion_rows, poster_change
         return render_template('destination.html',item=item,path=path,previous=previous,target=target,
+                               companions=companion_rows(item), poster_change=poster_change(item),
                                intent=intent,dependency=dependency)
 
     def target_for_review(item, path):
@@ -612,6 +653,11 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         previous = intent['previous']
         if (previous is None and observed is not None) or (previous and not same_image(previous,observed)):
             raise Invalid('The canonical destination changed. Create and submit a fresh revision.')
+        if 'companions' in intent:
+            from .artwork import paths
+            from .replacement import companion_blobs
+            if companion_blobs(paths(intent['destination'])) != intent['companions']:
+                raise Invalid('A published logo or overlay changed. Create and submit a fresh revision.')
         return previous
 
     @app.get('/submissions/<identity>/canonical')
@@ -653,7 +699,19 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
     @app.get('/submissions/<identity>/<int:revision>/<asset>')
     def image(identity,revision,asset):
         item = accessible(identity,revision)
-        if asset == 'source':
+        from .artwork import COMPANIONS, companion_rows
+        if asset in COMPANIONS and item['status'] not in {'stale','failed','processing'}:
+            row = companion_rows(item).get(asset)
+            if row is None:
+                abort(404)
+            if 'sha256' not in row or request.args.get('version') == 'current':
+                from .replacement import companion_image
+                if not row['previous']:
+                    abort(404)
+                return send_file(BytesIO(companion_image(row['previous']['blob'])), mimetype='image/png',
+                                 conditional=False, etag=False)
+            name = COMPANIONS[asset]
+        elif asset == 'source':
             name = 'source'
         elif asset == 'prior':
             intent = item['request'].get('guided', {})

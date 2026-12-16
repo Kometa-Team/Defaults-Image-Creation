@@ -1,7 +1,7 @@
 {% extends 'base.html' %}
 {% block content %}
 {% if selected %}
-<a class="back" href="{{ url_for('new', revise=previous, action='replace', category=category, q=query, page=page) }}">Back to {{ policy.name }} posters</a>
+<a class="back" href="{{ url_for('new', revise=previous, action='replace', category=category, q=query, page=page, per_page=page_size) }}">Back to {{ policy.name }} posters</a>
 <h1>{{ 'Revise' if correcting else 'Replace' }} {{ selected.label }}</h1>
 <div class="split">
   <section class="panel">
@@ -21,7 +21,7 @@
       {% if catalog_logo %}
       <figure class="catalog-logo">
         <img src="{{ url_for('replacement_logo', category=category, selection=selected.key) }}" alt="">
-        <figcaption>Catalog logo. Used unless you upload a replacement.</figcaption>
+        <figcaption>Catalog logo. Studio uses the published logo when available, or this catalog logo if you leave the upload blank.</figcaption>
       </figure>
       {% endif %}
       {% set keep_logo = correcting and not reset %}
@@ -73,9 +73,10 @@
       {% endif %}
       <div class="actions">
         <button>{{ 'Save corrected revision' if correcting else 'Save draft' }}<span class="preview-spinner" aria-hidden="true" hidden></span></button>
-        <a class="button quiet" data-replace-reset href="{{ url_for('new', revise=previous, action='replace', category=category, poster=selected.key, q=query, page=page, reset=1) }}">Reset to original<span class="preview-spinner" aria-hidden="true" hidden></span></a>
+        <a class="button quiet" data-replace-reset href="{{ url_for('new', revise=previous, action='replace', category=category, poster=selected.key, q=query, page=page, per_page=page_size, reset=1) }}">Reset to original<span class="preview-spinner" aria-hidden="true" hidden></span></a>
       </div>
       <p class="small muted" data-replace-status role="status"></p>
+      <p class="notice" data-replace-error role="alert" hidden></p>
       {% if reset %}
       <p class="small muted">
         {% if catalog_logo %}The original catalog logo, caption and color are selected.{% else %}The catalog caption and color are restored. Upload an icon to continue.{% endif %}
@@ -86,22 +87,28 @@
   </section>
 </div>
 {% else %}
-<a class="back" href="{{ url_for('new', revise=previous, action='replace') }}">Choose another category</a>
+<a class="back" href="{{ url_for('new', revise=previous, action='replace', per_page=page_size) }}">Choose another category</a>
 <h1>Replace a {{ policy.name | lower }} poster</h1>
-<form method="get" class="poster-search">
+<form method="get" class="poster-search" data-poster-search>
   {% if previous %}<input type="hidden" name="revise" value="{{ previous }}">{% endif %}
   <input type="hidden" name="action" value="replace">
   <input type="hidden" name="category" value="{{ category }}">
   <label>Find published artwork<input type="search" name="q" value="{{ query }}" maxlength="120"></label>
-  <button>Search</button>
-  {% if query %}<a href="{{ url_for('new', revise=previous, action='replace', category=category) }}">Clear search</a>{% endif %}
+  <label class="poster-page-size">Posters per page
+    <select name="per_page">
+      {% for size in page_sizes %}<option value="{{ size }}"{% if size == page_size %} selected{% endif %}>{{ size }}</option>{% endfor %}
+    </select>
+  </label>
+  <button>Search<span class="preview-spinner" aria-hidden="true" hidden></span></button>
+  {% if query %}<a href="{{ url_for('new', revise=previous, action='replace', category=category, per_page=page_size) }}">Clear search</a>{% endif %}
 </form>
+<p class="small muted" role="status" data-gallery-status></p>
 {% if matches %}
 <p class="muted">{{ count }} eligible {{ 'poster' if count == 1 else 'posters' }}</p>
 <ul class="poster-gallery">
   {% for poster in matches %}
   <li>
-    <a href="{{ url_for('new', revise=previous, action='replace', category=category, poster=poster.key, q=query, page=page) }}">
+    <a href="{{ url_for('new', revise=previous, action='replace', category=category, poster=poster.key, q=query, page=page, per_page=page_size) }}">
       <img src="{{ url_for('replacement_thumbnail', category=category, blob=poster.blob) }}" alt="" loading="lazy" width="360" height="540">
       <span>{{ poster.label }}</span>
     </a>
@@ -110,9 +117,9 @@
 </ul>
 {% if pages > 1 %}
 <nav class="actions" aria-label="Poster gallery pages">
-  {% if page > 1 %}<a href="{{ url_for('new', revise=previous, action='replace', category=category, q=query, page=page-1) }}">Previous</a>{% endif %}
+  {% if page > 1 %}<a data-gallery-page href="{{ url_for('new', revise=previous, action='replace', category=category, q=query, page=page-1, per_page=page_size) }}">Previous<span class="preview-spinner" aria-hidden="true" hidden></span></a>{% endif %}
   <span>Page {{ page }} of {{ pages }}</span>
-  {% if page < pages %}<a href="{{ url_for('new', revise=previous, action='replace', category=category, q=query, page=page+1) }}">Next</a>{% endif %}
+  {% if page < pages %}<a data-gallery-page href="{{ url_for('new', revise=previous, action='replace', category=category, q=query, page=page+1, per_page=page_size) }}">Next<span class="preview-spinner" aria-hidden="true" hidden></span></a>{% endif %}
 </nav>
 {% endif %}
 {% else %}

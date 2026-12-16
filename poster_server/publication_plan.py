@@ -88,6 +88,12 @@ def approved_member(store, item):
     member = dict(id=item['id'],revision=item['revision'],binding=item['binding'],
                   approval=approval['sequence'],destination=destination,size=size,
                   sha256=item['artifact_hash'],previous=previous)
+    from .artwork import companion_rows
+    companions = companion_rows(item)
+    if companions:
+        member['companions'] = companions
+        if previous and previous['sha256'] == member['sha256']:
+            member['change'] = 'unchanged'
     if deleting:
         if not previous or size != previous['size'] or item['artifact_hash'] != previous['sha256']:
             raise Invalid('The approved deletion target no longer matches its exact JPEG')
@@ -95,30 +101,62 @@ def approved_member(store, item):
     return member
 
 
+def member_files(member):
+    yield {**member, 'asset': 'source' if member.get('action') == 'delete' else 'poster.jpg'}
+    from .artwork import COMPANIONS
+    for asset, row in member.get('companions', {}).items():
+        yield dict(row, id=member['id'], revision=member['revision'], asset=COMPANIONS[asset])
+
+
+def member_cost(member):
+    changed = [file for file in member_files(member) if file.get('change') != 'unchanged']
+    return len(changed), sum(file['size'] for file in changed)
+
+
+def path_access(members):
+    paths, writes = set(), set()
+    for member in members:
+        for file in member_files(member):
+            key = collision_key(file['destination'])
+            paths.add(key)
+            if file.get('change') != 'unchanged':
+                writes.add(key)
+    return paths, writes
+
+
 def destinations(github, paths):
-    wanted = {PurePosixPath(path).parts[0] for path in paths}
+    folders = {PurePosixPath(path).parent.parts for path in paths}
     head, tree = github.head(BRANCH)
-    root = github.tree(tree)
-    if root.get('truncated') is not False:
-        raise GitHubError('Incomplete default branch inventory')
+    inventories = {}
+
+    def entries(tree):
+        if tree not in inventories:
+            inventory = github.tree(tree)
+            if inventory.get('truncated') is not False:
+                raise GitHubError('Incomplete destination inventory')
+            inventories[tree] = inventory['tree']
+        return inventories[tree]
+
     occupied = {}
-    for folder in wanted:
-        entries = [entry for entry in root['tree'] if path_key(entry['path']) == path_key(folder)]
-        if not entries:
-            continue
-        if len(entries) != 1 or entries[0]['path'] != folder or entries[0]['mode'] != '040000':
-            occupied.update((collision_key(path),None) for path in paths if path.startswith(folder + '/'))
-            continue
-        subtree = github.tree(entries[0]['sha'])
-        if subtree.get('truncated') is not False:
-            raise GitHubError('Incomplete destination inventory')
-        for entry in subtree['tree']:
-            path = f"{folder}/{entry['path']}"
-            key = collision_key(path)
-            if key in occupied or entry['mode'] != '100644':
-                occupied[key] = None
-            else:
-                occupied[key] = dict(path=path, blob=entry['sha'])
+    for folder in folders:
+        parent = tree
+        for part in folder:
+            matches = [entry for entry in entries(parent) if path_key(entry['path']) == path_key(part)]
+            if not matches:
+                break
+            if len(matches) != 1 or matches[0]['path'] != part or matches[0]['mode'] != '040000':
+                occupied.update((collision_key(path), None) for path in paths
+                                if PurePosixPath(path).parent.parts == folder)
+                break
+            parent = matches[0]['sha']
+        else:
+            for entry in entries(parent):
+                path = '/'.join((*folder, entry['path']))
+                key = collision_key(path)
+                if key in occupied or entry['mode'] != '100644':
+                    occupied[key] = None
+                else:
+                    occupied[key] = dict(path=path, blob=entry['sha'])
     return head, occupied
 
 
@@ -153,7 +191,7 @@ def preview(store, actor, selected=None, *, client=None):
         members.append(member)
     if members:
         try:
-            paths = [member['destination'] for member in members]
+            paths = [file['destination'] for member in members for file in member_files(member)]
             if client is not None:
                 head, occupied = destinations(client, paths)
             else:
@@ -164,21 +202,26 @@ def preview(store, actor, selected=None, *, client=None):
     else:
         head, occupied = None, {}
 
-    counts = Counter(collision_key(member['destination']) for member in members)
+    counts = Counter(collision_key(file['destination']) for member in members for file in member_files(member))
+    _, writes = path_access(members)
     eligible = []
     for member in members:
-        key = collision_key(member['destination'])
-        if counts[key] > 1:
-            reason = 'More than one approved revision targets this path'
-        elif not matches_destination(member, occupied):
+        files = list(member_files(member))
+        count, size = member_cost(member)
+        if any(counts[collision_key(file['destination'])] > 1 and collision_key(file['destination']) in writes
+               for file in files):
+            reason = 'More than one approved revision targets this artwork path'
+        elif any(not matches_destination(file, occupied) for file in files):
             reason = ('Approved deletion target changed' if member.get('action') == 'delete' else
                       'Approved replacement preimage changed' if member['previous'] else
                       'Destination already exists or collides with an existing path')
-        elif (member.get('action') != 'delete' and member['previous']
-              and member['previous']['sha256'] == member['sha256']):
-            reason = 'Current artwork already matches the approved JPEG'
-        elif not 0 < member['size'] <= min(max_bytes, MAX_ARTIFACT_BYTES):
-            reason = 'Approved JPEG exceeds the configured batch byte limit'
+        elif not count or (not member.get('companions') and member.get('action') != 'delete'
+                           and member['previous'] and member['previous']['sha256'] == member['sha256']):
+            reason = 'Current artwork already matches the approved artwork'
+        elif count > max_files or size > max_bytes or any(
+                not 0 < file['size'] <= MAX_ARTIFACT_BYTES for file in files
+                if file.get('change') != 'unchanged'):
+            reason = 'Approved artwork exceeds the configured batch file or byte limit'
         else:
             eligible.append(member)
             continue
@@ -187,5 +230,5 @@ def preview(store, actor, selected=None, *, client=None):
     manifest = sealed(dict(kind='approved-library-publication-manifest',
                            baseline=dict(repository=REPOSITORY, branch=BRANCH, head=head),
                            members=eligible))
-    plan = batch_plan(manifest, max_files=max_files, max_bytes=max_bytes)
+    plan = batch_plan(manifest, max_files=max_files, max_bytes=max_bytes, member_cost=member_cost)
     return dict(plan=plan, excluded=excluded)

@@ -7,7 +7,7 @@ import secrets
 import time
 
 from .adapters import fingerprint
-from .publication_plan import approved_member, collision_key
+from .publication_plan import approved_member, path_access
 from .storage import Invalid
 
 LEASE_SECONDS = 180
@@ -21,6 +21,13 @@ def _candidate(store, member):
         raise Invalid('The current revision differs from this publication authorization')
 
 
+def active_paths(db, *, except_batch=''):
+    rows = db.execute("""
+        SELECT approval FROM poster_batches WHERE id<>? AND state IN ('queued','publishing','pr_open')
+        """, (except_batch,))
+    return path_access(member for row in rows for member in json.loads(row['approval'])['members'])
+
+
 def confirm(store, actor, preview, digest):
     from .publication_plan import REPOSITORY, BRANCH
     if actor['role'] != 'maintainer' or not hmac.compare_digest(preview['sha256'], digest):
@@ -29,9 +36,7 @@ def confirm(store, actor, preview, digest):
     if not batches:
         raise Invalid('The plan contains no eligible posters')
     with store.db() as db:
-        held = {collision_key(row['destination']) for row in db.execute("""
-            SELECT m.destination FROM poster_batch_members m JOIN poster_batches b ON b.id=m.batch
-            WHERE b.state IN ('queued','publishing','pr_open')""")}
+        held, held_writes = active_paths(db)
         for batch in batches:
             members = batch['members']
             batch_id = fingerprint(dict(repository=REPOSITORY, branch=BRANCH, members=members))
@@ -52,10 +57,11 @@ def confirm(store, actor, preview, digest):
                     (member['id'],member['revision'])).fetchone()
                 if active:
                     raise Invalid('A selected revision already belongs to another publication batch')
-                path = collision_key(member['destination'])
-                if path in held:
+                paths, writes = path_access([member])
+                if writes & held or paths & held_writes:
                     raise Invalid('A destination belongs to another active publication batch')
-                held.add(path)
+                held.update(paths)
+                held_writes.update(writes)
             now = time.time()
             db.execute("INSERT INTO poster_batches(id,actor,approval,state,created,available) VALUES(?,?,?,'queued',?,?)",
                        (batch_id,actor['id'],json.dumps(batch,sort_keys=True),now,now))
@@ -75,17 +81,14 @@ def retry(store, actor, batch):
     if actor['role'] != 'maintainer' or re.fullmatch(r'[0-9a-f]{64}',batch) is None:
         raise Invalid('Only Maintainers can retry a recorded publication batch')
     with store.db() as db:
-        row = db.execute('SELECT state,error FROM poster_batches WHERE id=?',(batch,)).fetchone()
+        row = db.execute('SELECT state,error,approval FROM poster_batches WHERE id=?',(batch,)).fetchone()
         if not row or row['state'] != 'needs_attention':
             raise Invalid('The publication batch is no longer eligible for retry')
         if row['error'] == 'Draft closed without a merge':
             raise Invalid('Create and approve a new revision after an owner closes the draft')
-        own = {collision_key(row['destination']) for row in db.execute(
-            'SELECT destination FROM poster_batch_members WHERE batch=?',(batch,))}
-        others = {collision_key(row['destination']) for row in db.execute("""
-            SELECT m.destination FROM poster_batch_members m JOIN poster_batches b ON b.id=m.batch
-            WHERE b.id<>? AND b.state IN ('queued','publishing','pr_open')""",(batch,))}
-        if own & others:
+        paths, writes = path_access(json.loads(row['approval'])['members'])
+        held, held_writes = active_paths(db, except_batch=batch)
+        if writes & held or paths & held_writes:
             raise Invalid('A destination belongs to another active publication batch')
         db.execute("UPDATE poster_batches SET state='queued',available=?,lease=NULL,expires=NULL WHERE id=?",
                    (time.time(),batch))

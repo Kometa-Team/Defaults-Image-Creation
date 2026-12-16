@@ -13,6 +13,7 @@ from werkzeug.datastructures import FileStorage, MultiDict
 from poster_server import guided
 from poster_server.adapters import fingerprint, template_matches
 from poster_server.app import create_app
+from poster_server.artwork import paths as companion_paths
 from poster_server.logscan_identity import LogscanIdentity
 from poster_server.publication_queue import receipts, retry
 from poster_server.publisher import run_once
@@ -141,8 +142,11 @@ def test_guided_render_draft_restart_and_merge(studio,action,category,path):
     start = studio.author.get('/posters/new',base_url=ORIGIN)
     assert b'What do you want to do?' in start.data
     assert all(label.encode() in start.data for label in guided.ACTIONS.values())
+    companions = companion_paths(path)
     if action == 'replace':
         studio.remote.put(path,image_bytes('JPEG','green'))
+        for destination in companions.values():
+            studio.remote.put(destination, logo(padding=12)[0].getvalue())
     selection = next(key for key,(_,destination) in guided.catalog_targets(category).items() if destination == path)
     additions = {'background':'#274F42','caption':'PROPER VIEWING ORDER'} if category == 'playlist' else {}
     if action == 'replace' and category == 'playlist':
@@ -158,6 +162,15 @@ def test_guided_render_draft_restart_and_merge(studio,action,category,path):
     review = studio.reviewer.get(response.location+'/destination',base_url=ORIGIN)
     assert (b'Current artwork' in review.data) == (action == 'replace')
     assert b'Proposed artwork' in review.data
+    for asset, destination in companions.items():
+        assert destination.encode() in review.data
+        image = studio.reviewer.get(response.location + '/1/' + asset, base_url=ORIGIN)
+        assert image.mimetype == 'image/png'
+        with Image.open(BytesIO(image.data)) as artwork:
+            if asset != 'logo':
+                width, height = (285, 85) if asset == 'standard' else (440, 100)
+                assert artwork.width <= width and artwork.height <= height
+                assert artwork.width == width or artwork.height == height
     ambiguous = MultiDict((key, field(review, key)) for key in ('csrf', 'revision', 'binding', 'target'))
     ambiguous.add('decision', 'approved')
     ambiguous.add('decision', 'rejected')
@@ -166,6 +179,8 @@ def test_guided_render_draft_restart_and_merge(studio,action,category,path):
     assert b'Choose exactly one review decision' in rejected.data
     assert studio.store.inspect(identity)['status'] == 'ready_for_review'
     assert studio.decision(response.location,page=review).status_code == 302
+    with patch.dict('os.environ', {'POSTER_BATCH_MAX_FILES': '3'}):
+        assert b'Approved artwork exceeds' in studio.plan(identity).data
     studio.confirm(studio.plan(identity))
     queue = studio.reviewer.get('/posters/',base_url=ORIGIN)
     assert (response.location + '/withdraw').encode() not in queue.data
@@ -174,11 +189,58 @@ def test_guided_render_draft_restart_and_merge(studio,action,category,path):
     assert blocked.status_code == 409
     studio.draft_and_restart()
     approved = studio.store.inspect(identity)['artifact_hash']
-    studio.remote.default_files[path] = studio.remote.files[path]
+    assert studio.remote.files.keys() == {path, *companions.values()}
+    if action == 'replace':
+        missing = companions['bigger']
+        studio.remote.default_files.update({p: blob for p, blob in studio.remote.files.items() if p != missing})
+        incomplete = studio.merge()
+        assert incomplete['state'] == 'needs_attention'
+        retry(studio.store, studio.store.logscan_user(MAINTAINER), incomplete['batch'])
+    studio.remote.default_files.update(studio.remote.files)
     assert hashlib.sha256(studio.remote.blobs[studio.remote.files[path]]).hexdigest() == approved
     assert studio.merge()['state'] == 'published'
     page = studio.author.get(response.location,base_url=ORIGIN)
     assert b'GitHub PR #3' in page.data and b'Verified on Default-Images master' in page.data
+
+
+def test_color_only_preview_preserves_published_companions(studio):
+    studio.remote.put(ACTION, image_bytes('JPEG', 'green'))
+    companions = companion_paths(ACTION)
+    originals = logo()[0].getvalue()
+    for path in companions.values():
+        studio.remote.put(path, originals)
+    selection = next(key for key, (_, path) in guided.catalog_targets('genre').items() if path == ACTION)
+    saved = studio.create('replace', 'genre', selection, background='#78485A')
+    assert saved.status_code == 302, saved.text
+    identity = saved.location.rsplit('/', 1)[1]
+    redirected = studio.author.get(f'/posters/new?revise={identity}', base_url=ORIGIN)
+    revision_url = redirected.location
+    revision_form = studio.author.get(revision_url, base_url=ORIGIN)
+    studio.remote.put(companions['logo'], logo(padding=20)[0].getvalue())
+    correction = studio.author.post(revision_url, base_url=ORIGIN, data={
+        'csrf': field(revision_form, 'csrf'), 'selection': selection, 'caption': 'ACTION',
+        'expected_revision': field(revision_form, 'expected_revision'),
+        'published_blob': field(revision_form, 'published_blob'), 'background': '#78485A',
+    })
+    assert correction.status_code == 409 and b'The published logo changed' in correction.data
+    assert studio.store.item(identity)['source_hash'] == hashlib.sha256(originals).hexdigest()
+    studio.remote.put(companions['logo'], originals)
+
+    studio.submit(saved.location, render=True)
+    review = studio.reviewer.get(saved.location+'/destination', base_url=ORIGIN)
+    assert review.data.count(b'Unchanged') == 3
+    assert studio.reviewer.get(saved.location+'/1/logo', base_url=ORIGIN).data == originals
+    studio.remote.put(companions['standard'], logo(padding=12)[0].getvalue())
+    stale = studio.decision(saved.location, page=review)
+    assert stale.status_code == 409
+    assert b'logo or overlay changed' in stale.data
+    studio.remote.put(companions['standard'], originals)
+    assert studio.decision(saved.location).status_code == 302
+    studio.confirm(studio.plan(identity))
+    studio.draft_and_restart()
+    assert studio.remote.files.keys() == {ACTION}
+    studio.remote.default_files.update(studio.remote.files)
+    assert studio.merge()['state'] == 'published'
 
 
 def test_queue_removal_respects_ownership_and_uses_display_names(studio):
@@ -316,6 +378,38 @@ def test_genre_filename_follows_caption_and_checks_collisions(studio, monkeypatc
     assert studio.remote.default_files[path] == original and studio.remote.pr_writes == 0
 
 
+def test_inline_replacement_collision_can_retry_with_same_upload(studio):
+    original = 'genre/Adult Cartoon.jpg'
+    studio.remote.put(original, image_bytes('JPEG', 'green'))
+    studio.remote.put('genre/Monster.jpg', image_bytes('JPEG', 'red'))
+    key = next(key for key, (_, path) in guided.catalog_targets('genre').items() if path == original)
+    url = f'/posters/new?action=replace&category=genre&poster={key}'
+    page = studio.author.get(url, base_url=ORIGIN)
+    assert b'data-replace-error' in page.data
+    source, filename = logo()
+    raw = source.read()
+    form = dict(csrf=field(page, 'csrf'), selection=key, published_blob=field(page, 'published_blob'),
+                background='#102030')
+    headers = {'Accept': 'application/json'}
+    rejected = studio.author.post(url, base_url=ORIGIN, headers=headers,
+                                  data=dict(form, source=(BytesIO(raw), filename), caption='Monster'))
+    assert rejected.status_code == 409
+    assert 'genre/Monster.jpg already exists' in rejected.json['error']
+    assert 'Location' not in rejected.headers
+    actor = studio.store.logscan_user({'id': '11', 'name': 'Contributor', 'maintainer': False})
+    assert studio.store.list(actor) == []
+
+    saved = studio.author.post(url, base_url=ORIGIN, headers=headers,
+                               data=dict(form, source=(BytesIO(raw), filename), caption='Studio Monster'))
+    assert saved.status_code == 201
+    location = saved.json['location']
+    assert location.startswith('/posters/submissions/')
+    item = studio.store.item(location.rsplit('/', 1)[-1])
+    assert item['request']['guided']['destination'] == 'genre/Studio Monster.jpg'
+    assert item['request']['guided']['background'] == '#102030'
+    assert item['source_hash'] == hashlib.sha256(raw).hexdigest()
+
+
 def test_existing_pr_with_legacy_filename_choice_still_reconciles(studio):
     from poster_server.replacement import current
 
@@ -325,7 +419,10 @@ def test_existing_pr_with_legacy_filename_choice_still_reconciles(studio):
     actor = studio.store.logscan_user({'id': '11', 'name': 'Contributor', 'maintainer': False})
     intent = dict(action='replace', category='genre', destination=ACTION, previous=current(ACTION),
                   proposed=False, background='', filename_action='keep')
-    with source.open('rb') as stream:
+    from poster_server.adapters import template
+    old_template = template('default', key)
+    old_template['application']['adapters.py'] = '279e8c820fe885ab7368da3a66cf55260a77cb5bd998f82f209aad55f64d9bf8'
+    with patch('poster_server.storage.template', return_value=old_template), source.open('rb') as stream:
         identity = studio.store.create(
             actor, dict(kind='default', template=key, title='Action', caption='COMEDY'),
             FileStorage(stream, filename=source.name), guided=intent,
@@ -397,8 +494,8 @@ def test_custom_caption_requires_synced_translation(studio, monkeypatch):
     studio.draft_and_restart()
     names = None
     destination = 'genre/Adult Mega.jpg'
-    assert studio.remote.files.keys() == {destination}
-    studio.remote.default_files[destination] = studio.remote.files[destination]
+    assert studio.remote.files.keys() == {destination, *companion_paths(destination).values()}
+    studio.remote.default_files.update(studio.remote.files)
     merged = studio.merge()
     assert merged['state'] == 'published' and merged['verified_head'] == MERGE
 
@@ -498,6 +595,37 @@ def test_replace_gallery_caches_browsing_and_rechecks_selected_artwork(studio, m
     assert stale.status_code == 409 and b'published poster changed' in stale.data
     updated = studio.author.get(root + f'&poster={key}', base_url=ORIGIN)
     assert field(updated, 'published_blob') == remote.default_files[PLAYLIST]
+
+
+def test_replace_gallery_page_sizes_and_navigation(studio, monkeypatch):
+    key = next(key for key, (_, path) in guided.catalog_targets('genre').items() if path == ACTION)
+    inventory = [dict(key=key, label='Action', path=ACTION, blob='a' * 40)]
+    inventory.extend(
+        dict(key=f'genre-{index}', label=f'Genre {index}', path=f'genre/Genre {index}.jpg', blob='b' * 40)
+        for index in range(1, 110)
+    )
+    monkeypatch.setattr(guided, 'replacement_inventory', lambda category: inventory)
+    root = '/posters/new?action=replace&category=genre'
+
+    for query, size in [('', 10), ('&per_page=invalid', 10), ('&per_page=20', 10),
+                        ('&per_page=5', 5), ('&per_page=25', 25), ('&per_page=50', 50), ('&per_page=100', 100)]:
+        page = studio.author.get(root + query, base_url=ORIGIN)
+        assert page.status_code == 200
+        assert page.data.count(b'loading="lazy"') == size
+        assert f'<option value="{size}" selected>'.encode() in page.data
+
+    last = studio.author.get(root + '&q=genre&per_page=100&page=99', base_url=ORIGIN)
+    assert last.data.count(b'loading="lazy"') == 10
+    assert b'Page 2 of 2' in last.data
+    assert b'q=genre&amp;page=1&amp;per_page=100' in last.data
+    assert b'action=replace&amp;per_page=100' in last.data
+
+    categories = studio.author.get('/posters/new?action=replace&per_page=100', base_url=ORIGIN)
+    assert b'category=playlist&amp;per_page=100' in categories.data
+
+    selected = studio.author.get(root + f'&poster={key}&q=Action&per_page=25&page=1', base_url=ORIGIN)
+    assert selected.status_code == 200
+    assert b'q=Action&amp;page=1&amp;per_page=25' in selected.data
 
 
 @pytest.mark.parametrize('padding', [37 * 1024, 160 * 1024])
