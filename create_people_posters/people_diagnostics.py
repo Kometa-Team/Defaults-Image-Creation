@@ -113,6 +113,10 @@ def register_secret(value: str | None) -> None:
 
 def register_environment(environment=None) -> None:
     for key, value in (os.environ if environment is None else environment).items():
+        # Studio's secure-cookie flag controls HTTPS handling. Registering its
+        # Boolean value as a secret would reject revision paths such as /1.
+        if key == "POSTER_SECURE_COOKIE" and value in ("0", "1"):
+            continue
         # POSIX shells expose the current directory as PWD. Treat it as a path
         # only when it exactly matches the current directory; a separate PWD
         # password remains protected as a credential.
