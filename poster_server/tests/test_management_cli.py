@@ -109,6 +109,16 @@ elif args[0] == "inspect":
     return run, backups
 
 
+@pytest.mark.parametrize("argument,code", [("help", 0), ("--help", 0), ("122", 1)])
+def test_help_lists_current_commands_without_touching_deployment(deployment, argument, code):
+    run, backups = deployment
+    result, calls = run(argument)
+    assert result.returncode == code
+    output = result.stdout if code == 0 else result.stderr
+    assert all(f"  {command} " in output for command in ("start", "backup", "verify", "update", "install", "help"))
+    assert not calls and not backups.exists()
+
+
 def test_install_creates_executable_host_command(deployment):
     run, backups = deployment
     result, _ = run("install")

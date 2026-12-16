@@ -32,7 +32,7 @@ CATEGORIES = {
     'playlist': {
         'name': 'Playlist', 'example': 'playlist/Arrowverse (Timeline Order).jpg',
         'blob': '3cfcfb0efb1745fbeccb8904819003221d2d2e5e',
-        'criteria': 'Use a transparent PNG logo that fits the bounded playlist layout. The catalog sets the English caption and font. You can choose a background color.',
+        'criteria': 'Use a transparent PNG logo that fits the bounded playlist layout. The catalog sets the font. For replacements, choose a caption or enter another English caption. You can choose a background color.',
     },
 }
 DEFINITION_REQUIRED = 'Add the Kometa collection or playlist definition and its DIC catalog mapping, then create a revision using that mapping before publishing.'
@@ -72,11 +72,14 @@ def genre_caption(path):
     return unicodedata.normalize('NFC', PurePosixPath(path).stem.upper())
 
 
-def new_genre_path(caption, original):
+def caption_filename_stem(caption):
     # Lowercasing for title case can change uppercase text such as capital ẞ.
-    stem = caption.lower()
-    if unicodedata.normalize('NFC', stem.upper()) != caption:
-        stem = caption
+    lower = caption.lower()
+    return lower if unicodedata.normalize('NFC', lower.upper()) == caption else caption
+
+
+def new_genre_path(caption, original):
+    stem = caption_filename_stem(caption)
     try:
         destination = new_poster_path('genre', stem + '.jpg', original)
     except Invalid:
@@ -84,6 +87,26 @@ def new_genre_path(caption, original):
     destination = unicodedata.normalize('NFC', destination)
     if genre_caption(destination) != caption:
         raise Invalid('Use a Genre caption that can form a JPEG filename with the same lettering.')
+    return destination
+
+
+def playlist_base_name(path, original_caption):
+    stem = PurePosixPath(path).stem
+    base, separator, suffix = stem.rpartition(' (')
+    if separator and suffix.endswith(')') and suffix[:-1].casefold() == original_caption.casefold():
+        return base
+    return stem
+
+
+def new_playlist_path(caption, original, original_caption):
+    stem = caption_filename_stem(caption)
+    name = playlist_base_name(original, original_caption)
+    try:
+        destination = new_poster_path('playlist', f'{name} ({stem}).jpg', original)
+    except Invalid:
+        raise Invalid('Use a Playlist caption that can form a distinct JPEG filename.') from None
+    if not unicodedata.normalize('NFC', PurePosixPath(destination).stem.upper()).endswith(f' ({caption})'):
+        raise Invalid('Use a Playlist caption that can form a JPEG filename with the same lettering.')
     return destination
 
 

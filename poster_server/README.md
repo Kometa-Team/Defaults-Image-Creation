@@ -131,7 +131,7 @@ The host CLI manages the existing `poster-studio` Compose project from
 sudo bash /opt/poster-studio/poster_server/poster-studio install
 ```
 
-For normal operation:
+Run `poster-studio help` for the available commands. For normal operation:
 
 ```sh
 sudo poster-studio start

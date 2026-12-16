@@ -45,6 +45,7 @@
           {% for option in captions %}
           <option value="{{ option }}"{% if option == caption %} selected{% endif %}>{{ option }}</option>
           {% endfor %}
+          <option value="other"{% if caption not in captions %} selected{% endif %}>Other</option>
         </select>
         {% else %}
         <input type="text" name="caption" value="{{ caption }}" maxlength="200" data-uppercase-caption autocapitalize="characters" required>
@@ -55,17 +56,25 @@
       <p>Repository filename <output data-genre-destination data-original-caption="{{ original_caption }}" data-original-path="{{ selected.path }}">{{ selected.path }}</output></p>
       <p class="small muted">The filename follows the caption. Changing the caption creates a separate poster and keeps <code>{{ selected.path }}</code> published.</p>
       {% else %}
+      <div data-custom-playlist>
+        <label>Other English caption
+          <input name="custom_caption" value="{{ caption if caption not in captions else '' }}" maxlength="200" data-uppercase-caption autocapitalize="characters">
+          <small>Use an English caption from Kometa’s Defaults translations. Studio checks the translation and the new filename.</small>
+        </label>
+        <p>Repository filename <output data-playlist-destination data-playlist-base="{{ playlist_base }}">{% if caption not in captions and new_filename %}playlist/{{ new_filename }}{% endif %}</output></p>
+        <p class="small muted">A custom caption creates a separate poster and keeps <code>{{ selected.path }}</code> published.</p>
+      </div>
       <fieldset class="poster-color" data-filename-choice data-original-caption="{{ original_caption }}" data-original-path="{{ selected.path }}">
         <legend>Repository filename</legend>
         <label>When the caption changes
           <select name="filename_action">
             <option value="">Choose what to do</option>
-            <option value="new"{% if filename_action == 'new' %} selected{% endif %}>Create a separate poster</option>
+            <option value="new"{% if caption in captions and filename_action == 'new' %} selected{% endif %}>Create a separate poster</option>
             <option value="keep"{% if filename_action == 'keep' %} selected{% endif %}>Keep the original filename</option>
           </select>
         </label>
         <label data-new-filename>New filename
-          <input name="new_filename" maxlength="124" value="{{ new_filename }}" placeholder="Monster.jpg">
+          <input name="new_filename" maxlength="124" value="{{ new_filename if caption in captions else '' }}" placeholder="Monster.jpg">
         </label>
         <small data-new-filename>{{ selected.path }} stays published when you create a separate poster. Studio checks that the new filename is available.</small>
         <small data-keep-filename>Keeping the filename replaces {{ selected.path }} with the changed caption after approval and publication.</small>

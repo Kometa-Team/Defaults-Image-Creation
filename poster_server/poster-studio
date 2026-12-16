@@ -11,6 +11,25 @@ COMPOSE=(docker compose -p poster-studio --env-file "$APP/.env" -f "$APP/poster_
 
 fail() { printf '%s\n' "$*" >&2; exit 1; }
 
+usage() {
+  cat <<'USAGE'
+Usage: poster-studio COMMAND
+
+  start                 Start the existing Studio web container and check HTTP
+  backup                Save and verify a backup of Studio's data
+  verify DIRECTORY      Verify a saved backup
+  update [REVISION]     Update from DIC main or a full commit SHA on main
+  install               Install the CLI from the Studio checkout
+  help                  Show these commands
+USAGE
+}
+
+case "${1:-}" in
+  help|-h|--help) usage; exit 0 ;;
+  start|backup|verify|update|install) ;;
+  *) usage >&2; exit 1 ;;
+esac
+
 timed() {
   local label="$1" started=$SECONDS
   shift
@@ -306,5 +325,4 @@ case "${1:-}" in
     [[ $2 == "$BACKUPS"/auto-* && ${2#"$BACKUPS"/} != */* && -d $2 && ! -L $2 ]] || fail 'Choose a backup directory directly under the backup root.'
     verify_backup "$2"
     ;;
-  *) fail 'Usage: poster-studio {install|start|backup|verify BACKUP_DIRECTORY|update [REVISION]}' ;;
 esac

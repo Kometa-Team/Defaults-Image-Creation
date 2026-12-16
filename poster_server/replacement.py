@@ -29,16 +29,21 @@ def read_image(github, blob, image_format='JPEG'):
     data = base64.b64decode(''.join(value['content'].splitlines()),validate=True)
     if len(data) != value['size'] or blob_sha(data) != blob:
         raise Invalid('Canonical artwork does not match its Git blob')
+    check_image(data, image_format)
+    return data
+
+
+def check_image(data, image_format):
     with Image.open(BytesIO(data)) as image:
         if image.format != image_format:
             raise Invalid(f'Canonical image is not a {image_format}')
         if image_format == 'PNG' and (image.width * image.height > 24_000_000 or getattr(image, 'n_frames', 1) != 1):
             raise Invalid('Canonical PNG is not a bounded single-frame image')
         image.verify()
-    return data
 
 
 def current(destination):
+    stage = 'inventory'
     try:
         with requests.Session() as session:
             github = ReadOnlyGitHub(session=session)
@@ -49,23 +54,30 @@ def current(destination):
             entry = occupied[key]
             if not entry or entry['path'] != destination:
                 raise Invalid('The destination has a case, extension or file type collision')
-            data = read_image(github,entry['blob'])
+            stage = 'JPEG'
+            data = exact_image(github, session, destination, entry['blob'], 'JPEG', head)
             return dict(path=destination,head=head,blob=entry['blob'],size=len(data),
                         sha256=hashlib.sha256(data).hexdigest())
-    except (GitHubError, BulkError, OSError, TypeError, ValueError, KeyError) as error:
-        if isinstance(error,Invalid):
+    except (GitHubError, BulkError, OSError, TypeError, ValueError, KeyError, Image.DecompressionBombError) as error:
+        if isinstance(error, Invalid):
             raise
-        raise Invalid('Cannot verify the current canonical JPEG. Try again later.') from None
+        status = error.status if isinstance(error, GitHubError) else 0
+        logging.getLogger(__name__).warning('Studio canonical artwork verification failed during %s (GitHub status %s).',
+                                            stage, status or 'unknown')
+        if stage == 'inventory':
+            raise Invalid('Cannot verify the current artwork inventory. Try again shortly.') from None
+        raise Invalid('Cannot verify the current canonical JPEG. Try again shortly.') from None
 
 
 def image_from(previous):
     try:
         with requests.Session() as session:
-            data = read_image(ReadOnlyGitHub(session=session),previous['blob'])
+            github = ReadOnlyGitHub(session=session)
+            data = exact_image(github, session, previous['path'], previous['blob'], 'JPEG', previous.get('head', BRANCH))
             if len(data) != previous['size'] or hashlib.sha256(data).hexdigest() != previous['sha256']:
                 raise Invalid('Canonical JPEG differs from the reviewed preimage')
             return data
-    except (GitHubError, BulkError, OSError, TypeError, ValueError, KeyError) as error:
+    except (GitHubError, BulkError, OSError, TypeError, ValueError, KeyError, Image.DecompressionBombError) as error:
         if isinstance(error,Invalid):
             raise
         raise Invalid('Cannot load the reviewed canonical JPEG. Try again later.') from None
@@ -119,11 +131,12 @@ class ArtworkUnavailable(Invalid):
     """An exact remote preview could not be fetched."""
 
 
-def raw_companion(session, path, blob):
+def raw_image(session, path, blob, image_format, ref):
     path = relative_path(path)
-    if not path.endswith('.png'):
-        raise Invalid('Expected a PNG companion path')
-    url = f"https://raw.githubusercontent.com/{REPOSITORY}/{BRANCH}/{quote(path, safe='/')}"
+    suffix = '.png' if image_format == 'PNG' else '.jpg'
+    if not path.endswith(suffix) or (ref != BRANCH and re.fullmatch(r'[a-f0-9]{40}', ref) is None):
+        raise Invalid('Invalid canonical image path or revision')
+    url = f"https://raw.githubusercontent.com/{REPOSITORY}/{ref}/{quote(path, safe='/')}"
     with session.get(url, timeout=(3, 5), stream=True, allow_redirects=False) as response:
         if response.status_code != 200:
             return None
@@ -134,26 +147,31 @@ def raw_companion(session, path, blob):
                 return None
     if blob_sha(data) != blob:
         return None
-    verify_image(data, MAX_ARTIFACT_BYTES, '.png')
+    if image_format == 'PNG':
+        verify_image(data, MAX_ARTIFACT_BYTES, suffix)
+    else:
+        check_image(data, image_format)
     return bytes(data)
+
+
+def exact_image(github, session, path, blob, image_format, ref):
+    if not isinstance(blob, str) or re.fullmatch(r'[a-f0-9]{40}', blob) is None:
+        raise Invalid('Invalid canonical image identity')
+    try:
+        data = raw_image(session, path, blob, image_format, ref)
+        if data is not None:
+            return data
+    except (requests.RequestException, OSError, ValueError, Image.DecompressionBombError):
+        pass
+    # The blob endpoint can still supply the exact bytes when raw cannot.
+    return read_image(github, blob, image_format)
 
 
 @lru_cache(maxsize=12)
 def companion_image(blob, path):
-    if not isinstance(blob, str) or re.fullmatch(r'[a-f0-9]{40}', blob) is None:
-        raise Invalid('Invalid canonical image identity')
     with requests.Session() as session:
-        session.trust_env = False
         try:
-            data = raw_companion(session, path, blob)
-            if data is not None:
-                return data
-        except (requests.RequestException, OSError, ValueError):
-            pass
-        # An existing revision may refer to a PNG that master has replaced.
-        # Retrieve its original Git blob when the public file cannot supply exact bytes.
-        try:
-            return read_image(ReadOnlyGitHub(session=session), blob, 'PNG')
+            return exact_image(ReadOnlyGitHub(session=session), session, path, blob, 'PNG', BRANCH)
         except (GitHubError, OSError, TypeError, ValueError, KeyError, Image.DecompressionBombError) as error:
             status = error.status if isinstance(error, GitHubError) else None
             logging.getLogger(__name__).warning('Studio companion preview unavailable (GitHub blob status %s).',
