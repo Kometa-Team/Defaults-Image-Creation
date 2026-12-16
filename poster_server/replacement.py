@@ -4,16 +4,18 @@ import base64
 from functools import lru_cache
 import hashlib
 from io import BytesIO
+import logging
 import re
+from urllib.parse import quote
 
 from PIL import Image
 import requests
 
-from create_defaults.bulk.common import BulkError
-from create_defaults.bulk.remote import GitHubError, ReadOnlyGitHub
+from create_defaults.bulk.common import BulkError, relative_path
+from create_defaults.bulk.remote import GitHubError, ReadOnlyGitHub, verify_image
 from create_people_posters.github_inventory_core import blob_sha
 
-from .publication_plan import MAX_ARTIFACT_BYTES, collision_key, destinations
+from .publication_plan import BRANCH, MAX_ARTIFACT_BYTES, REPOSITORY, collision_key, destinations
 from .storage import Invalid
 
 
@@ -113,10 +115,47 @@ def companion_blobs(paths):
         raise Invalid('Cannot verify the current logo and overlays. Try again later.') from None
 
 
+class ArtworkUnavailable(Invalid):
+    """An exact remote preview could not be fetched."""
+
+
+def raw_companion(session, path, blob):
+    path = relative_path(path)
+    if not path.endswith('.png'):
+        raise Invalid('Expected a PNG companion path')
+    url = f"https://raw.githubusercontent.com/{REPOSITORY}/{BRANCH}/{quote(path, safe='/')}"
+    with session.get(url, timeout=(3, 5), stream=True, allow_redirects=False) as response:
+        if response.status_code != 200:
+            return None
+        data = bytearray()
+        for chunk in response.iter_content(32768):
+            data.extend(chunk)
+            if len(data) > MAX_ARTIFACT_BYTES:
+                return None
+    if blob_sha(data) != blob:
+        return None
+    verify_image(data, MAX_ARTIFACT_BYTES, '.png')
+    return bytes(data)
+
+
 @lru_cache(maxsize=12)
-def companion_image(blob):
-    try:
-        with requests.Session() as session:
+def companion_image(blob, path):
+    if not isinstance(blob, str) or re.fullmatch(r'[a-f0-9]{40}', blob) is None:
+        raise Invalid('Invalid canonical image identity')
+    with requests.Session() as session:
+        session.trust_env = False
+        try:
+            data = raw_companion(session, path, blob)
+            if data is not None:
+                return data
+        except (requests.RequestException, OSError, ValueError):
+            pass
+        # An existing revision may refer to a PNG that master has replaced.
+        # Retrieve its original Git blob when the public file cannot supply exact bytes.
+        try:
             return read_image(ReadOnlyGitHub(session=session), blob, 'PNG')
-    except (GitHubError, BulkError, OSError, TypeError, ValueError, KeyError):
-        raise Invalid('Cannot load the reviewed PNG. Try again later.') from None
+        except (GitHubError, OSError, TypeError, ValueError, KeyError, Image.DecompressionBombError) as error:
+            status = error.status if isinstance(error, GitHubError) else None
+            logging.getLogger(__name__).warning('Studio companion preview unavailable (GitHub blob status %s).',
+                                                status if isinstance(status, int) else 'unknown')
+            raise ArtworkUnavailable('Cannot load the reviewed PNG. Try again shortly.') from None

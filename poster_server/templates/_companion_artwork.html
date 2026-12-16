@@ -16,17 +16,21 @@
       <div class="actions">
       {% if row.change == 'replace' %}
       {% set current = url_for('image', identity=item.id, revision=item.revision, asset=asset, version='current') %}
-      <figure>
+      <figure data-companion-preview>
         <a href="{{ current }}" data-source-dialog="source-preview" data-preview-title="Current {{ label }}">
-          <img class="companion-preview" src="{{ current }}" alt="Current {{ label }}">
+          <img class="companion-preview" src="{{ current }}" alt="Current {{ label }}" loading="lazy" decoding="async">
         </a>
+        <p data-preview-retry hidden><span role="status">Preview unavailable.</span>
+          <button type="button" class="button quiet">Retry image</button></p>
         <figcaption>Current</figcaption>
       </figure>
       {% endif %}
-      <figure>
+      <figure data-companion-preview>
         <a href="{{ proposed }}" data-source-dialog="source-preview" data-preview-title="{{ label }}">
-          <img class="companion-preview" src="{{ proposed }}" alt="{{ label }}">
+          <img class="companion-preview" src="{{ proposed }}" alt="{{ label }}" loading="lazy" decoding="async">
         </a>
+        <p data-preview-retry hidden><span role="status">Preview unavailable.</span>
+          <button type="button" class="button quiet">Retry image</button></p>
         {% if row.change == 'replace' %}<figcaption>Proposed</figcaption>{% endif %}
       </figure>
       </div>
