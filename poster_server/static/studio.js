@@ -240,6 +240,65 @@ function initializeStudioPage() {
         signal.addEventListener('abort', () => window.clearInterval(timer), {once: true});
     }
 
+    for (const result of document.querySelectorAll('[data-clear-delete-selection]')) {
+        try { sessionStorage.removeItem(result.dataset.clearDeleteSelection); } catch { /* Current-page selection works without storage. */ }
+    }
+    for (const form of document.querySelectorAll('[data-delete-gallery]')) {
+        const {selectionKey, selectionLimit} = form.dataset;
+        const boxes = Array.from(form.querySelectorAll('input[name="target"]'));
+        const clear = form.querySelector('[data-delete-clear]');
+        const count = form.querySelector('[data-delete-count]');
+        const path = value => value.slice(41);
+        let selected = new Map();
+        try {
+            const saved = JSON.parse(sessionStorage.getItem(selectionKey) || '[]');
+            if (Array.isArray(saved)) {
+                selected = new Map(saved.filter(value => typeof value === 'string' && /^[a-f0-9]{40}:/.test(value))
+                    .slice(0, Number(selectionLimit)).map(value => [path(value), value]));
+            }
+        } catch { /* Selection still works on this page. */ }
+
+        function update(message = '') {
+            for (const box of boxes) box.checked = selected.get(path(box.value)) === box.value;
+            clear.hidden = !selected.size;
+            count.textContent = message || selected.size + ' selected across gallery pages';
+            try { sessionStorage.setItem(selectionKey, JSON.stringify([...selected.values()])); } catch { /* Optional browser persistence. */ }
+        }
+
+        for (const box of boxes) {
+            const destination = path(box.value);
+            if (selected.has(destination) && selected.get(destination) !== box.value) selected.delete(destination);
+            box.addEventListener('change', () => {
+                if (!box.checked) selected.delete(destination);
+                else if (selected.size >= Number(selectionLimit)) {
+                    update('Select up to ' + selectionLimit + ' posters at a time.');
+                    return;
+                } else selected.set(destination, box.value);
+                update();
+            });
+        }
+        clear.addEventListener('click', () => { selected.clear(); update(); });
+        form.addEventListener('submit', event => {
+            if (!selected.size) {
+                event.preventDefault();
+                update('Select at least one poster.');
+                return;
+            }
+            for (const input of form.querySelectorAll('[data-off-page-target]')) input.remove();
+            const visible = new Set(boxes.filter(box => box.checked).map(box => box.value));
+            for (const value of selected.values()) {
+                if (visible.has(value)) continue;
+                const input = document.createElement('input');
+                input.type = 'hidden';
+                input.name = 'target';
+                input.value = value;
+                input.dataset.offPageTarget = '';
+                form.append(input);
+            }
+        });
+        update();
+    }
+
     for (const form of document.querySelectorAll('[data-replace-form]')) {
         const caption = form.elements.caption;
         const genreDestination = form.querySelector('[data-genre-destination]');

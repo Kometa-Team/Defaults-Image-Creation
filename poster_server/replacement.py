@@ -43,21 +43,39 @@ def check_image(data, image_format):
 
 
 def current(destination):
+    artwork = current_artwork([destination])[destination]
+    return artwork[0] if artwork else None
+
+
+def current_artwork(paths, *, max_bytes=MAX_ARTIFACT_BYTES, expected=None):
     stage = 'inventory'
     try:
         with requests.Session() as session:
             github = ReadOnlyGitHub(session=session)
-            head,occupied = destinations(github,[destination])
-            key = collision_key(destination)
-            if key not in occupied:
-                return None
-            entry = occupied[key]
-            if not entry or entry['path'] != destination:
-                raise Invalid('The destination has a case, extension or file type collision')
+            head, occupied = destinations(github, paths)
+            observed = {}
+            for path in paths:
+                key = collision_key(path)
+                entry = occupied.get(key)
+                if key in occupied and (entry is None or entry['path'] != path):
+                    raise Invalid(f'{path} has a case, extension or file type collision')
+                if expected is not None and (entry is None or expected[path] != entry['blob']):
+                    raise Invalid(f'{path} changed. Open the gallery again to review the current artwork.')
+                observed[path] = entry
             stage = 'JPEG'
-            data = exact_image(github, session, destination, entry['blob'], 'JPEG', head)
-            return dict(path=destination,head=head,blob=entry['blob'],size=len(data),
-                        sha256=hashlib.sha256(data).hexdigest())
+            result = {}
+            size = 0
+            for path, entry in observed.items():
+                if entry is None:
+                    result[path] = None
+                    continue
+                data = exact_image(github, session, path, entry['blob'], 'JPEG', head)
+                size += len(data)
+                if size > max_bytes:
+                    raise Invalid('The selected artwork exceeds the batch size limit. Select fewer posters.')
+                result[path] = (dict(path=path, head=head, blob=entry['blob'], size=len(data),
+                                     sha256=hashlib.sha256(data).hexdigest()), data)
+            return result
     except (GitHubError, BulkError, OSError, TypeError, ValueError, KeyError, Image.DecompressionBombError) as error:
         if isinstance(error, Invalid):
             raise

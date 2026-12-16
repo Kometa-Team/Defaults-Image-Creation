@@ -317,6 +317,10 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                     and intent.get('action') == 'replace'):
                 return redirect(url_for('new', revise=previous, action='replace',
                                         category=intent['category'], poster=item['request']['template']))
+            if (request.method in {'GET', 'HEAD'} and 'action' not in request.args
+                    and intent.get('action') == 'add' and intent.get('base_poster')):
+                return redirect(url_for('new', revise=previous, action='add', category=intent['category'],
+                                        base=intent['base_poster']))
             return guided_submission(previous, item)
         if request.method == 'POST':
             parts = request.form.get('selection','').split(':',1)
@@ -342,14 +346,18 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         action = request.args.get('action')
         category = request.args.get('category')
         reset = action == 'replace' and request.args.get('reset') == '1'
+        base = request.args.get('base')
         if (action is not None and action not in guided.ACTIONS) or (
                 category is not None and (not action or category not in guided.CATEGORIES)):
             abort(404)
         proposing = request.args.get('propose') == '1'
-        if proposing and (action != 'add' or category is None):
+        if proposing and (action != 'add' or category is None or base is not None):
             abort(404)
-        if request.method in {'GET', 'HEAD'} and action == 'replace' and category:
-            return replace_page(guided, category, previous, prior_request,
+        if base is not None and (action != 'add' or category is None):
+            abort(404)
+        catalog_destinations = action == 'add' and request.args.get('catalog') == '1'
+        if request.method in {'GET', 'HEAD'} and category and not proposing and not catalog_destinations:
+            return gallery_page(guided, action, category, previous, prior_request,
                                 prior_item['revision'] if prior_item else None)
         if request.method in {'GET', 'HEAD'}:
             return render_template('guided.html', actions=guided.ACTIONS, categories=guided.CATEGORIES,
@@ -361,26 +369,32 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             raise Invalid('Choose an action and category before submitting')
         selection = request.form.get('selection','')
         reason = request.form.get('reason','').strip()
-        proposed = proposing and selection == 'unmapped'
+        proposed = base is not None or (proposing and selection == 'unmapped')
         if proposing and not proposed:
             raise Invalid('Select a valid proposal')
         fields = {'csrf','selection'}
         if action == 'delete':
             fields.add('reason')
-        elif proposed:
+        elif proposing:
             fields.add('proposed_title')
+        elif base is not None:
+            fields.update(('caption', 'background'))
+            if category == 'playlist':
+                fields.add('playlist_name')
         if action != 'delete' and category == 'playlist':
             fields.add('background')
         if action == 'replace':
             fields.update(('published_blob', 'background', 'caption', 'filename_action', 'new_filename'))
             if category == 'playlist':
                 fields.add('custom_caption')
-        correcting = bool(previous and action == 'replace' and prior_intent.get('action') == 'replace'
+        correcting = bool(previous and (action == 'replace' or base is not None)
+                          and prior_intent.get('action') == action and prior_intent.get('base_poster') == base
                           and prior_request['template'] == selection)
-        if correcting:
+        versioned_edit = correcting or bool(previous and base is not None)
+        if versioned_edit:
             fields.add('expected_revision')
         expected_revision = request.form.get('expected_revision', type=int)
-        if correcting and expected_revision != prior_item['revision']:
+        if versioned_edit and expected_revision != prior_item['revision']:
             raise Invalid('The submission changed. Reopen the current revision to make corrections.')
         if set(request.form) - fields or any(len(request.form.getlist(k)) != 1 for k in request.form):
             raise Invalid('One or more inputs are unavailable for this action or category')
@@ -388,7 +402,20 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             if request.files or not 1 <= len(reason) <= 1000:
                 raise Invalid('Enter a reason for deleting the selected published poster')
             path = guided.canonical_path(selection,category)
-        elif proposed:
+        elif base is not None:
+            selected = next((entry for entry in guided.published_inventory(category) if entry['path'] == base), None)
+            if selected is None or not selected['base'] or selection != selected['base']:
+                raise Invalid('Choose a published poster as the base from this category.')
+            caption = unicodedata.normalize('NFC', request.form.get('caption', '').strip().upper())
+            if not caption:
+                raise Invalid('Enter an English caption for the new poster.')
+            if category == 'genre':
+                path = guided.new_genre_path(caption, base)
+                title = caption
+            else:
+                title = request.form.get('playlist_name', '').strip()
+                path = guided.new_playlist_path(caption, base, title)
+        elif proposing:
             selection,title,path = guided.proposed_mapping(category,request.form.get('proposed_title',''))
         else:
             target = guided.catalog_targets(category).get(selection)
@@ -418,12 +445,16 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         observed = current(path)
         if action == 'add' and observed is not None:
             raise Invalid('The destination already exists. Use Replace a poster.')
+        if base is not None:
+            require_unmapped_destination(guided, category, path)
         if action == 'replace' and (observed is None or observed['blob'] != request.form.get('published_blob')):
             guided.invalidate_replacement_inventory()
             raise Invalid('The published poster changed. Select it again to review the latest artwork.')
         if action == 'delete' and observed is None:
             raise Invalid('The selected poster is no longer published. Review the current inventory.')
         details = dict(action=action,category=category,destination=path,previous=observed,proposed=proposed)
+        if base is not None:
+            details['base_poster'] = base
         if action == 'replace':
             if category == 'genre':
                 catalog_caption = guided.genre_caption(path)
@@ -445,18 +476,15 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                 if new_filename and filename_action != 'new':
                     raise Invalid('Choose a separate poster before entering a new filename.')
             if filename_action == 'new':
-                from .publication_plan import collision_key
                 if category == 'genre':
                     destination = guided.new_genre_path(caption, path)
                 elif custom_playlist:
-                    destination = guided.new_playlist_path(caption, path, catalog_caption)
+                    destination = guided.new_playlist_path(caption, path, guided.playlist_base_name(path, catalog_caption))
                 else:
                     destination = guided.new_poster_path(category, new_filename, path)
                 if current(destination) is not None:
                     raise Invalid(f'{destination} already exists. Select it directly in Replace if you intend to replace it.')
-                if any(collision_key(mapped) == collision_key(destination)
-                       for _, mapped in guided.catalog_targets(category).values()):
-                    raise Invalid(f'{destination} already has a catalog mapping. Choose that mapping in New.')
+                require_unmapped_destination(guided, category, destination)
                 details.update(destination=destination, previous=None, reference=observed, proposed=True,
                                filename_action='new')
                 # Proposed Genre renders use the reviewed caption as their title.
@@ -467,7 +495,10 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             details['reason'] = reason
             identity = store.create_deletion(g.user,details,image_from(observed),previous)
         else:
-            upload, details['background'] = guided.render_inputs(action, category, request.files, request.form.get('background', ''))
+            upload, details['background'] = guided.render_inputs(
+                action, category, request.files, request.form.get('background', ''),
+                based_on_published=base is not None, reuse_source=correcting,
+            )
             metadata = dict(kind='default',template=selection,title=title,caption=caption)
             keep_logo = upload is None and correcting and not reset
             try:
@@ -526,16 +557,38 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             return jsonify(location=location), 201
         return redirect(location)
 
-    def replace_page(guided, category, previous, prior_request, revision):
-        inventory = guided.replacement_inventory(category)
+    def require_unmapped_destination(guided, category, destination):
+        from .publication_plan import collision_key
+        if any(collision_key(mapped) == collision_key(destination)
+               for _, mapped in guided.catalog_targets(category).values()):
+            raise Invalid(f'{destination} already has a catalog mapping. Choose that mapping in New.')
+
+    def gallery_page(guided, action, category, previous, prior_request, revision):
+        inventory = guided.replacement_inventory(category) if action == 'replace' else guided.published_inventory(category)
         query = request.args.get('q', '').strip()[:120]
         requested_page = request.args.get('page', 1, type=int)
         page_sizes = (5, 10, 25, 50, 100)
         page_size = request.args.get('per_page', 10, type=int)
         if page_size not in page_sizes:
             page_size = 10
+        base = request.args.get('base')
+        if action == 'add' and base is not None:
+            selected = next((item for item in inventory if item['path'] == base), None)
+            if selected is None or not selected['base']:
+                abort(404)
+            color, caption, _ = guided.replacement_defaults(category, selected['base'])
+            if category == 'genre':
+                caption = guided.genre_caption(base)
+            intent = prior_request.get('guided', {})
+            correcting = intent.get('action') == 'add' and intent.get('base_poster') == base
+            return render_template('add_from_poster.html', category=category, selected=selected, previous=previous,
+                                   query=query, page=requested_page, page_size=page_size, correcting=correcting,
+                                   revision=revision, color=(intent['background'] or color) if correcting else color,
+                                   caption=prior_request['caption'] if correcting else caption,
+                                   playlist_name=prior_request['title'] if correcting and category == 'playlist' else '',
+                                   captions=guided.PLAYLIST_CAPTIONS, definition_required=guided.DEFINITION_REQUIRED)
         key = request.args.get('poster')
-        if key is not None:
+        if action == 'replace' and key is not None:
             selected = next((item for item in inventory if item['key'] == key), None)
             if selected is None:
                 abort(404, description='Published poster is unavailable for replacement.')
@@ -568,9 +621,66 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         pages = max(1, (len(matches) + page_size - 1) // page_size)
         page = max(1, min(pages, requested_page))
         start = (page - 1) * page_size
-        return render_template('replace.html', category=category, policy=guided.CATEGORIES[category],
+        return render_template('poster_gallery.html', action=action, category=category, policy=guided.CATEGORIES[category],
                                previous=previous, query=query, matches=matches[start:start+page_size],
-                               count=len(matches), page=page, pages=pages, page_size=page_size, page_sizes=page_sizes)
+                               count=len(matches), page=page, pages=pages, page_size=page_size, page_sizes=page_sizes,
+                               delete_limit=guided.DELETE_SELECTION_LIMIT)
+
+    @app.post('/delete/<category>/selection')
+    def deletion_selection(category):
+        from . import guided
+        from .publication_plan import collision_key
+        from .replacement import current_artwork
+
+        if not authority or category not in guided.CATEGORIES:
+            abort(404)
+        if request.files:
+            raise Invalid('Deletion requests use the selected published artwork.')
+        gallery_options = dict(q=request.args.get('q', '')[:120],
+                               page=request.args.get('page', 1, type=int),
+                               per_page=request.args.get('per_page', 10, type=int))
+        back_url = url_for('new', action='delete', category=category, **gallery_options)
+        step = request.form.get('step')
+        values = request.form.getlist('target')
+        if step not in {'review', 'submit'} or not 1 <= len(values) <= guided.DELETE_SELECTION_LIMIT:
+            raise Invalid(f'Select between 1 and {guided.DELETE_SELECTION_LIMIT} posters.')
+        selection = {}
+        keys = set()
+        for value in values:
+            blob, separator, path = value.partition(':')
+            if not separator or not re.fullmatch('[a-f0-9]{40}', blob):
+                raise Invalid('Select the exact published artwork from the gallery.')
+            path = guided.canonical_path(path, category)
+            key = collision_key(path)
+            if key in keys:
+                raise Invalid('Select each destination only once.')
+            keys.add(key)
+            selection[path] = blob
+
+        if step == 'review':
+            inventory = {item['path']: item for item in guided.published_inventory(category)}
+            if any(path not in inventory or inventory[path]['blob'] != blob for path, blob in selection.items()):
+                raise Invalid('The gallery has changed. Select the current artwork again.')
+            rows = [dict(inventory[path], dependency=guided.deletion_dependency(path)) for path in selection]
+            return render_template('delete_selection.html', category=category, rows=rows, back_url=back_url,
+                                   submit_url=url_for('deletion_selection', category=category, **gallery_options))
+
+        fields = {'csrf', 'step', 'target', 'reason', *(f'reason_{i}' for i in range(len(values)))}
+        if set(request.form) - fields or any(len(request.form.getlist(key)) != 1 for key in request.form if key != 'target'):
+            raise Invalid('Enter one reason for each poster or a shared reason.')
+        shared = request.form.get('reason', '').strip()
+        reasons = [request.form.get(f'reason_{i}', '').strip() or shared for i in range(len(values))]
+        if len(shared) > 1000 or any(not 1 <= len(reason) <= 1000 for reason in reasons):
+            raise Invalid('Enter a deletion reason of up to 1000 characters for every poster.')
+        artwork = current_artwork(list(selection), expected=selection, max_bytes=48 * 1024**2)
+        targets = []
+        for path, reason in zip(selection, reasons, strict=True):
+            observed, raw = artwork[path]
+            targets.append((dict(action='delete', category=category, destination=path,
+                                 previous=observed, proposed=False, reason=reason), raw))
+        created = store.submit_deletions(g.user, targets)
+        return render_template('delete_selection.html', category=category, back_url=back_url,
+                               submitted=list(zip(created, selection, strict=True))), 201
 
     @app.get('/published/<category>/<blob>.jpg')
     def replacement_thumbnail(category, blob):
@@ -578,7 +688,7 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         from .replacement import published_thumbnail
 
         if (not authority or category not in guided.CATEGORIES or not re.fullmatch('[a-f0-9]{40}', blob)
-                or not any(item['blob'] == blob for item in guided.replacement_inventory(category))):
+                or not any(item['blob'] == blob for item in guided.published_inventory(category))):
             abort(404)
         return send_file(BytesIO(published_thumbnail(blob)), mimetype='image/jpeg', conditional=False, etag=False)
 

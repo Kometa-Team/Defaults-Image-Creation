@@ -243,23 +243,87 @@ class Store:
         return self._save_revision(user, request, raw, identity, expected_revision=expected_revision)
 
     def create_deletion(self, user, guided, raw, identity=None):
+        return self._save_revision(user, self._deletion_request(guided, raw), raw, identity, deletion=True)
+
+    def _deletion_request(self, guided, raw):
         previous = guided['previous']
         digest = hashlib.sha256(raw).hexdigest()
         if digest != previous['sha256'] or len(raw) != previous['size']:
             raise Invalid('Current artwork changed while saving the deletion target')
         selected = {'kind':'default', 'target':guided['destination'], 'action':'delete'}
-        request = dict(kind='default', template='delete', title=Path(guided['destination']).stem, caption='',
-                       template_hash=fingerprint(selected), template_snapshot=selected,
-                       source_hash=digest, guided=guided)
-        return self._save_revision(user, request, raw, identity, deletion=True)
+        return dict(kind='default', template='delete', title=Path(guided['destination']).stem, caption='',
+                    template_hash=fingerprint(selected), template_snapshot=selected,
+                    source_hash=digest, guided=guided)
+
+    def submit_deletions(self, user, targets):
+        requests = [(self._deletion_request(guided, raw), raw) for guided, raw in targets]
+        created, folders = [], []
+        try:
+            with self.db() as db:
+                existing = {}
+                for request, _ in requests:
+                    intent = request['guided']
+                    match = db.execute("""SELECT s.id FROM submissions s
+                        JOIN revisions r ON r.id=s.id AND r.revision=s.revision
+                        WHERE s.owner=? AND r.status IN ('ready_for_review','approved')
+                        AND json_extract(r.request,'$.guided.action')='delete'
+                        AND json_extract(r.request,'$.guided.destination')=?
+                        AND json_extract(r.request,'$.guided.previous.blob')=?
+                        AND json_extract(r.request,'$.guided.reason')=?
+                        LIMIT 1""", (user['id'], intent['destination'], intent['previous']['blob'], intent['reason'])).fetchone()
+                    if match:
+                        existing[intent['destination']] = match['id']
+                pending = [(request, raw) for request, raw in requests if request['guided']['destination'] not in existing]
+                if pending:
+                    self._check_capacity(db, user, sum(len(raw) for _, raw in pending), len(pending))
+                now = time.time()
+                for request, raw in requests:
+                    prior = existing.get(request['guided']['destination'])
+                    if prior:
+                        created.append(prior)
+                        continue
+                    identity = uuid.uuid4().hex
+                    db.execute('INSERT INTO submissions VALUES(?,?,1)', (identity, user['id']))
+                    folder = self.directory(identity, 1)
+                    folder.mkdir(parents=True, exist_ok=False, mode=0o700)
+                    folders.append(folder)
+                    self._record_revision(db, folder, identity, 1, request, raw, True, 'ready_for_review', now)
+                    digest = request['source_hash']
+                    binding = fingerprint(dict(id=identity, revision=1, request=request,
+                                               source_hash=digest, artifact_hash=digest, report={}))
+                    db.execute("""INSERT INTO history(id,revision,actor,decision,reason,binding,created)
+                                  VALUES(?,1,?,'ready_for_review','',?,?)""",
+                               (identity, user['id'], binding, now))
+                    created.append(identity)
+        except BaseException:
+            for folder in folders:
+                shutil.rmtree(folder, ignore_errors=True)
+                try:
+                    folder.parent.rmdir()
+                except OSError:
+                    pass
+            raise
+        return created
+
+    def _check_capacity(self, db, user, size, count=1):
+        total = db.execute('SELECT COUNT(*) FROM revisions').fetchone()[0]
+        owned = db.execute('SELECT COUNT(*) FROM revisions r JOIN submissions s ON s.id=r.id WHERE s.owner=?',(user['id'],)).fetchone()[0]
+        files = self.root/'files'
+        used = sum(p.stat().st_size for p in files.rglob('*') if p.is_file()) if files.exists() else 0
+        if total+count > 200 or owned+count > 25 or used+size+32*1024**2 > 2*1024**3 or shutil.disk_usage(self.root).free < 256*1024**2:
+            raise Invalid('Submission storage limit reached; contact the maintainer')
+
+    def _record_revision(self, db, folder, identity, revision, request, raw, deletion, status, now):
+        atomic_bytes(folder/'source',raw)
+        atomic_bytes(folder/'request.json',json.dumps(request).encode())
+        artifact = 'source' if deletion else None
+        artifact_hash = request['source_hash'] if deletion else None
+        db.execute('INSERT INTO revisions VALUES(?,?,?,?,?,?,NULL,?,?)',
+                   (identity,revision,json.dumps(request),request['source_hash'],artifact,artifact_hash,status,now))
 
     def _save_revision(self, user, request, raw, identity, *, deletion=False, expected_revision=None):
         with self.db() as db:
-            total = db.execute('SELECT COUNT(*) FROM revisions').fetchone()[0]
-            count = db.execute('SELECT COUNT(*) FROM revisions r JOIN submissions s ON s.id=r.id WHERE s.owner=?',(user['id'],)).fetchone()[0]
-            used = sum(p.stat().st_size for p in (self.root/'files').rglob('*') if p.is_file()) if (self.root/'files').exists() else 0
-            if total >= 200 or count >= 25 or used+len(raw)+32*1024**2 > 2*1024**3 or shutil.disk_usage(self.root).free < 256*1024**2:
-                raise Invalid('Submission storage limit reached; contact the maintainer')
+            self._check_capacity(db, user, len(raw))
             if identity:
                 old = db.execute('SELECT * FROM submissions WHERE id=?',(identity,)).fetchone()
                 if old is None or old['owner'] != user['id']:
@@ -285,13 +349,8 @@ class Store:
                 db.execute('INSERT INTO submissions VALUES(?,?,?)',(identity,user['id'],revision))
             folder = self.directory(identity,revision)
             folder.mkdir(parents=True,exist_ok=False,mode=0o700)
-            atomic_bytes(folder/'source',raw)
-            atomic_bytes(folder/'request.json',json.dumps(request).encode())
-            artifact = 'source' if deletion else None
-            artifact_hash = request['source_hash'] if deletion else None
-            status = 'preview' if deletion else 'draft'
-            db.execute('INSERT INTO revisions VALUES(?,?,?,?,?,?,NULL,?,?)',
-                       (identity,revision,json.dumps(request),request['source_hash'],artifact,artifact_hash,status,time.time()))
+            self._record_revision(db, folder, identity, revision, request, raw,
+                                  deletion, 'preview' if deletion else 'draft', time.time())
         return identity
 
     def withdraw(self, identity, user, revision):

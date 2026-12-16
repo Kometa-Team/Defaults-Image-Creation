@@ -1,10 +1,12 @@
 """Guided submissions use exact approvals and the durable draft publisher."""
 
 import hashlib
+import json
 from io import BytesIO
 import re
 from types import SimpleNamespace
 from unittest.mock import patch
+from urllib.parse import urlencode
 
 from PIL import Image, ImageDraw, PngImagePlugin
 import pytest
@@ -58,6 +60,8 @@ class Studio:
         endpoint = f'/posters/new?action={action}&category={category}'
         if selection == 'unmapped':
             endpoint += '&propose=1'
+        elif action == 'add':
+            endpoint += '&catalog=1'
         if action == 'replace':
             endpoint += f'&poster={selection}'
         page = self.author.get(endpoint,base_url=ORIGIN)
@@ -899,3 +903,115 @@ def test_expanded_generator_child_is_a_deletion_dependency(monkeypatch):
         assert 'generator year.family' in guided.deletion_dependency(RETIRED)
     finally:
         guided.artwork_references.cache_clear()
+
+
+@pytest.mark.parametrize(('category', 'base', 'caption', 'extra', 'destination'), [
+    ('genre', ACTION, 'Studio Testing Genre', {}, 'genre/Studio Testing Genre.jpg'),
+    ('playlist', PLAYLIST, 'Testing Order', {'playlist_name': 'Studio Testing'}, 'playlist/Studio Testing (Testing Order).jpg'),
+])
+def test_add_from_published_gallery_creates_new_draft(studio, category, base, caption, extra, destination, monkeypatch):
+    from poster_server import caption_policy
+
+    monkeypatch.setattr(caption_policy, 'synced_names', dict)
+    studio.remote.put(base, image_bytes('JPEG', 'blue'))
+    root = f'/posters/new?action=add&category={category}'
+    gallery = studio.author.get(root + '&per_page=5', base_url=ORIGIN)
+    assert gallery.status_code == 200
+    assert b'Use an existing catalog destination' in gallery.data
+    assert b'per_page=5' in gallery.data
+    selection = next(item['base'] for item in guided.published_inventory(category) if item['path'] == base)
+    url = root + '&' + urlencode({'base': base, 'per_page': 5})
+    page = studio.author.get(url, base_url=ORIGIN)
+    assert b'Published starting point' in page.data
+    fields = dict(csrf=field(page, 'csrf'), selection=selection, caption=caption, background='#26354A', **extra)
+    studio.remote.put(destination, image_bytes('JPEG', 'red'))
+    blocked = studio.author.post(url, base_url=ORIGIN, data=dict(fields, source=logo()))
+    assert blocked.status_code == 409 and b'destination already exists' in blocked.data
+    del studio.remote.default_files[destination]
+    draft = studio.author.post(url, base_url=ORIGIN, data=dict(fields, source=logo()))
+    assert draft.status_code == 302, draft.text
+    item = studio.store.item(draft.location.rsplit('/', 1)[1])
+    intent = item['request']['guided']
+    assert intent['destination'] == destination and intent['base_poster'] == base
+    assert intent['proposed'] and intent['previous'] is None and intent['background'] == '#26354A'
+    assert studio.submit(draft.location, render=True) == item['id']
+    assert studio.remote.pr_writes == 0
+    corrected = studio.author.get(f'/posters/new?revise={item["id"]}', base_url=ORIGIN)
+    assert corrected.status_code == 302 and 'base=' in corrected.location
+
+
+def test_bulk_delete_gallery_submits_exact_independent_requests(studio):
+    path_a, path_b = 'genre/Retired First.jpg', 'genre/Retired Second.jpg'
+    for path in (path_a, path_b):
+        studio.remote.put(path, image_bytes('JPEG', 'green'))
+    root = '/posters/new?action=delete&category=genre&per_page=5'
+    gallery = studio.author.get(root, base_url=ORIGIN)
+    assert gallery.status_code == 200
+    assert gallery.data.count(b'type="checkbox" name="target"') == 2
+    values = [studio.remote.default_files[path] + ':' + path for path in (path_a, path_b)]
+    url = '/posters/delete/genre/selection?per_page=5'
+    fields = dict(csrf=field(gallery, 'csrf'), target=values)
+    review = studio.author.post(url, base_url=ORIGIN, data=dict(fields, step='review'))
+    assert review.status_code == 200 and b'Shared deletion reason' in review.data
+    assert b'name="reason_0"' in review.data and b'name="reason_1"' in review.data
+    assert b'per_page=5' in review.data
+    confirmed = dict(fields, step='submit', reason='Shared reason', reason_1='Individual reason')
+    studio.remote.put(path_b, image_bytes('JPEG', 'red'))
+    stale = studio.author.post(url, base_url=ORIGIN, data=confirmed)
+    assert stale.status_code == 409 and b'changed' in stale.data
+    duplicate = studio.author.post(url, base_url=ORIGIN, data=dict(fields, step='review', target=values[:1] * 2))
+    assert duplicate.status_code == 409 and b'only once' in duplicate.data
+    assert not studio.store.list(studio.store.logscan_user(MAINTAINER))
+    studio.remote.default_files[path_b] = values[1].split(':', 1)[0]
+    denied = studio.author.post(url, base_url=ORIGIN, data=dict(confirmed, reason='', reason_1=''))
+    assert denied.status_code == 409
+    for _ in range(2):
+        submitted = studio.author.post(url, base_url=ORIGIN, data=confirmed)
+        assert submitted.status_code == 201, submitted.text
+    items = {json.loads(item['request'])['guided']['destination']: item
+             for item in studio.store.list(studio.store.logscan_user(MAINTAINER))}
+    assert set(items) == {path_a, path_b}
+    assert all(item['status'] == 'ready_for_review' for item in items.values())
+    for path, reason in ((path_a, 'Shared reason'), (path_b, 'Individual reason')):
+        item = studio.store.inspect(items[path]['id'])
+        intent = item['request']['guided']
+        assert intent['reason'] == reason and intent['previous']['blob'] == studio.remote.default_files[path]
+        assert studio.store.history(item['id'])[-1]['binding'] == item['binding']
+    first = '/posters/submissions/' + items[path_a]['id']
+    assert studio.author.get(first + '/destination', base_url=ORIGIN).status_code == 403
+    assert studio.decision(first).status_code == 302
+    assert studio.plan(items[path_a]['id']).status_code == 200
+    assert studio.store.inspect(items[path_b]['id'])['status'] == 'ready_for_review'
+    assert studio.remote.pr_writes == 0
+    assert studio.decision('/posters/submissions/' + items[path_b]['id']).status_code == 302
+
+    publication_url = '/posters/publication'
+    page = studio.reviewer.get(publication_url, base_url=ORIGIN)
+    studio.fields = dict(csrf=field(page, 'csrf'), scope='all')
+    plan = studio.reviewer.post(publication_url, base_url=ORIGIN, data=studio.fields)
+    studio.confirm(plan)
+    assert run_once(studio.store, studio.remote)
+    studio.due()
+    studio.store = Store(studio.store.root)
+    assert run_once(studio.store, studio.remote)
+    assert (studio.remote.pr_writes, studio.remote.ref_writes) == (1, 1)
+    recorded = receipts(studio.store)
+    assert len(recorded) == 2 and {(row['pr'], row['state']) for row in recorded} == {(3, 'pr_open')}
+    for path in (path_a, path_b):
+        del studio.remote.default_files[path]
+    studio.merge()
+    assert {row['state'] for row in receipts(studio.store)} == {'published'}
+
+
+@pytest.mark.parametrize('action', ['add', 'delete'])
+def test_add_and_delete_use_search_and_replace_page_sizes(studio, action):
+    for index in range(12):
+        studio.remote.put(f'genre/Studio Archive {index:02}.jpg', image_bytes('JPEG', 'green'))
+    url = f'/posters/new?action={action}&category=genre&q=studio+archive&per_page=5&page=2'
+    gallery = studio.author.get(url, base_url=ORIGIN)
+    assert gallery.status_code == 200
+    assert gallery.data.count(b'loading="lazy"') == 5
+    assert b'Page 2 of 3' in gallery.data and b'Studio Archive 05' in gallery.data
+    assert b'q=studio+archive&amp;page=3&amp;per_page=5' in gallery.data
+    expected = b'name="target"' if action == 'delete' else b'base=genre/'
+    assert expected in gallery.data

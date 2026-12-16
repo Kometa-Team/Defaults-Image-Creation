@@ -130,3 +130,20 @@ main figcaption { margin-top: 8px; text-align: center; overflow-wrap: anywhere; 
   background-color: #293045;
   vertical-align: middle;
 }
+
+.delete-gallery-actions { align-items: center; }
+.poster-gallery .delete-card {
+  display: grid;
+  gap: 8px;
+  height: 100%;
+  padding: 10px;
+  margin: 0;
+  text-align: center;
+  overflow-wrap: anywhere;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  cursor: pointer;
+}
+.delete-card:has(input:checked) { border-color: var(--accent); }
+.delete-card input[type="checkbox"] { width: 1.35rem; height: 1.35rem; margin: auto; }
+.poster-gallery:has(.delete-review-card) { grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr)); }

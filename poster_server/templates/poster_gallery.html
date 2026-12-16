@@ -1,0 +1,71 @@
+{% extends 'base.html' %}
+{% block content %}
+<a class="back" href="{{ url_for('new', revise=previous, action=action, per_page=page_size) }}">Choose another category</a>
+<h1>{{ {'replace': 'Replace a', 'add': 'Add a', 'delete': 'Delete'}[action] }} {{ policy.name | lower }} {{ 'posters' if action == 'delete' else 'poster' }}</h1>
+{% if action == 'add' %}
+<p>Choose a published poster as a starting point, then enter your own logo, color and caption.</p>
+<p><a href="{{ url_for('new', action='add', category=category, catalog=1, revise=previous) }}">Use an existing catalog destination</a></p>
+{% elif action == 'delete' %}
+<p>Select the published posters you want removed. You can give them a shared reason or write a reason for each. A Studio Maintainer reviews each request before it can be sent to GitHub for approval.</p>
+{% endif %}
+<form method="get" class="poster-search" data-poster-search>
+  {% if previous %}<input type="hidden" name="revise" value="{{ previous }}">{% endif %}
+  <input type="hidden" name="action" value="{{ action }}">
+  <input type="hidden" name="category" value="{{ category }}">
+  <label>Find published artwork<input type="search" name="q" value="{{ query }}" maxlength="120"></label>
+  <label class="poster-page-size">Posters per page
+    <select name="per_page">
+      {% for size in page_sizes %}<option value="{{ size }}"{% if size == page_size %} selected{% endif %}>{{ size }}</option>{% endfor %}
+    </select>
+  </label>
+  <button>Search<span class="preview-spinner" aria-hidden="true" hidden></span></button>
+  {% if query %}<a href="{{ url_for('new', revise=previous, action=action, category=category, per_page=page_size) }}">Clear search</a>{% endif %}
+</form>
+<p class="small muted" role="status" data-gallery-status></p>
+{% if action == 'delete' %}
+<form action="{{ url_for('deletion_selection', category=category, q=query, page=page, per_page=page_size) }}" method="post"
+      data-delete-gallery data-selection-key="studio-delete-{{ g.user.id }}-{{ category }}" data-selection-limit="{{ delete_limit }}">
+  <input type="hidden" name="csrf" value="{{ session.csrf }}">
+  <input type="hidden" name="step" value="review">
+  <div class="actions delete-gallery-actions">
+    <button>Review selected deletions</button>
+    <button type="button" class="quiet" data-delete-clear hidden>Clear selection</button>
+    <output data-delete-count aria-live="polite"></output>
+  </div>
+{% endif %}
+{% if matches %}
+<p class="muted">{{ count }} {{ 'poster' if count == 1 else 'posters' }}</p>
+<ul class="poster-gallery">
+  {% for poster in matches %}
+  <li>
+    {% if action == 'delete' %}
+    <label class="delete-card">
+      <img src="{{ url_for('replacement_thumbnail', category=category, blob=poster.blob) }}" alt="" loading="lazy" width="360" height="540">
+      <span>{{ poster.label }}</span>
+      <input type="checkbox" name="target" value="{{ poster.blob }}:{{ poster.path }}" aria-label="Select {{ poster.label }} for deletion">
+    </label>
+    {% elif action == 'replace' or poster.base %}
+    <a href="{{ url_for('new', revise=previous, action=action, category=category, poster=poster.key if action == 'replace' else none,
+                       base=poster.path if action == 'add' else none, q=query, page=page, per_page=page_size) }}">
+      <img src="{{ url_for('replacement_thumbnail', category=category, blob=poster.blob) }}" alt="" loading="lazy" width="360" height="540">
+      <span>{{ poster.label }}</span>
+    </a>
+    {% else %}
+    <img src="{{ url_for('replacement_thumbnail', category=category, blob=poster.blob) }}" alt="" loading="lazy" width="360" height="540">
+    <span>{{ poster.label }} · Layout unavailable</span>
+    {% endif %}
+  </li>
+  {% endfor %}
+</ul>
+{% if pages > 1 %}
+<nav class="actions" aria-label="Poster gallery pages">
+  {% if page > 1 %}<a data-gallery-page href="{{ url_for('new', revise=previous, action=action, category=category, q=query, page=page-1, per_page=page_size) }}">Previous<span class="preview-spinner" aria-hidden="true" hidden></span></a>{% endif %}
+  <span>Page {{ page }} of {{ pages }}</span>
+  {% if page < pages %}<a data-gallery-page href="{{ url_for('new', revise=previous, action=action, category=category, q=query, page=page+1, per_page=page_size) }}">Next<span class="preview-spinner" aria-hidden="true" hidden></span></a>{% endif %}
+</nav>
+{% endif %}
+{% else %}
+<p>{{ ('No eligible posters match your search.' if action == 'replace' else 'No posters match your search.') if query else 'No published posters are available in this category.' }}</p>
+{% endif %}
+{% if action == 'delete' %}</form>{% endif %}
+{% endblock %}
