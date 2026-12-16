@@ -68,9 +68,19 @@ def new_poster_path(category, filename, original):
     return path
 
 
+def genre_caption(path):
+    return unicodedata.normalize('NFC', PurePosixPath(path).stem).upper()
+
+
 def validate_filename_choice(request):
     intent = request.get('guided', {})
     caption = request.get('caption')
+    if intent.get('action') == 'replace' and intent.get('category') == 'genre':
+        if not caption:
+            _, caption, _ = replacement_defaults('genre', request['template'])
+        if unicodedata.normalize('NFC', caption.strip()).upper() != genre_caption(intent['destination']):
+            raise Invalid('The Genre caption must match the filename. Create a corrected revision before publishing.')
+        return
     if intent.get('action') != 'replace' or not caption or intent.get('filename_action') in {'keep', 'new'}:
         return
     _, original, _ = replacement_defaults(intent['category'], request['template'])

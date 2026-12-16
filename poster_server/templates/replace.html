@@ -27,7 +27,7 @@
       {% set keep_logo = correcting and not reset %}
       <label>{{ 'Transparent PNG icon' if category == 'genre' else 'Transparent PNG logo' }}{% if catalog_logo or keep_logo %} (optional){% endif %}
         <input type="file" name="source" accept="image/png"{% if not catalog_logo and not keep_logo %} required{% endif %}>
-        {% if category == 'genre' %}<small>Upload the icon alone. Studio makes it white and fits it inside the standard TV frame.</small>{% endif %}
+        {% if category == 'genre' %}<small>Upload the icon alone. Studio makes it white and fits it inside the standard TV frame. An icon with a frame already in it will show two frames.</small>{% endif %}
         {% if keep_logo %}<small>Leave blank to use the logo from the current revision.</small>{% endif %}
       </label>
       <fieldset class="poster-color" data-poster-color>
@@ -47,11 +47,15 @@
           {% endfor %}
         </select>
         {% else %}
-        <input type="text" name="caption" value="{{ caption }}" maxlength="200" data-uppercase-caption autocapitalize="characters">
+        <input type="text" name="caption" value="{{ caption }}" maxlength="200" data-uppercase-caption autocapitalize="characters" required>
         <small>Use an English caption from Kometa’s Defaults translations.</small>
         {% endif %}
       </label>
-      <fieldset class="poster-color" data-filename-choice data-original-caption="{{ original_caption }}" data-original-path="{{ selected.path }}" data-category="{{ category }}">
+      {% if category == 'genre' %}
+      <p>Repository filename <output data-genre-destination data-original-caption="{{ original_caption }}" data-original-path="{{ selected.path }}">{{ selected.path }}</output></p>
+      <p class="small muted">The filename follows the caption. Changing the caption creates a separate poster and keeps <code>{{ selected.path }}</code> published.</p>
+      {% else %}
+      <fieldset class="poster-color" data-filename-choice data-original-caption="{{ original_caption }}" data-original-path="{{ selected.path }}">
         <legend>Repository filename</legend>
         <label>When the caption changes
           <select name="filename_action">
@@ -66,6 +70,7 @@
         <small data-new-filename>{{ selected.path }} stays published when you create a separate poster. Studio checks that the new filename is available.</small>
         <small data-keep-filename>Keeping the filename replaces {{ selected.path }} with the changed caption after approval and publication.</small>
       </fieldset>
+      {% endif %}
       <div class="actions">
         <button>{{ 'Save corrected revision' if correcting else 'Save draft' }}<span class="preview-spinner" aria-hidden="true" hidden></span></button>
         <a class="button quiet" data-replace-reset href="{{ url_for('new', revise=previous, action='replace', category=category, poster=selected.key, q=query, page=page, reset=1) }}">Reset to original<span class="preview-spinner" aria-hidden="true" hidden></span></a>

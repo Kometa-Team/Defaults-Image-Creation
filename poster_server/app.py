@@ -12,6 +12,7 @@ from pathlib import Path
 import secrets
 import sys
 import time
+import unicodedata
 from urllib.parse import urlencode
 
 from flask import Flask, abort, g, jsonify, redirect, render_template, request, send_file, session, url_for
@@ -389,19 +390,31 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             raise Invalid('The selected poster is no longer published. Review the current inventory.')
         details = dict(action=action,category=category,destination=path,previous=observed,proposed=proposed)
         if action == 'replace':
-            _, catalog_caption, _ = guided.replacement_defaults(category, selection)
-            filename_action = request.form.get('filename_action', '')
-            changed_caption = caption and caption != catalog_caption.strip().upper()
-            if changed_caption and filename_action not in {'keep', 'new'}:
-                raise Invalid('The caption changed. Choose whether to keep the original filename or create a separate poster.')
-            new_filename = request.form.get('new_filename', '')
-            if filename_action == 'new' and not changed_caption:
-                raise Invalid('Change the caption before choosing a separate filename.')
-            if new_filename and filename_action != 'new':
-                raise Invalid('Choose a separate poster before entering a new filename.')
+            if category == 'genre':
+                catalog_caption = guided.genre_caption(path)
+                caption = unicodedata.normalize('NFC', caption) or catalog_caption
+                changed_caption = caption != catalog_caption
+                filename_action = 'new' if changed_caption else ''
+                new_filename = caption.lower() + '.jpg' if changed_caption else ''
+            else:
+                _, catalog_caption, _ = guided.replacement_defaults(category, selection)
+                filename_action = request.form.get('filename_action', '')
+                changed_caption = caption and caption != catalog_caption.strip().upper()
+                if changed_caption and filename_action not in {'keep', 'new'}:
+                    raise Invalid('The caption changed. Choose whether to keep the original filename or create a separate poster.')
+                new_filename = request.form.get('new_filename', '')
+                if filename_action == 'new' and not changed_caption:
+                    raise Invalid('Change the caption before choosing a separate filename.')
+                if new_filename and filename_action != 'new':
+                    raise Invalid('Choose a separate poster before entering a new filename.')
             if filename_action == 'new':
                 from .publication_plan import collision_key
-                destination = guided.new_poster_path(category, new_filename, path)
+                try:
+                    destination = guided.new_poster_path(category, new_filename, path)
+                except Invalid:
+                    if category == 'genre':
+                        raise Invalid('Use a Genre caption that can form a JPEG filename. Remove path separators and other filename punctuation.') from None
+                    raise
                 if current(destination) is not None:
                     raise Invalid(f'{destination} already exists. Select it directly in Replace if you intend to replace it.')
                 if any(collision_key(mapped) == collision_key(destination)
@@ -463,6 +476,8 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             if selected is None:
                 abort(404, description='Published poster is unavailable for replacement.')
             color, caption, _ = guided.replacement_defaults(category, key)
+            if category == 'genre':
+                caption = guided.genre_caption(selected['path'])
             original_caption = caption
             filename_action, new_filename = '', ''
             correcting = (prior_request.get('template') == key

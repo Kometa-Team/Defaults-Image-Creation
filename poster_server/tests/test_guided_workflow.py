@@ -208,10 +208,11 @@ def test_queue_removal_respects_ownership_and_uses_display_names(studio):
     assert b'Removed from Submissions' in detail.data and b'logscan:' not in detail.data
 
 
-def test_corrected_replacement_keeps_logo_and_rejects_stale_form(studio):
+def test_corrected_replacement_keeps_logo_and_rejects_stale_form(studio, monkeypatch):
+    monkeypatch.setattr('poster_server.caption_policy.synced_names', lambda: {})
     studio.remote.put(ACTION,image_bytes('JPEG','green'))
     key = next(key for key, (_, path) in guided.catalog_targets('genre').items() if path == ACTION)
-    created = studio.create('replace','genre',key,source=logo(),caption='CoMeDy',background='#445566')
+    created = studio.create('replace','genre',key,source=logo(),caption='Review CoMeDy',background='#445566')
     identity = created.location.rsplit('/',1)[1]
     old = studio.store.item(identity)
     detail = studio.author.get(created.location,base_url=ORIGIN)
@@ -222,14 +223,14 @@ def test_corrected_replacement_keeps_logo_and_rejects_stale_form(studio):
     form = studio.author.get(linked.location,base_url=ORIGIN)
     assert b'Save corrected revision' in form.data and b'value="#445566"' in form.data
     payload = dict(csrf=field(form,'csrf'),selection=key,published_blob=field(form,'published_blob'),
-                   expected_revision=field(form,'expected_revision'),caption='dRaMa',background='#AABBCC',
+                   expected_revision=field(form,'expected_revision'),caption='Review dRaMa',background='#AABBCC',
                    filename_action='keep')
     saved = studio.author.post(linked.location,base_url=ORIGIN,data=payload)
     assert saved.location == created.location
     new = studio.store.item(identity)
     assert new['revision'] == 2 and new['source_hash'] == old['source_hash']
     assert new['request']['guided']['genre_frame'] == old['request']['guided']['genre_frame']
-    assert new['request']['caption'] == 'DRAMA'
+    assert new['request']['caption'] == 'REVIEW DRAMA'
     assert studio.author.post(linked.location,base_url=ORIGIN,data=payload).status_code == 409
 
     source = studio.store.directory(identity, 2) / 'source'
@@ -265,36 +266,33 @@ def test_corrected_replacement_keeps_logo_and_rejects_stale_form(studio):
     assert item['source_hash'] == hashlib.sha256(guided.catalog_logo('genre', key).read_bytes()).hexdigest()
 
 
-def test_changed_caption_requires_filename_choice_and_checks_collisions(studio, monkeypatch):
+def test_genre_filename_follows_caption_and_checks_collisions(studio, monkeypatch):
     path = 'genre/Adult Cartoon.jpg'
     monster = 'genre/Monster.jpg'
     studio.remote.put(path, image_bytes('JPEG', 'green'))
     original = studio.remote.default_files[path]
     studio.remote.put(monster, image_bytes('JPEG', 'red'))
     key = next(key for key, (_, destination) in guided.catalog_targets('genre').items() if destination == path)
-    monkeypatch.setattr('poster_server.caption_policy.synced_names', lambda: {'monster': 'MONSTER'})
+    monkeypatch.setattr('poster_server.caption_policy.synced_names', lambda: {'studio_monster': 'STUDIO MONSTER'})
 
-    undecided = studio.create('replace', 'genre', key, caption='Monster', filename_action='', source=logo())
-    assert undecided.status_code == 409 and b'The caption changed' in undecided.data
-    unchanged = studio.create('replace', 'genre', key, filename_action='new',
-                              new_filename='Another Poster.jpg', source=logo())
-    assert unchanged.status_code == 409 and b'Change the caption' in unchanged.data
-    wrong_extension = studio.create('replace', 'genre', key, caption='Monster', filename_action='new',
-                                    new_filename='Monster.webp', source=logo())
-    assert wrong_extension.status_code == 409 and b'no folders or other file extensions' in wrong_extension.data
-    collision = studio.create('replace', 'genre', key, caption='Monster', filename_action='new',
-                              new_filename='Monster.jpg', source=logo())
+    page_url = f'/posters/new?action=replace&category=genre&poster={key}'
+    page = studio.author.get(page_url, base_url=ORIGIN)
+    assert b'data-genre-destination' in page.data and b'name="filename_action"' not in page.data
+    collision = studio.create('replace', 'genre', key, caption='Monster', filename_action='keep', source=logo())
     assert collision.status_code == 409 and b'genre/Monster.jpg already exists' in collision.data
-    alias = studio.create('replace', 'genre', key, caption='Monster', filename_action='new',
-                          new_filename='MONSTER.jpg', source=logo())
+    studio.remote.put('genre/MONSTER.jpg', image_bytes('JPEG', 'blue'))
+    alias = studio.create('replace', 'genre', key, caption='Monster', source=logo())
     assert alias.status_code == 409 and b'collision' in alias.data
 
-    draft = studio.create('replace', 'genre', key, caption='Monster', filename_action='new',
-                          new_filename='studio monster.jpg', source=logo())
+    unsafe = studio.create('replace', 'genre', key, caption='Monster/Other', source=logo())
+    assert unsafe.status_code == 409
+
+    draft = studio.create('replace', 'genre', key, caption='studio monster',
+                          new_filename='Ignored Name.jpg', source=logo())
     assert draft.status_code == 302, draft.text
     identity = draft.location.rsplit('/', 1)[1]
     item = studio.store.item(identity)
-    assert item['request']['caption'] == 'MONSTER'
+    assert item['request']['caption'] == 'STUDIO MONSTER'
     intent = item['request']['guided']
     assert intent['destination'] == 'genre/Studio Monster.jpg'
     assert intent['previous'] is None and intent['reference']['blob'] == original and intent['proposed']
@@ -315,7 +313,7 @@ def test_existing_pr_with_legacy_filename_choice_still_reconciles(studio):
     source = guided.catalog_logo('genre', key)
     actor = studio.store.logscan_user({'id': '11', 'name': 'Contributor', 'maintainer': False})
     intent = dict(action='replace', category='genre', destination=ACTION, previous=current(ACTION),
-                  proposed=False, background='')
+                  proposed=False, background='', filename_action='keep')
     with source.open('rb') as stream:
         identity = studio.store.create(
             actor, dict(kind='default', template=key, title='Action', caption='COMEDY'),
@@ -324,7 +322,7 @@ def test_existing_pr_with_legacy_filename_choice_still_reconciles(studio):
     path = f'/posters/submissions/{identity}'
     studio.submit(path, render=True)
     assert studio.decision(path).status_code == 302
-    assert b'confirm the filename before publishing' in studio.plan(identity).data
+    assert b'Genre caption must match the filename' in studio.plan(identity).data
     with patch.object(guided, 'validate_filename_choice'):
         # Simulate a draft opened by the preceding deployment.
         studio.confirm(studio.plan(identity))
@@ -367,6 +365,9 @@ def test_custom_caption_requires_synced_translation(studio, monkeypatch):
     identity = studio.submit(saved.location, render=True)
     assert studio.store.item(identity)['request']['caption'] == 'ADULT MEGA'
     assert studio.decision(saved.location).status_code == 302
+    # Simulate adding the catalog mapping to exercise the separate translation gate.
+    assert guided.DEFINITION_REQUIRED.encode() in studio.plan(identity).data
+    monkeypatch.setattr(guided, 'DEFINITION_REQUIRED', '')
     blocked = studio.plan(identity)
     assert b'TRANSLATION NOT FOUND' in blocked.data
 
@@ -384,7 +385,9 @@ def test_custom_caption_requires_synced_translation(studio, monkeypatch):
     studio.due()
     studio.draft_and_restart()
     names = None
-    studio.remote.default_files[path] = studio.remote.files[path]
+    destination = 'genre/Adult Mega.jpg'
+    assert studio.remote.files.keys() == {destination}
+    studio.remote.default_files[destination] = studio.remote.files[destination]
     merged = studio.merge()
     assert merged['state'] == 'published' and merged['verified_head'] == MERGE
 
@@ -523,7 +526,7 @@ def test_replace_distinguishes_file_size_from_multipart_limits(studio):
 
 
 @pytest.mark.parametrize(('category', 'path', 'color', 'caption', 'override'), [
-    ('genre', 'genre/Astronaut.jpg', '#773A54', 'ASTRONAUT', 'SCIENCE FICTION'),
+    ('genre', 'genre/Astronaut.jpg', '#773A54', 'ASTRONAUT', 'ASTRONAUT'),
     ('playlist', PLAYLIST, '#2B8F40', 'TIMELINE ORDER', 'PROPER VIEWING ORDER'),
 ])
 def test_replace_prefills_catalog_logo_and_saves_optional_overrides(studio, category, path, color, caption, override):
