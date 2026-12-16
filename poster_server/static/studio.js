@@ -243,6 +243,9 @@ function initializeStudioPage() {
     for (const form of document.querySelectorAll('[data-replace-form]')) {
         const caption = form.elements.caption;
         const genreDestination = form.querySelector('[data-genre-destination]');
+        const customPlaylist = form.querySelector('[data-custom-playlist]');
+        const customCaption = form.elements.custom_caption;
+        const playlistDestination = form.querySelector('[data-playlist-destination]');
         const choice = form.querySelector('[data-filename-choice]');
         const action = form.elements.filename_action;
         const filename = form.elements.new_filename;
@@ -253,20 +256,36 @@ function initializeStudioPage() {
         let suggestion = '';
         let lastCaption = caption.value.trim().toUpperCase();
 
+        function titleCaseStem(stem) {
+            return stem.replace(/(^|[\s(-])[\p{L}\p{Nl}\p{No}]/gu, match => match.toUpperCase()).normalize('NFC');
+        }
+
+        function filenameStem(text) {
+            const uppercase = text.toUpperCase().normalize('NFC');
+            const lowercase = uppercase.toLowerCase().normalize('NFC');
+            return lowercase.toUpperCase().normalize('NFC') === uppercase
+                ? titleCaseStem(lowercase)
+                : uppercase;
+        }
+
         function updateFilename() {
             const text = caption.value.trim();
             if (genreDestination) {
                 const {originalCaption, originalPath} = genreDestination.dataset;
                 const uppercase = text.toUpperCase().normalize('NFC');
-                const lowercase = uppercase.toLowerCase().normalize('NFC');
-                const stem = lowercase.toUpperCase().normalize('NFC') === uppercase
-                    ? lowercase.replace(/(^|[\s(-])[\p{L}\p{Nl}\p{No}]/gu, match => match.toUpperCase()).normalize('NFC')
-                    : uppercase;
                 genreDestination.textContent = !text || uppercase === originalCaption
-                    ? originalPath : `genre/${stem}.jpg`;
+                    ? originalPath : 'genre/' + filenameStem(text) + '.jpg';
                 return;
             }
-            const changed = text && text.toUpperCase() !== choice.dataset.originalCaption.trim().toUpperCase();
+            const usingCustom = text === 'other';
+            customPlaylist.hidden = !usingCustom;
+            customCaption.disabled = !usingCustom;
+            customCaption.required = usingCustom;
+            const customText = customCaption.value.trim();
+            playlistDestination.textContent = customText
+                ? 'playlist/' + titleCaseStem(playlistDestination.dataset.playlistBase + ' (' + filenameStem(customText) + ')') + '.jpg'
+                : '';
+            const changed = !usingCustom && text && text.toUpperCase() !== choice.dataset.originalCaption.trim().toUpperCase();
             choice.hidden = !changed;
             action.disabled = !changed;
             action.required = Boolean(changed);
@@ -276,9 +295,7 @@ function initializeStudioPage() {
             for (const node of choice.querySelectorAll('[data-new-filename]')) node.hidden = !adding;
             choice.querySelector('[data-keep-filename]').hidden = action.value !== 'keep';
 
-            const title = text.toLowerCase().replace(/(^|[\s(-])\p{L}/gu, match => match.toUpperCase());
-            const stem = choice.dataset.originalPath.split('/').pop().replace(/\s*\([^()]+\)\.jpg$|\.jpg$/i, '');
-            const next = `${stem} (${title}).jpg`;
+            const next = playlistDestination.dataset.playlistBase + ' (' + filenameStem(text) + ').jpg';
             if (adding && (!filename.value || filename.value === suggestion)) {
                 filename.value = next;
                 suggestion = next;
@@ -314,6 +331,7 @@ function initializeStudioPage() {
 
         caption.addEventListener('input', updateCaptionChoice);
         caption.addEventListener('change', updateCaptionChoice);
+        customCaption?.addEventListener('input', updateFilename);
         action?.addEventListener('change', updateFilename);
         form.addEventListener('submit', async event => {
             event.preventDefault();

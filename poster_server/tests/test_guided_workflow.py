@@ -129,7 +129,7 @@ def studio(tmp_path,monkeypatch):
     monkeypatch.setenv('POSTER_PUBLICATION_ENABLED','1')
     for module in ('guided','publication_plan','replacement'):
         monkeypatch.setattr(f'poster_server.{module}.ReadOnlyGitHub',lambda **kwargs: remote)
-    monkeypatch.setattr('poster_server.replacement.raw_companion', lambda session, path, blob: None)
+    monkeypatch.setattr('poster_server.replacement.raw_image', lambda *args: None)
     monkeypatch.setattr(LogscanIdentity,'actor',lambda self,cookie,*,read_only=False: (
         (200,MAINTAINER if cookie == 'reviewer' else {'id':'11','name':'Contributor','maintainer':False})
         if cookie in {'author','reviewer'} else (401,None)
@@ -602,6 +602,73 @@ def test_replace_gallery_caches_browsing_and_rechecks_selected_artwork(studio, m
     assert stale.status_code == 409 and b'published poster changed' in stale.data
     updated = studio.author.get(root + f'&poster={key}', base_url=ORIGIN)
     assert field(updated, 'published_blob') == remote.default_files[PLAYLIST]
+
+
+def test_custom_playlist_caption_previews_separate_artwork_and_checks_translation(studio, monkeypatch):
+    from poster_server import caption_policy
+
+    studio.remote.put(PLAYLIST, image_bytes('JPEG', 'green'))
+    original = studio.remote.default_files[PLAYLIST]
+    key = next(key for key, (_, path) in guided.catalog_targets('playlist').items() if path == PLAYLIST)
+    root = f'/posters/new?action=replace&category=playlist&poster={key}'
+    names = {}
+    monkeypatch.setattr(caption_policy, 'synced_names', lambda: names)
+    page = studio.author.get(root, base_url=ORIGIN)
+    assert b'<option value="other">Other</option>' in page.data
+    assert b'name="custom_caption"' in page.data
+
+    draft = studio.create('replace', 'playlist', key, caption='other', custom_caption='Studio Marathon Order',
+                          filename_action='', source=logo())
+    assert draft.status_code == 302, draft.text
+    identity = draft.location.rsplit('/', 1)[1]
+    item = studio.store.inspect(identity)
+    intent = item['request']['guided']
+    assert item['request']['caption'] == 'STUDIO MARATHON ORDER'
+    assert intent['destination'] == 'playlist/Arrowverse (Studio Marathon Order).jpg'
+    assert intent['previous'] is None and intent['reference']['blob'] == original and intent['proposed']
+    assert studio.author.get(draft.location + '/1/caption-status', base_url=ORIGIN).json == {
+        'state': 'missing', 'key': 'key_names->studio_marathon_order', 'value': 'Studio Marathon Order',
+    }
+    corrected = studio.author.get(root + f'&revise={identity}', base_url=ORIGIN)
+    assert b'<option value="other" selected>Other</option>' in corrected.data
+    assert b'name="custom_caption" value="STUDIO MARATHON ORDER"' in corrected.data
+
+    assert studio.submit(draft.location, render=True) == identity
+    names['studio_marathon_order'] = 'STUDIO MARATHON ORDER'
+    assert studio.author.get(draft.location + '/1/caption-status', base_url=ORIGIN).json == {'state': 'ready'}
+    assert studio.decision(draft.location).status_code == 302
+    assert guided.DEFINITION_REQUIRED.encode() in studio.plan(identity).data
+    assert studio.remote.default_files[PLAYLIST] == original and studio.remote.pr_writes == 0
+
+
+@pytest.mark.parametrize('conflict', [
+    'playlist/Arrowverse (Studio Marathon Order).jpg',
+    'playlist/ARROWVERSE (STUDIO MARATHON ORDER).jpeg',
+    'playlist/logos/Arrowverse (Studio Marathon Order).png',
+])
+def test_custom_playlist_caption_rejects_destination_and_companion_collisions(studio, conflict):
+    studio.remote.put(PLAYLIST, image_bytes('JPEG', 'green'))
+    studio.remote.put(conflict, image_bytes('JPEG', 'red'))
+    key = next(key for key, (_, path) in guided.catalog_targets('playlist').items() if path == PLAYLIST)
+    response = studio.create('replace', 'playlist', key, caption='other', custom_caption='Studio Marathon Order',
+                             filename_action='', source=logo())
+    assert response.status_code == 409
+    assert b'already exists' in response.data or b'collision' in response.data
+    assert not studio.store.list(studio.store.logscan_user(MAINTAINER))
+
+
+@pytest.mark.parametrize('caption,filename_action,message', [
+    ('', '', b'Enter an English Playlist caption'),
+    ('Timeline Order', '', b'Select the matching Playlist caption'),
+    ('Invalid/Path', '', b'form a distinct JPEG filename'),
+    ('Studio Marathon Order', 'keep', b'Studio determines the filename'),
+])
+def test_custom_playlist_caption_fails_closed_on_invalid_input(studio, caption, filename_action, message):
+    studio.remote.put(PLAYLIST, image_bytes('JPEG', 'green'))
+    key = next(key for key, (_, path) in guided.catalog_targets('playlist').items() if path == PLAYLIST)
+    response = studio.create('replace', 'playlist', key, caption='other', custom_caption=caption,
+                             filename_action=filename_action, source=logo())
+    assert response.status_code == 409 and message in response.data
 
 
 def test_replace_gallery_page_sizes_and_navigation(studio, monkeypatch):

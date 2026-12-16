@@ -373,6 +373,8 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             fields.add('background')
         if action == 'replace':
             fields.update(('published_blob', 'background', 'caption', 'filename_action', 'new_filename'))
+            if category == 'playlist':
+                fields.add('custom_caption')
         correcting = bool(previous and action == 'replace' and prior_intent.get('action') == 'replace'
                           and prior_request['template'] == selection)
         if correcting:
@@ -382,10 +384,6 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             raise Invalid('The submission changed. Reopen the current revision to make corrections.')
         if set(request.form) - fields or any(len(request.form.getlist(k)) != 1 for k in request.form):
             raise Invalid('One or more inputs are unavailable for this action or category')
-        caption = request.form.get('caption', '').strip().upper()
-        if category == 'playlist' and caption and caption not in guided.PLAYLIST_CAPTIONS:
-            raise Invalid('Choose an approved playlist caption')
-
         if action == 'delete':
             if request.files or not 1 <= len(reason) <= 1000:
                 raise Invalid('Enter a reason for deleting the selected published poster')
@@ -397,6 +395,25 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             if target is None:
                 raise Invalid('Choose an eligible collection or playlist from this category')
             title,path = target
+
+        caption_choice = request.form.get('caption', '')
+        caption = unicodedata.normalize('NFC', caption_choice.strip().upper())
+        custom_playlist = category == 'playlist' and caption_choice == 'other'
+        if action == 'replace' and category == 'playlist':
+            _, original, _ = guided.replacement_defaults(category, selection)
+            catalog_caption = unicodedata.normalize('NFC', original.strip().upper())
+            choices = (*guided.PLAYLIST_CAPTIONS, catalog_caption)
+            custom_caption = unicodedata.normalize('NFC', request.form.get('custom_caption', '').strip().upper())
+            if custom_playlist:
+                if not custom_caption or len(custom_caption) > 200:
+                    raise Invalid('Enter an English Playlist caption up to 200 characters.')
+                if custom_caption in choices:
+                    raise Invalid('Select the matching Playlist caption from the dropdown.')
+                if request.form.get('filename_action') or request.form.get('new_filename'):
+                    raise Invalid('Studio determines the filename for a custom Playlist caption.')
+                caption = custom_caption
+            elif custom_caption or (caption and caption not in choices):
+                raise Invalid('Choose an approved playlist caption or select Other.')
 
         observed = current(path)
         if action == 'add' and observed is not None:
@@ -410,14 +427,16 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         if action == 'replace':
             if category == 'genre':
                 catalog_caption = guided.genre_caption(path)
-                caption = unicodedata.normalize('NFC', caption) or catalog_caption
+                caption = caption or catalog_caption
                 changed_caption = caption != catalog_caption
                 filename_action = 'new' if changed_caption else ''
                 new_filename = ''
+            elif custom_playlist:
+                changed_caption = True
+                filename_action = 'new'
             else:
-                _, catalog_caption, _ = guided.replacement_defaults(category, selection)
                 filename_action = request.form.get('filename_action', '')
-                changed_caption = caption and caption != catalog_caption.strip().upper()
+                changed_caption = caption and caption != catalog_caption
                 if changed_caption and filename_action not in {'keep', 'new'}:
                     raise Invalid('The caption changed. Choose whether to keep the original filename or create a separate poster.')
                 new_filename = request.form.get('new_filename', '')
@@ -427,8 +446,12 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                     raise Invalid('Choose a separate poster before entering a new filename.')
             if filename_action == 'new':
                 from .publication_plan import collision_key
-                destination = (guided.new_genre_path(caption, path) if category == 'genre' else
-                               guided.new_poster_path(category, new_filename, path))
+                if category == 'genre':
+                    destination = guided.new_genre_path(caption, path)
+                elif custom_playlist:
+                    destination = guided.new_playlist_path(caption, path, catalog_caption)
+                else:
+                    destination = guided.new_poster_path(category, new_filename, path)
                 if current(destination) is not None:
                     raise Invalid(f'{destination} already exists. Select it directly in Replace if you intend to replace it.')
                 if any(collision_key(mapped) == collision_key(destination)
@@ -519,7 +542,8 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             color, caption, _ = guided.replacement_defaults(category, key)
             if category == 'genre':
                 caption = guided.genre_caption(selected['path'])
-            original_caption = caption
+            original_caption = unicodedata.normalize('NFC', caption.strip().upper())
+            caption = original_caption
             filename_action, new_filename = '', ''
             correcting = (prior_request.get('template') == key
                           and prior_request.get('guided', {}).get('action') == 'replace')
@@ -533,9 +557,10 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             return render_template('replace.html', category=category, policy=guided.CATEGORIES[category],
                                    previous=previous, query=query, page=requested_page, page_size=page_size,
                                    selected=selected, color=color,
-                                   caption=caption, captions=guided.PLAYLIST_CAPTIONS,
+                                   caption=caption, captions=tuple(dict.fromkeys((*guided.PLAYLIST_CAPTIONS, original_caption))),
                                    original_caption=original_caption, filename_action=filename_action,
                                    new_filename=new_filename,
+                                   playlist_base=guided.playlist_base_name(selected['path'], original_caption) if category == 'playlist' else None,
                                    correcting=correcting, revision=revision, reset=reset,
                                    catalog_logo=(not correcting or reset) and guided.catalog_logo(category, key) is not None)
         matches = [item for item in inventory

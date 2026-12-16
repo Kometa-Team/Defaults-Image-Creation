@@ -76,6 +76,7 @@
   border-radius: 8px;
   background: var(--panel);
 }
+.poster-gallery a > span { text-align: center; overflow-wrap: anywhere; }
 .poster-gallery img { width: 100%; height: auto; aspect-ratio: 2 / 3; }
 main input[type="color"] { width: 5rem; height: 2.75rem; padding: 4px; }
 
@@ -93,7 +94,9 @@ main input[type="color"] { width: 5rem; height: 2.75rem; padding: 4px; }
 .studio-dialog img { max-height: 67vh; }
 .studio-dialog form { margin-bottom: 12px; }
 
-.preview figure { margin: 0; }
+main figure { margin: 0; }
+main figcaption { margin-top: 8px; text-align: center; overflow-wrap: anywhere; }
+[data-genre-destination], [data-playlist-destination] { overflow-wrap: anywhere; }
 .poster-comparison { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
 .poster-comparison > * { min-width: 0; }
 .poster-comparison figure img, .poster-comparison .panel img { display: block; width: 100%; aspect-ratio: 2 / 3; object-fit: contain; }
@@ -116,7 +119,7 @@ main input[type="color"] { width: 5rem; height: 2.75rem; padding: 4px; }
 .poster-search button .preview-spinner { margin: 0 0 0 0.5em; }
 /* The loading ring stays visible and animated while Studio requests run. */
 .catalog-logo { margin: 0; color: var(--muted); font-size: .85rem; }
-.catalog-logo img { width: auto; max-width: 100%; height: auto; max-height: 96px; margin: 0 0 8px; }
+.catalog-logo img { width: auto; max-width: 100%; height: auto; max-height: 96px; margin: 0 auto; }
 
 .companion-preview {
   display: inline-block;
