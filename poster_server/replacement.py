@@ -17,19 +17,21 @@ from .publication_plan import MAX_ARTIFACT_BYTES, collision_key, destinations
 from .storage import Invalid
 
 
-def read_image(github, blob):
+def read_image(github, blob, image_format='JPEG'):
     if not isinstance(blob,str) or re.fullmatch(r'[a-f0-9]{40}',blob) is None:
         raise Invalid('Invalid canonical image identity')
     value = github.blob(blob)
     if (value['sha'] != blob or value['encoding'] != 'base64'
             or type(value['size']) is not int or not 0 < value['size'] <= MAX_ARTIFACT_BYTES):
-        raise Invalid('Canonical JPEG has an unexpected GitHub blob')
+        raise Invalid('Canonical artwork has an unexpected GitHub blob')
     data = base64.b64decode(''.join(value['content'].splitlines()),validate=True)
     if len(data) != value['size'] or blob_sha(data) != blob:
-        raise Invalid('Canonical JPEG does not match its Git blob')
+        raise Invalid('Canonical artwork does not match its Git blob')
     with Image.open(BytesIO(data)) as image:
-        if image.format != 'JPEG':
-            raise Invalid('Canonical image is not a JPEG')
+        if image.format != image_format:
+            raise Invalid(f'Canonical image is not a {image_format}')
+        if image_format == 'PNG' and (image.width * image.height > 24_000_000 or getattr(image, 'n_frames', 1) != 1):
+            raise Invalid('Canonical PNG is not a bounded single-frame image')
         image.verify()
     return data
 
@@ -91,3 +93,30 @@ def published_thumbnail(blob):
             return out.getvalue()
     except (GitHubError, BulkError, OSError, TypeError, ValueError, KeyError):
         raise Invalid('This thumbnail is temporarily unavailable') from None
+
+
+def companion_blobs(paths):
+    try:
+        with requests.Session() as session:
+            _, occupied = destinations(ReadOnlyGitHub(session=session, max_bytes=4 * 1024**2), list(paths.values()))
+        result = {}
+        for asset, path in paths.items():
+            key = collision_key(path)
+            entry = occupied.get(key)
+            if key in occupied and (entry is None or entry['path'] != path):
+                raise Invalid(f'{path} has a case, extension or file type collision')
+            result[asset] = entry['blob'] if entry else None
+        return result
+    except (GitHubError, BulkError, OSError, TypeError, ValueError, KeyError) as error:
+        if isinstance(error, Invalid):
+            raise
+        raise Invalid('Cannot verify the current logo and overlays. Try again later.') from None
+
+
+@lru_cache(maxsize=12)
+def companion_image(blob):
+    try:
+        with requests.Session() as session:
+            return read_image(ReadOnlyGitHub(session=session), blob, 'PNG')
+    except (GitHubError, BulkError, OSError, TypeError, ValueError, KeyError):
+        raise Invalid('Cannot load the reviewed PNG. Try again later.') from None

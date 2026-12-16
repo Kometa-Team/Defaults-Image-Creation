@@ -27,6 +27,7 @@
   {% endif %}
 </div>
 {% include '_artwork_dialog.html' %}
+{% include '_companion_artwork.html' %}
 <form method="post" action="{{ url_for('decide',identity=item.id) }}">
   <input type="hidden" name="csrf" value="{{ session.csrf }}">
   <input type="hidden" name="revision" value="{{ item.revision }}">

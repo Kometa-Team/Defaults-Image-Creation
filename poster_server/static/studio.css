@@ -120,3 +120,13 @@ main input[type="color"] { width: 5rem; height: 2.75rem; padding: 4px; }
 }
 .catalog-logo { margin: 0; color: var(--muted); font-size: .85rem; }
 .catalog-logo img { width: auto; max-width: 100%; height: auto; max-height: 96px; margin: 0 0 8px; }
+
+.companion-preview {
+  display: inline-block;
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: 10rem;
+  background-color: #293045;
+  vertical-align: middle;
+}

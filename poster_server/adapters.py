@@ -63,7 +63,12 @@ def template_matches(request, selected):
     original = request['template_snapshot']
     if fingerprint(original) != request['template_hash']:
         return False
-    frame = request.get('guided', {}).get('genre_frame')
+    guided = request.get('guided', {})
+    if 'companions' in guided:
+        from .artwork import identity
+        if guided.get('artwork_identity') != identity():
+            return False
+    frame = guided.get('genre_frame')
     if frame:
         from .genre_frame import frame_identity
         if frame != frame_identity():
@@ -78,10 +83,11 @@ def template_matches(request, selected):
     }
     old_code = original.get('application', {})
     new_code = selected.get('application', {})
-    guided = request.get('guided', {})
     previous_adapter = 'e34c30566a3e9b533582b5385bc5ab90f1a72ca780c639adbcb7a6554276fe1b'
     compatible = ((old_code.get('adapters.py') in legacy_adapters and not guided)
-                  or (old_code.get('adapters.py') == previous_adapter and not guided.get('genre_frame')))
+                  or (old_code.get('adapters.py') == previous_adapter and not guided.get('genre_frame'))
+                  or (old_code.get('adapters.py') == '279e8c820fe885ab7368da3a66cf55260a77cb5bd998f82f209aad55f64d9bf8'
+                      and 'companions' not in guided))
     return (compatible
             and old_code.get('worker.py') == new_code.get('worker.py')
             and {k:v for k,v in original.items() if k != 'application'}
@@ -154,6 +160,8 @@ def render(request, source, directory):
         options['font'] = font
         options['logo'] = source
         target = directory/'poster.jpg'
+        from .artwork import render_companions
+        companions = None
         if guided and guided.get('genre_frame'):
             from .genre_frame import compose, frame_identity
             if frame_identity() != guided['genre_frame']:
@@ -164,12 +172,18 @@ def render(request, source, directory):
                 if frame_identity() != guided['genre_frame']:
                     raise ValueError('Genre frame changed during rendering')
                 create_poster(PosterOptions(**options), output_path=target, asset_dir=ROOT/'create_defaults')
+                if 'companions' in guided:
+                    companions = render_companions(guided, options['logo'], directory)
         else:
             create_poster(PosterOptions(**options), output_path=target, asset_dir=ROOT/'create_defaults',
                           style=PLAYLIST.id if data['category'] == 'Playlist' else None)
+            if guided and 'companions' in guided:
+                companions = render_companions(guided, source, directory)
         _check_image(target)  # Existing real output validator, including full decode.
         diagnostics = dict(validator='Definition.create/typography.evaluate/workers._check_image',
                            typography=geometry['state'], warnings=[])
+        if companions is not None:
+            diagnostics['companions'] = companions
     if not template_matches(request, template(request['kind'], request['template'])):
         raise ValueError('Template changed during rendering')
     return dict(artifact=target.name, artifact_hash=sha256(target), validation=diagnostics,

@@ -13,6 +13,7 @@ from werkzeug.datastructures import FileStorage, MultiDict
 from poster_server import guided
 from poster_server.adapters import fingerprint, template_matches
 from poster_server.app import create_app
+from poster_server.artwork import paths as companion_paths
 from poster_server.logscan_identity import LogscanIdentity
 from poster_server.publication_queue import receipts, retry
 from poster_server.publisher import run_once
@@ -141,8 +142,11 @@ def test_guided_render_draft_restart_and_merge(studio,action,category,path):
     start = studio.author.get('/posters/new',base_url=ORIGIN)
     assert b'What do you want to do?' in start.data
     assert all(label.encode() in start.data for label in guided.ACTIONS.values())
+    companions = companion_paths(path)
     if action == 'replace':
         studio.remote.put(path,image_bytes('JPEG','green'))
+        for destination in companions.values():
+            studio.remote.put(destination, logo(padding=12)[0].getvalue())
     selection = next(key for key,(_,destination) in guided.catalog_targets(category).items() if destination == path)
     additions = {'background':'#274F42','caption':'PROPER VIEWING ORDER'} if category == 'playlist' else {}
     if action == 'replace' and category == 'playlist':
@@ -158,6 +162,15 @@ def test_guided_render_draft_restart_and_merge(studio,action,category,path):
     review = studio.reviewer.get(response.location+'/destination',base_url=ORIGIN)
     assert (b'Current artwork' in review.data) == (action == 'replace')
     assert b'Proposed artwork' in review.data
+    for asset, destination in companions.items():
+        assert destination.encode() in review.data
+        image = studio.reviewer.get(response.location + '/1/' + asset, base_url=ORIGIN)
+        assert image.mimetype == 'image/png'
+        with Image.open(BytesIO(image.data)) as artwork:
+            if asset != 'logo':
+                width, height = (285, 85) if asset == 'standard' else (440, 100)
+                assert artwork.width <= width and artwork.height <= height
+                assert artwork.width == width or artwork.height == height
     ambiguous = MultiDict((key, field(review, key)) for key in ('csrf', 'revision', 'binding', 'target'))
     ambiguous.add('decision', 'approved')
     ambiguous.add('decision', 'rejected')
@@ -166,6 +179,8 @@ def test_guided_render_draft_restart_and_merge(studio,action,category,path):
     assert b'Choose exactly one review decision' in rejected.data
     assert studio.store.inspect(identity)['status'] == 'ready_for_review'
     assert studio.decision(response.location,page=review).status_code == 302
+    with patch.dict('os.environ', {'POSTER_BATCH_MAX_FILES': '3'}):
+        assert b'Approved artwork exceeds' in studio.plan(identity).data
     studio.confirm(studio.plan(identity))
     queue = studio.reviewer.get('/posters/',base_url=ORIGIN)
     assert (response.location + '/withdraw').encode() not in queue.data
@@ -174,11 +189,44 @@ def test_guided_render_draft_restart_and_merge(studio,action,category,path):
     assert blocked.status_code == 409
     studio.draft_and_restart()
     approved = studio.store.inspect(identity)['artifact_hash']
-    studio.remote.default_files[path] = studio.remote.files[path]
+    assert studio.remote.files.keys() == {path, *companions.values()}
+    if action == 'replace':
+        missing = companions['bigger']
+        studio.remote.default_files.update({p: blob for p, blob in studio.remote.files.items() if p != missing})
+        incomplete = studio.merge()
+        assert incomplete['state'] == 'needs_attention'
+        retry(studio.store, studio.store.logscan_user(MAINTAINER), incomplete['batch'])
+    studio.remote.default_files.update(studio.remote.files)
     assert hashlib.sha256(studio.remote.blobs[studio.remote.files[path]]).hexdigest() == approved
     assert studio.merge()['state'] == 'published'
     page = studio.author.get(response.location,base_url=ORIGIN)
     assert b'GitHub PR #3' in page.data and b'Verified on Default-Images master' in page.data
+
+
+def test_color_only_preview_preserves_published_companions(studio):
+    studio.remote.put(ACTION, image_bytes('JPEG', 'green'))
+    companions = companion_paths(ACTION)
+    originals = logo()[0].getvalue()
+    for path in companions.values():
+        studio.remote.put(path, originals)
+    selection = next(key for key, (_, path) in guided.catalog_targets('genre').items() if path == ACTION)
+    saved = studio.create('replace', 'genre', selection, background='#78485A')
+    assert saved.status_code == 302, saved.text
+    identity = studio.submit(saved.location, render=True)
+    review = studio.reviewer.get(saved.location+'/destination', base_url=ORIGIN)
+    assert review.data.count(b'Unchanged') == 3
+    assert studio.reviewer.get(saved.location+'/1/logo', base_url=ORIGIN).data == originals
+    studio.remote.put(companions['standard'], logo(padding=12)[0].getvalue())
+    stale = studio.decision(saved.location, page=review)
+    assert stale.status_code == 409
+    assert b'logo or overlay changed' in stale.data
+    studio.remote.put(companions['standard'], originals)
+    assert studio.decision(saved.location).status_code == 302
+    studio.confirm(studio.plan(identity))
+    studio.draft_and_restart()
+    assert studio.remote.files.keys() == {ACTION}
+    studio.remote.default_files.update(studio.remote.files)
+    assert studio.merge()['state'] == 'published'
 
 
 def test_queue_removal_respects_ownership_and_uses_display_names(studio):
@@ -429,8 +477,8 @@ def test_custom_caption_requires_synced_translation(studio, monkeypatch):
     studio.draft_and_restart()
     names = None
     destination = 'genre/Adult Mega.jpg'
-    assert studio.remote.files.keys() == {destination}
-    studio.remote.default_files[destination] = studio.remote.files[destination]
+    assert studio.remote.files.keys() == {destination, *companion_paths(destination).values()}
+    studio.remote.default_files.update(studio.remote.files)
     merged = studio.merge()
     assert merged['state'] == 'published' and merged['verified_head'] == MERGE
 

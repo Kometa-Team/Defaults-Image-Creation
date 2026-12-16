@@ -21,7 +21,7 @@
       {% if catalog_logo %}
       <figure class="catalog-logo">
         <img src="{{ url_for('replacement_logo', category=category, selection=selected.key) }}" alt="">
-        <figcaption>Catalog logo. Used unless you upload a replacement.</figcaption>
+        <figcaption>Catalog logo. Studio uses the published logo when available, or this catalog logo if you leave the upload blank.</figcaption>
       </figure>
       {% endif %}
       {% set keep_logo = correcting and not reset %}

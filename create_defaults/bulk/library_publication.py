@@ -150,22 +150,24 @@ def _verify_candidate(row):
         raise BulkError("stale_candidate", "Approved candidate bytes changed before publication planning")
 
 
-def batch_plan(manifest, *, max_files=300, max_bytes=200 * 1024 ** 2):
+def batch_plan(manifest, *, max_files=300, max_bytes=200 * 1024 ** 2, member_cost=None):
     check_seal(manifest)
     if manifest.get("kind") != "approved-library-publication-manifest":
         raise BulkError("unapproved_manifest", "Transport requires the approved publication manifest format")
     if type(max_files) is not int or type(max_bytes) is not int or min(max_files, max_bytes) < 1:
         raise BulkError("batch_limits", "Positive file and byte caps required")
     validate_paths(manifest["members"])
-    batches, current, size = [], [], 0
+    batches, current, size, files = [], [], 0, 0
     for member in sorted(manifest["members"], key=lambda r: r["destination"]):
-        if member["size"] > max_bytes:
+        count, cost = member_cost(member) if member_cost else (1, member["size"])
+        if count > max_files or cost > max_bytes:
             raise BulkError("batch_oversize", "Single image exceeds byte cap; explicit cap adjustment required")
-        if current and (len(current) == max_files or size + member["size"] > max_bytes):
+        if current and (files + count > max_files or size + cost > max_bytes):
             batches.append({"members": current, "bytes": size})
-            current, size = [], 0
+            current, size, files = [], 0, 0
         current.append(member)
-        size += member["size"]
+        size += cost
+        files += count
     if current:
         batches.append({"members": current, "bytes": size})
     return sealed({"schema_version": 1, "kind": "local-git-batch-plan", "baseline": manifest["baseline"],

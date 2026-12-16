@@ -20,7 +20,7 @@ from create_people_posters.github_inventory_core import GitHubError, blob_sha
 
 from .adapters import fingerprint
 from .publication_plan import (
-    BRANCH, MAX_ARTIFACT_BYTES, REPOSITORY, collision_key, destinations, limits, matches_destination,
+    BRANCH, MAX_ARTIFACT_BYTES, REPOSITORY, collision_key, destinations, limits, matches_destination, member_cost, member_files,
 )
 from .publication_queue import work
 from .storage import Invalid, Store
@@ -118,22 +118,23 @@ class GitHub:
             raise Failure('GitHub tree contains an invalid entry')
         return tree
 
+    def path_entry(self, tree, path):
+        *parents, name = PurePosixPath(path).parts
+        for parent in parents:
+            folder = next((entry for entry in self.tree(tree)['tree'] if entry['path'] == parent), None)
+            if folder is None:
+                return None
+            if (folder['type'], folder['mode']) != ('tree', '040000'):
+                raise Failure('Cannot verify artwork under a non-directory destination')
+            tree = folder['sha']
+        return next((entry for entry in self.tree(tree)['tree'] if entry['path'] == name), None)
+
     def lookup(self, tree, path):
-        parent, name = PurePosixPath(path).parts
-        category = next((entry for entry in self.tree(tree)['tree'] if entry['path'] == parent),None)
-        if not category or (category['type'],category['mode']) != ('tree','040000'):
-            return None
-        file = next((entry for entry in self.tree(category['sha'])['tree'] if entry['path'] == name),None)
-        return oid(file['sha']) if file and (file['type'],file['mode']) == ('blob','100644') else None
+        file = self.path_entry(tree, path)
+        return oid(file['sha']) if file and (file['type'], file['mode']) == ('blob','100644') else None
 
     def path_present(self, tree, path):
-        parent, name = PurePosixPath(path).parts
-        category = next((entry for entry in self.tree(tree)['tree'] if entry['path'] == parent),None)
-        if category is None:
-            return False
-        if (category['type'],category['mode']) != ('tree','040000'):
-            raise Failure('Cannot verify deletion under a non-directory destination')
-        return any(entry['path'] == name for entry in self.tree(category['sha'])['tree'])
+        return self.path_entry(tree, path) is not None
 
     def contents(self, sha, length):
         value = self.request('blob',oid(sha))
@@ -160,19 +161,29 @@ def files_for(lease):
     batch = lease.batch
     members = batch['members']
     max_files,max_bytes = limits()
-    if (not 1 <= len(members) <= max_files or not 0 < batch['bytes'] <= max_bytes
-            or batch['bytes'] != sum(member['size'] for member in members)
+    costs = [member_cost(member) for member in members]
+    if (not 1 <= sum(count for count, _ in costs) <= max_files or not 0 < batch['bytes'] <= max_bytes
+            or batch['bytes'] != sum(size for _, size in costs)
             or batch['membership_sha256'] != fingerprint(members)
             or lease.id != fingerprint(dict(repository=REPOSITORY,branch=BRANCH,members=members))):
         raise Failure('Invalid or oversized publication batch')
     expected = {}
-    for member in members:
+    all_files = [file for member in members for file in member_files(member)]
+    occupied = {}
+    for member in all_files:
+        unchanged = member.get('change') == 'unchanged'
+        key = collision_key(member['destination'])
+        if key in occupied and (not unchanged or not occupied[key]):
+            raise Failure('Publication batch has conflicting destinations')
+        occupied[key] = unchanged
+        if unchanged:
+            continue
         folder = lease.store.directory(member['id'],member['revision'])
         if not 0 < member['size'] <= MAX_ARTIFACT_BYTES:
-            raise Failure('Approved artifact exceeds the allowed JPEG size')
+            raise Failure('Approved artifact exceeds the allowed size')
         deleting = member.get('action') == 'delete'
-        path = regular(folder,'source' if deleting else 'poster.jpg')
-        if not deleting:
+        path = regular(folder,member['asset'])
+        if member['asset'] == 'poster.jpg':
             _check_image(path)
         with path.open('rb') as stream:
             data = stream.read(member['size']+1)
@@ -182,8 +193,6 @@ def files_for(lease):
         if deleting and (not member['previous'] or member['previous']['blob'] != sha):
             raise Failure('Approved deletion target differs from its Git blob')
         expected[member['destination']] = (member,None if deleting else data,None if deleting else sha)
-    if len({collision_key(path) for path in expected}) != len(members):
-        raise Failure('Publication batch has duplicate destinations')
     return expected
 
 
@@ -224,7 +233,7 @@ def stage(github, lease, branch, expected):
     from .caption_policy import MissingTranslation, TranslationUnavailable, validate_caption
     from .guided import validate_filename_choice
 
-    for member, _, _ in expected.values():
+    for member in lease.batch['members']:
         item = lease.store.item(member['id'], member['revision'])
         try:
             validate_filename_choice(item['request'])
@@ -238,12 +247,13 @@ def stage(github, lease, branch, expected):
             raise Failure(str(error), retry=True) from None
         except Invalid:
             raise Failure('Create and approve a corrected revision with an uppercase caption.') from None
-    head,occupied = destinations(github,expected)
-    if not all(matches_destination(member,occupied) for member,_,_ in expected.values()):
+    files = [file for member in lease.batch['members'] for file in member_files(member)]
+    head,occupied = destinations(github,[file['destination'] for file in files])
+    if not all(matches_destination(file,occupied) for file in files):
         raise Failure('Destination collision or approved replacement preimage changed')
     for member,_,_ in expected.values():
         previous = member['previous']
-        if previous:
+        if previous and 'size' in previous:
             data = github.contents(previous['blob'],previous['size'])
             if hashlib.sha256(data).hexdigest() != previous['sha256']:
                 raise Failure('Replacement preimage does not match the reviewed canonical JPEG')
@@ -286,7 +296,7 @@ def stage(github, lease, branch, expected):
         raise Failure('GitHub branch changed before opening the draft',retry=True)
     try:
         github.request('create_pull',payload={'head':branch,'base':BRANCH,'draft':True,
-            'title':f'Publish {len(expected)} approved collection posters',
+            'title':f"Publish {len(lease.batch['members'])} approved collection posters",
             'body':f'Poster Studio publication batch {lease.id}.'})
     except Failure as error:
         if error.status != 422:
@@ -310,11 +320,12 @@ def reconcile(github, lease, pr, branch, expected):
     check_diff(github.request('files',number,params={'per_page':100}),expected)
     verify_branch(github,head,expected)
     base,tree = github.head(BRANCH)
+    files = [file for member in lease.batch['members'] for file in member_files(member)]
     if pr['state'] == 'open' and pr['merged'] is False:
-        current,occupied = destinations(github,expected)
+        current,occupied = destinations(github,[file['destination'] for file in files])
         if base != current:
             raise Failure('Default branch advanced during reconciliation',retry=True)
-        if github.ref(branch) != head or not all(matches_destination(member,occupied) for member,_,_ in expected.values()):
+        if github.ref(branch) != head or not all(matches_destination(file,occupied) for file in files):
             raise Failure('Open pull request or destination changed')
         lease.finish('pr_open',pr=number,head=head)
         return
@@ -327,19 +338,24 @@ def reconcile(github, lease, pr, branch, expected):
     history = github.request('compare',merge+'...'+base,params={'per_page':1})
     if history['status'] not in {'ahead','identical'} or history['merge_base_commit']['sha'] != merge:
         raise Failure('GitHub merge is not reachable from the default branch')
-    verified = {}
-    for path,(member,_,blob) in expected.items():
-        if blob is None:
-            if not github.path_present(tree,path):
-                verified[member['id']] = base
-        elif github.lookup(tree,path) == blob:
-            data = github.contents(blob,member['size'])
-            if hashlib.sha256(data).hexdigest() == member['sha256']:
-                verified[member['id']] = base
+    verified = {member['id']: base for member in lease.batch['members']}
+    for file in files:
+        path = file['destination']
+        if file.get('change') == 'unchanged':
+            matched = github.lookup(tree, path) == file['previous']['blob']
+        else:
+            _, _, blob = expected[path]
+            if blob is None:
+                matched = not github.path_present(tree, path)
+            else:
+                matched = (github.lookup(tree, path) == blob
+                           and hashlib.sha256(github.contents(blob, file['size'])).hexdigest() == file['sha256'])
+        if not matched:
+            verified.pop(file['id'], None)
     lease.validate()
     if github.ref(BRANCH) != base:
         raise Failure('Default branch advanced during merge verification',retry=True)
-    complete = len(verified) == len(expected)
+    complete = len(verified) == len(lease.batch['members'])
     lease.finish('published' if complete else 'needs_attention',pr=number,head=head,merge=merge,
                  verified=verified,error=None if complete else 'Some merged paths differ from the approved changes')
 

@@ -30,7 +30,14 @@
     <h3>{{ batch.members|length }} posters ? {{ (batch.bytes / 1048576)|round(1) }} MiB</h3>
     <ul>
       {% for member in batch.members %}
-      <li><a href="{{ url_for('detail',identity=member.id,revision=member.revision) }}">{{ member.destination }}</a></li>
+      <li><a href="{{ url_for('detail',identity=member.id,revision=member.revision) }}">{{ member.destination }}</a>
+        {% if member.companions %}
+        <ul>
+          <li>{{ member.destination }} · {{ (member.change if member.change else ('replace' if member.previous else 'add'))|capitalize }}</li>
+          {% for row in member.companions.values() %}<li>{{ row.destination }} · {{ row.change|capitalize }}</li>{% endfor %}
+        </ul>
+        {% endif %}
+      </li>
       {% endfor %}
     </ul>
   {% endfor %}

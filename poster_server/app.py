@@ -77,6 +77,8 @@ def process(store, identity):
                 or sha256(regular(folder,'source')) != item['source_hash']
                 or sha256(regular(folder,value['artifact'])) != value['artifact_hash']):
             raise Invalid('Processing evidence changed')
+        from .artwork import check_companions
+        check_companions(item['request'], value['validation'], folder)
         store.finish(identity,revision,value)
         return
     except DiagnosticError as error:
@@ -324,7 +326,8 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
 
     def guided_submission(previous, prior_item):
         from . import guided
-        from .replacement import current, image_from
+        from .artwork import identity as artwork_identity, paths as companion_paths
+        from .replacement import companion_blobs, companion_image, current, image_from
 
         prior_request = prior_item['request'] if prior_item else {}
         prior_intent = prior_request.get('guided', {})
@@ -448,15 +451,28 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                         if len(raw) > MAX_UPLOAD or hashlib.sha256(raw).hexdigest() != prior_item['source_hash']:
                             raise Invalid('The saved logo could not be verified. Upload it again.')
                         upload = FileStorage(BytesIO(raw), filename='previous-logo.png')
-                        if prior_intent.get('logo_source') == 'catalog':
-                            details['logo_source'] = 'catalog'
+                        if prior_intent.get('logo_source') in {'catalog', 'published'}:
+                            details['logo_source'] = prior_intent['logo_source']
                     if upload is None:
                         logo = guided.catalog_logo(category, selection)
                         if logo is None:
                             raise Invalid('The catalog logo is unavailable. Upload a transparent PNG instead.')
                         upload = FileStorage(sources.enter_context(logo.open('rb')), filename=logo.name)
                         details['logo_source'] = 'catalog'
-                    if (action == 'replace' and category == 'genre' and details.get('logo_source') != 'catalog'
+                    paths = companion_paths(details['destination'])
+                    details['companions'] = companion_blobs(paths)
+                    original_paths = companion_paths(path)
+                    details['reuse_companions'] = bool(details.get('logo_source') in {'catalog', 'published'}
+                                                       and paths == original_paths)
+                    if details['reuse_companions'] and details['companions']['logo']:
+                        upload = FileStorage(BytesIO(companion_image(details['companions']['logo'])),
+                                             filename='published-logo.png')
+                        details['logo_source'] = 'published'
+                    if details['previous'] is None and any(details['companions'].values()):
+                        if category != 'playlist' or not details['reuse_companions']:
+                            raise Invalid('A logo or overlay already exists for this filename. Choose a different destination or replace the existing artwork.')
+                    details['artwork_identity'] = artwork_identity()
+                    if (category == 'genre' and not details.get('logo_source')
                             and (not keep_logo or prior_intent.get('genre_frame'))):
                         # Saved logos from before frame support may already include the bezel.
                         from .genre_frame import frame_identity
@@ -560,7 +576,10 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             dependency = deletion_dependency(intent['destination'])
         receipt = store.publication_receipt(identity,item['revision'])
         issue = caption_issue(item['request']) if not receipt or receipt['state'] != 'published' else None
+        from .artwork import companion_rows, poster_change
+        companions = companion_rows(item) if item['status'] != 'stale' else {}
         return render_template('detail.html',item=item,history=store.history(identity), intent=intent,
+                               companions=companions, poster_change=poster_change(item),
                                dependency=dependency, receipt=receipt, translation_issue=issue, weblate=WEBLATE)
 
     def caption_issue(submission):
@@ -613,7 +632,9 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         from .guided import DEFINITION_REQUIRED, deletion_dependency
         dependency = (DEFINITION_REQUIRED if intent.get('proposed') else
                       deletion_dependency(path) if intent.get('action') == 'delete' else None)
+        from .artwork import companion_rows, poster_change
         return render_template('destination.html',item=item,path=path,previous=previous,target=target,
+                               companions=companion_rows(item), poster_change=poster_change(item),
                                intent=intent,dependency=dependency)
 
     def target_for_review(item, path):
@@ -626,6 +647,11 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         previous = intent['previous']
         if (previous is None and observed is not None) or (previous and not same_image(previous,observed)):
             raise Invalid('The canonical destination changed. Create and submit a fresh revision.')
+        if 'companions' in intent:
+            from .artwork import paths
+            from .replacement import companion_blobs
+            if companion_blobs(paths(intent['destination'])) != intent['companions']:
+                raise Invalid('A published logo or overlay changed. Create and submit a fresh revision.')
         return previous
 
     @app.get('/submissions/<identity>/canonical')
@@ -667,7 +693,19 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
     @app.get('/submissions/<identity>/<int:revision>/<asset>')
     def image(identity,revision,asset):
         item = accessible(identity,revision)
-        if asset == 'source':
+        from .artwork import COMPANIONS, companion_rows
+        if asset in COMPANIONS and item['status'] not in {'stale','failed','processing'}:
+            row = companion_rows(item).get(asset)
+            if row is None:
+                abort(404)
+            if 'sha256' not in row or request.args.get('version') == 'current':
+                from .replacement import companion_image
+                if not row['previous']:
+                    abort(404)
+                return send_file(BytesIO(companion_image(row['previous']['blob'])), mimetype='image/png',
+                                 conditional=False, etag=False)
+            name = COMPANIONS[asset]
+        elif asset == 'source':
             name = 'source'
         elif asset == 'prior':
             intent = item['request'].get('guided', {})

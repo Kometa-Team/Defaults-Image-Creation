@@ -186,6 +186,8 @@ class Store:
             try:
                 folder = self.directory(identity, item['revision'])
                 request = item['request']
+                from .artwork import check_companions
+                check_companions(request, item['report'], folder)
                 deleting = request.get('guided', {}).get('action') == 'delete'
                 matching = (fingerprint(request['template_snapshot']) == request['template_hash'] if deleting
                             else template_matches(request, template(request['kind'],request['template'])))
@@ -194,7 +196,7 @@ class Store:
                         or sha256(regular(folder,item['artifact'])) != item['artifact_hash']
                         or not matching):
                     raise Invalid('Changed bytes or template')
-            except (ValueError, OSError):
+            except (ValueError, OSError, KeyError, TypeError):
                 with self.db() as db:
                     db.execute("UPDATE revisions SET status='stale' WHERE id=? AND revision=? AND status=?",
                                (identity,item['revision'],item['status']))
