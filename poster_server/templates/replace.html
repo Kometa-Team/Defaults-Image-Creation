@@ -1,5 +1,5 @@
 {% extends 'base.html' %}
-{% block content %}
+{% from '_background_color.html' import preview_background %}{% block content %}
 <a class="back" href="{{ url_for('new', revise=previous, action='replace', category=category, q=query, page=page, per_page=page_size) }}">Back to {{ policy.name }} posters</a>
 <h1>Modify {{ selected.label }}</h1>
 <div class="split">
@@ -7,7 +7,7 @@
     <h2>Published artwork</h2>
     <figure>
       <img class="category-example" src="{{ url_for('replacement_thumbnail', category=category, blob=selected.blob) }}" alt="{{ selected.label }} published poster">
-      <figcaption><code>{{ selected.path }}</code></figcaption>
+      <figcaption><code>{{ selected.path }}</code>{{ preview_background(original_background) }}</figcaption>
     </figure>
   </section>
   <section class="panel">

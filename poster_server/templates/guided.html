@@ -1,5 +1,5 @@
 {% extends 'base.html' %}
-{% block content %}
+{% from '_background_color.html' import preview_background %}{% block content %}
 {% if not action %}
 <h1>What do you want to do?</h1>
 <div class="actions">
@@ -30,7 +30,7 @@
       <a href="{{ example_url }}">
         <img class="category-example" src="{{ url_for('example', category=category) }}" alt="Published {{ policy.name }} poster example">
       </a>
-      <figcaption>{{ policy.example }} on Default-Images</figcaption>
+      <figcaption>{{ policy.example }} on Default-Images{{ preview_background(example_background) }}</figcaption>
     </figure>
   </section>
   <section class="panel">

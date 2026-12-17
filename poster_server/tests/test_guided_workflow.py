@@ -908,6 +908,8 @@ def test_failed_replacement_preview_can_retry_the_exact_source(studio, monkeypat
     assert before['source_hash'] == hashlib.sha256(guided.catalog_logo('genre', key).read_bytes()).hexdigest()
     page = studio.author.get(draft.location, base_url=ORIGIN)
     assert b'data-auto-preview' in page.data
+    numbered = studio.author.get(draft.location + '?revision=1', base_url=ORIGIN)
+    assert b'data-auto-preview' in numbered.data
     fields = {'csrf': field(page, 'csrf'), 'revision': field(page, 'revision')}
     stale = studio.author.post(draft.location + '/process', base_url=ORIGIN, data=dict(fields, revision=2))
     assert stale.status_code == 409 and studio.store.item(identity)['status'] == 'draft'
@@ -1055,6 +1057,7 @@ def test_add_from_published_gallery_creates_new_draft(studio, category, base, ca
     page = studio.author.get(url, base_url=ORIGIN)
     assert b'Published starting point' in page.data
     original_color, _, _ = guided.replacement_defaults(category, selection)
+    assert b'Catalog background' in page.data and original_color.encode() in page.data
     suggested = field(page, 'background')
     assert suggested != original_color and suggested not in guided.catalog_backgrounds()
     assert sum(abs(a - b) for a, b in zip(bytes.fromhex(original_color[1:]), bytes.fromhex(suggested[1:]))) <= 3
@@ -1427,6 +1430,7 @@ def test_bulk_delete_gallery_submits_exact_independent_requests(studio):
     fields = dict(csrf=field(gallery, 'csrf'), target=values)
     review = studio.author.post(url, base_url=ORIGIN, data=dict(fields, step='review'))
     assert review.status_code == 200 and b'Shared deletion reason' in review.data
+    assert b'Catalog background' not in review.data
     assert b'name="reason_0"' in review.data and b'name="reason_1"' in review.data
     assert b'per_page=5' in review.data
     confirmed = dict(fields, step='submit', reason='Shared reason', reason_1='Individual reason')
@@ -1618,6 +1622,11 @@ def test_modify_can_save_and_correct_a_rename_without_upload(studio, category, s
     page_url = '/posters/new?' + urlencode(dict(action='replace', category=category, poster=selection))
     page = studio.author.get(page_url, base_url=ORIGIN)
     assert b'Rename published poster' in page.data
+    assert b'Catalog background' in page.data and b'RGB ' in page.data
+    gallery = studio.author.get(f'/posters/new?action=delete&category={category}', base_url=ORIGIN)
+    removal_preview = studio.author.post(f'/posters/delete/{category}/selection', base_url=ORIGIN, data=dict(
+        csrf=field(gallery, 'csrf'), target=studio.remote.default_files[source] + ':' + source, step='review'))
+    assert b'Catalog background' in removal_preview.data and b'RGB ' in removal_preview.data
     payload = dict(csrf=field(page, 'csrf'), selection=selection, published_blob=field(page, 'published_blob'),
                    poster_name='Renamed Poster')
     url = f'/posters/rename/{category}'
@@ -1634,6 +1643,9 @@ def test_modify_can_save_and_correct_a_rename_without_upload(studio, category, s
     assert item['status'] == 'preview'
     assert studio.author.get(saved.location + '/1/poster', base_url=ORIGIN).data == poster
     assert item['request']['guided']['destination'] == occupied
+    detail = studio.author.get(saved.location, base_url=ORIGIN)
+    assert b'Catalog background' in detail.data and b'RGB ' in detail.data
+    assert b'data-auto-preview' not in detail.data
 
     corrected = studio.author.get('/posters/new?' + urlencode(dict(revise=identity)),
                                   base_url=ORIGIN, follow_redirects=True)

@@ -471,7 +471,8 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                                    logo_color=prior_intent.get('logo_color', artwork_logo_default(guided, category)),
                                    revision=prior_item['revision'] if prior_item else None,
                                    example_url=guided.published_url(guided.CATEGORIES[category]['example']) if category else None,
-                                   color=color, captions=guided.PLAYLIST_CAPTIONS)
+                                   color=color, captions=guided.PLAYLIST_CAPTIONS,
+                                   example_background=catalog_background(guided.CATEGORIES[category]['example']) if category else None)
         if action is None or category is None:
             raise Invalid('Choose an action and category before submitting')
         selection = request.form.get('selection','')
@@ -833,6 +834,7 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             color = (saved_color if saved_color and saved_color not in occupied
                      else guided.nearby_background(saved_color or color, occupied | {color}))
             return render_template('add_from_poster.html', category=category, selected=selected, previous=previous,
+                                   original_background=catalog_background(selected['path']) if not correcting else None,
                                    query=query, page=requested_page, page_size=page_size, correcting=correcting,
                                    revision=revision, color=color, caption=prior_request['caption'] if correcting else '',
                                    logo_color=(intent.get('logo_color') if correcting else None)
@@ -876,6 +878,7 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                                    rename_name=Path(prior_request['guided']['destination']).stem if rename else '',
                                    previous=previous, query=query, page=requested_page, page_size=page_size,
                                    selected=selected, color=color, logo_color=logo_color,
+                                   original_background=catalog_background(selected['path']),
                                    caption=caption, captions=tuple(dict.fromkeys((*guided.PLAYLIST_CAPTIONS, original_caption))),
                                    original_caption=original_caption, filename_action=filename_action,
                                    new_filename=new_filename,
@@ -931,7 +934,8 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                 item = inventory.get(path)
                 if not item or item['blob'] != blob:
                     raise Invalid('The gallery has changed. Go back and select the current artwork again.')
-                rows.append(dict(item, reason=individual[index] if individual else ''))
+                rows.append(dict(item, reason=individual[index] if individual else '',
+                                 background=catalog_background(path)))
             return render_template('delete_selection.html', category=category, rows=rows, back_url=back_url,
                                    error=error, shared=shared,
                                    submit_url=url_for('deletion_selection', category=category, **gallery_options)), 409 if error else 200
@@ -1003,14 +1007,33 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             abort(404)
         return redirect(url_for('replacement_thumbnail', category=category, blob=entry['blob']))
 
+    def background_details(color, label):
+        if isinstance(color, str) and re.fullmatch(r'#[0-9A-Fa-f]{6}', color):
+            return dict(hex=color.upper(), rgb=tuple(bytes.fromhex(color[1:])), label=label)
+        return None
+
+    def catalog_background(path):
+        from .guided import catalog_backgrounds_by_path
+
+        category = path.partition('/')[0] if path else None
+        if category in CATEGORIES:
+            return background_details(catalog_backgrounds_by_path(category).get(path), 'Catalog background')
+        return None
+
+    def published_source(intent):
+        original = (intent.get('rename') or {}).get('original')
+        return original or intent.get('reference') or intent.get('previous') or {}
+
     def artwork_settings(submission):
         intent = submission.get('guided', {})
         composer = submission['template_snapshot'].get('definition', {}).get('composer', {})
         color = intent.get('background') or composer.get('base_color')
+        background = background_details(color, 'Background color')
+        if not composer and (intent.get('rename') or intent.get('action') == 'delete'):
+            background = catalog_background(published_source(intent).get('path'))
         logo_color = intent.get('logo_color')
         return dict(
-            color=color,
-            rgb=tuple(bytes.fromhex(color[1:])) if isinstance(color, str) and re.fullmatch(r'#[0-9A-Fa-f]{6}', color) else None,
+            background=background,
             logo_color=LOGO_COLOR_LABELS.get(logo_color),
             color_exception=logo_color_exception(submission),
             caption=submission.get('caption'),
@@ -1034,7 +1057,8 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         companions = companion_rows(item) if item['status'] != 'stale' else {}
         return render_template('detail.html',item=item,history=store.history(identity), intent=intent,
                                settings=artwork_settings(item['request']),
-                               auto_preview=number is None and item['status'] == 'draft' and item['owner'] == g.user['id'],
+                               original_background=catalog_background(published_source(intent).get('path')),
+                               auto_preview=item['status'] == 'draft' and item['owner'] == g.user['id'],
                                companions=companions, poster_change=poster_change(item),
                                dependency=dependency, reviewing=reviewing, retirement=retirement, catalog=catalog,
                                receipt=receipt, translation_issue=issue, weblate=WEBLATE,
@@ -1102,6 +1126,7 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         from .artwork import companion_rows, poster_change
         return render_template('destination.html',item=item,path=path,previous=previous,target=target,
                                settings=artwork_settings(item['request']),
+                               original_background=catalog_background(published_source(intent).get('path')),
                                companions=companion_rows(item), poster_change=poster_change(item),
                                intent=intent,dependency=dependency,retirement=retirement,catalog=catalog)
 

@@ -1,4 +1,4 @@
-{% extends 'base.html' %}{% block content %}{% set intent = intent|default({}) %}<a class="back" href="{{ url_for('index') }}">← All submissions</a><div class="heading"><div><p class="eyebrow">{{ action_label }}{% if category_label %} · {{ category_label }}{% endif %} / REVISION {{ item.revision }}</p><h1>{{ item.request.title }}</h1><p class="muted">By {{ item.contributor }} · {{ item.request.template }}</p></div><span class="badge {{ item.status }}">{{ item.status|replace('_',' ') }}</span></div>{% if receipt %}
+{% extends 'base.html' %}{% from '_background_color.html' import preview_background %}{% block content %}{% set intent = intent|default({}) %}<a class="back" href="{{ url_for('index') }}">← All submissions</a><div class="heading"><div><p class="eyebrow">{{ action_label }}{% if category_label %} · {{ category_label }}{% endif %} / REVISION {{ item.revision }}</p><h1>{{ item.request.title }}</h1><p class="muted">By {{ item.contributor }} · {{ item.request.template }}</p></div><span class="badge {{ item.status }}">{{ item.status|replace('_',' ') }}</span></div>{% if receipt %}
 <p class="notice">
   {% if receipt.state == 'publishing' and receipt.catalog_pr and not receipt.pr %}
   {% if intent.rename %}Preparing artwork rename{% elif intent.action == 'add' %}Preparing the artwork catalog entry{% elif reviewing %}Waiting for the catalog merge before drafting artwork removal{% else %}Preparing artwork removal{% endif %}
@@ -56,7 +56,7 @@
     <a href="{{ current_url }}" data-source-dialog="source-preview" data-preview-title="Current artwork">
       <img src="{{ current_url }}" alt="Current artwork">
     </a>
-    <figcaption>{{ 'Reference artwork' if intent.reference else 'Current artwork' }}</figcaption>
+    <figcaption>{{ 'Reference artwork' if intent.reference else 'Current artwork' }}{{ preview_background(original_background) }}</figcaption>
   </figure>
   {% endif %}
   <figure>

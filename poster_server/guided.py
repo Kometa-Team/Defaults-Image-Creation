@@ -176,6 +176,13 @@ def catalog_targets(category):
             if isinstance(path, str) and re.fullmatch(re.escape(category) + r'/[^/]+[.]jpg', path)}
 
 
+@lru_cache(maxsize=len(CATEGORIES))
+def catalog_backgrounds_by_path(category):
+    targets = catalog_targets(category)
+    return {targets[row.id][1]: row.data['composer']['base_color']
+            for row in category_catalog(category) if row.id in targets}
+
+
 def live_entries(category):
     try:
         with requests.Session() as session:

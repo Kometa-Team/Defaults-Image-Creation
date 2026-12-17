@@ -1,5 +1,5 @@
 {% extends 'base.html' %}
-{% block content %}
+{% from '_background_color.html' import preview_background %}{% block content %}
 {% if submitted %}
 <div data-clear-delete-selection="studio-delete-{{ g.user.id }}-{{ category }}">
   <h1>{{ 'Removal request submitted' if submitted | length == 1 else 'Removal requests submitted' }}</h1>
@@ -28,7 +28,7 @@
       <input type="hidden" name="target" value="{{ row.blob }}:{{ row.path }}">
       <figure>
         <img class="category-example" src="{{ url_for('replacement_thumbnail', category=category, blob=row.blob) }}" alt="{{ row.label }}">
-        <figcaption><code>{{ row.path }}</code></figcaption>
+        <figcaption><code>{{ row.path }}</code>{{ preview_background(row.background) }}</figcaption>
       </figure>
       {% if rows | length > 1 %}
       <details{% if row.reason %} open{% endif %}>

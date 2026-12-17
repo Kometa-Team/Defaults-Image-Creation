@@ -1,5 +1,5 @@
 {% extends 'base.html' %}
-{% block content %}
+{% from '_background_color.html' import preview_background %}{% block content %}
 {% if correcting %}
 <a class="back" href="{{ url_for('detail', identity=previous) }}">Back to submission</a>
 {% else %}
@@ -12,7 +12,7 @@
     <h2>Published starting point</h2>
     <figure>
       <img class="category-example" src="{{ url_for('replacement_thumbnail', category=category, blob=selected.blob) }}" alt="{{ selected.label }}">
-      <figcaption><code>{{ selected.path }}</code></figcaption>
+      <figcaption><code>{{ selected.path }}</code>{{ preview_background(original_background) }}</figcaption>
     </figure>
     {% if not selected.key %}<p>Studio uses the category’s standard layout for this poster.</p>{% endif %}
   </section>

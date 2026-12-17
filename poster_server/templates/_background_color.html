@@ -1,0 +1,9 @@
+{% macro color_value(background) -%}
+<code>{{ background.hex }}</code> · RGB {{ background.rgb|join(', ') }}
+{%- endmacro %}
+
+{% macro preview_background(background) -%}
+{% if background %}
+<span class="small muted studio-preview-background">{{ background.label }} {{ color_value(background) }}</span>
+{% endif %}
+{%- endmacro %}
