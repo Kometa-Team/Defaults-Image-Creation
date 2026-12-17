@@ -6,19 +6,22 @@ from io import BytesIO
 import re
 from types import SimpleNamespace
 from unittest.mock import patch
-from urllib.parse import urlencode
+from urllib.parse import unquote, urlencode
 
 from PIL import Image, ImageDraw, PngImagePlugin
 import pytest
+import requests
 from werkzeug.datastructures import FileStorage, MultiDict
 
-from poster_server import guided
+from create_defaults.bulk.remote import GitHubError
+from poster_server import guided, replacement
 from poster_server.adapters import fingerprint, template_matches
 from poster_server.app import create_app
 from poster_server.artwork import paths as companion_paths
 from poster_server.logscan_identity import LogscanIdentity
 from poster_server.publication_queue import receipts, retry
 from poster_server.publisher import run_once
+from poster_server.replacement import raw_image
 from poster_server.storage import MAX_UPLOAD, Store
 
 from test_publisher import GitHubFixture, MERGE, image_bytes
@@ -584,6 +587,7 @@ def test_replace_gallery_caches_browsing_and_rechecks_selected_artwork(studio, m
     root = '/posters/new?action=replace&category=playlist'
     original = remote.default_files[PLAYLIST]
     thumbnail = f'/posters/published/playlist/{original}.jpg'
+    monkeypatch.setattr(replacement, 'raw_image', lambda session, path, digest, image_format, head: remote.blobs[digest])
 
     with patch.object(remote, 'head', wraps=remote.head) as head, patch.object(remote, 'blob', wraps=remote.blob) as blob:
         found = studio.author.get(root + '&q=arrowverse', base_url=ORIGIN)
@@ -596,7 +600,7 @@ def test_replace_gallery_caches_browsing_and_rechecks_selected_artwork(studio, m
         for _ in range(2):
             assert studio.author.get(thumbnail, base_url=ORIGIN).mimetype == 'image/jpeg'
         assert head.call_count == 1
-        assert blob.call_count == 1
+        assert blob.call_count == 0
 
     payload = dict(csrf=field(page, 'csrf'), selection=key, published_blob=original)
     invalid = studio.author.post(root, base_url=ORIGIN, data=dict(payload, source=logo(), caption='Any text'))
@@ -606,6 +610,89 @@ def test_replace_gallery_caches_browsing_and_rechecks_selected_artwork(studio, m
     assert stale.status_code == 409 and b'published poster changed' in stale.data
     updated = studio.author.get(root + f'&poster={key}', base_url=ORIGIN)
     assert field(updated, 'published_blob') == remote.default_files[PLAYLIST]
+
+
+def test_large_gallery_loads_verified_thumbnails_without_blob_api(studio, monkeypatch):
+    remote = studio.remote
+    for index in range(100):
+        color = (25 * (index % 10), 25 * (index // 10), 90)
+        with Image.new('RGB', (40, 60), color) as image, BytesIO() as buffer:
+            image.save(buffer, 'JPEG')
+            remote.put(f'genre/Archive & {index:03d}.jpg', buffer.getvalue())
+
+    monkeypatch.setattr(replacement, 'raw_image', raw_image)
+    gallery_url = '/posters/new?action=delete&category=genre&per_page=100'
+    urls = []
+    wrong_path = 'genre/Archive & 000.jpg'
+    wrong_blob = remote.default_files[wrong_path]
+
+    def fetch(session, url, **options):
+        prefix = f'https://raw.githubusercontent.com/Kometa-Team/Default-Images/{remote.default}/'
+        assert url.startswith(prefix)
+        assert options['allow_redirects'] is False
+        path = unquote(url.removeprefix(prefix))
+        urls.append(path)
+        result = requests.Response()
+        result.status_code = 200
+        result.raw = BytesIO(remote.blobs[remote.default_files[path]])
+        return result
+
+    monkeypatch.setattr(requests.Session, 'get', fetch)
+    with (
+        patch.object(remote, 'head', wraps=remote.head) as head,
+        patch.object(remote, 'blob', side_effect=GitHubError('rate limited', status=403)) as blob,
+    ):
+        gallery = studio.author.get(gallery_url, base_url=ORIGIN)
+        assert gallery.status_code == 200
+        paths = re.findall(rb'src="(/posters/published/genre/[a-f0-9]{40}[.]jpg)"', gallery.data)
+        assert len(paths) == 100
+        remote.put(wrong_path, image_bytes('JPEG', 'blue'))
+        wrong = studio.author.get(f'/posters/published/genre/{wrong_blob}.jpg', base_url=ORIGIN)
+        assert wrong.status_code == 503
+        assert wrong.headers['Cache-Control'] == 'no-store'
+        remote.default_files[wrong_path] = wrong_blob
+        for path in paths:
+            jpeg = studio.author.get(path.decode(), base_url=ORIGIN)
+            assert jpeg.status_code == 200, jpeg.text
+            assert jpeg.mimetype == 'image/jpeg'
+            assert jpeg.cache_control.private
+        assert len(urls) == 101
+        assert len(set(urls)) == 100
+        assert head.call_count == 1
+        blob.assert_not_called()
+
+
+def test_gallery_keeps_snapshot_during_rate_limit_and_recovers(studio, monkeypatch):
+    remote = studio.remote
+    remote.put(ACTION, image_bytes('JPEG', 'green'))
+    remote.put(PLAYLIST, image_bytes('JPEG', 'blue'))
+    clock = 1000
+    monkeypatch.setattr(guided, 'monotonic', lambda: clock)
+    genre = '/posters/new?action=delete&category=genre'
+    playlist = '/posters/new?action=replace&category=playlist'
+    with patch.object(remote, 'head', side_effect=GitHubError('rate limited', status=403)) as head:
+        unavailable = studio.author.get(genre, base_url=ORIGIN)
+        assert unavailable.status_code == 503
+        assert b'published gallery is temporarily unavailable' in unavailable.data
+        assert studio.author.get(playlist, base_url=ORIGIN).status_code == 503
+        assert head.call_count == 1
+
+    clock += 60
+    assert b'Action' in studio.author.get(genre, base_url=ORIGIN).data
+    old = remote.default_files[ACTION]
+    remote.put(ACTION, image_bytes('JPEG', 'red'))
+    clock += 600
+    with patch.object(remote, 'head', side_effect=GitHubError('rate limited', status=429)) as head:
+        stale = studio.author.get(genre, base_url=ORIGIN)
+        assert stale.status_code == 200 and old.encode() in stale.data
+        cached_playlist = studio.author.get(playlist, base_url=ORIGIN)
+        assert cached_playlist.status_code == 200 and b'Arrowverse' in cached_playlist.data
+        assert old.encode() not in cached_playlist.data
+        assert head.call_count == 1
+
+    clock += 60
+    refreshed = studio.author.get(genre, base_url=ORIGIN)
+    assert refreshed.status_code == 200 and remote.default_files[ACTION].encode() in refreshed.data
 
 
 def test_custom_playlist_caption_previews_separate_artwork_and_checks_translation(studio, monkeypatch):

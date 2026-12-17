@@ -186,6 +186,15 @@ function initializeStudioPage() {
         });
     }
 
+    for (const image of document.querySelectorAll('[data-gallery-thumbnail]')) {
+        function showUnavailable() {
+            image.hidden = true;
+            image.nextElementSibling.hidden = false;
+        }
+        image.addEventListener('error', showUnavailable);
+        if (image.complete && image.currentSrc && !image.naturalWidth) showUnavailable();
+    }
+
     for (const form of document.querySelectorAll('[data-poster-search]')) {
         const status = document.querySelector('[data-gallery-status]');
         const button = form.querySelector('button');

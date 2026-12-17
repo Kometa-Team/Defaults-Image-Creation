@@ -106,25 +106,29 @@ def same_image(old, current):
 
 
 @lru_cache(maxsize=2)
-def published_example(blob):
+def published_example(blob, path):
     try:
         with requests.Session() as session:
-            return read_image(ReadOnlyGitHub(session=session),blob)
-    except (GitHubError, BulkError, OSError, TypeError, ValueError, KeyError):
-        raise Invalid('Published example is temporarily unavailable') from None
+            return exact_image(ReadOnlyGitHub(session=session), session, path, blob, 'JPEG', BRANCH)
+    except (GitHubError, BulkError, OSError, TypeError, ValueError, KeyError, Image.DecompressionBombError):
+        raise ArtworkUnavailable('Published example is temporarily unavailable') from None
 
 
-@lru_cache(maxsize=160)
-def published_thumbnail(blob):
+@lru_cache(maxsize=512)
+def published_thumbnail(blob, path, head):
     try:
+        # The gallery has already bound the path and blob to an immutable commit.
         with requests.Session() as session:
-            data = read_image(ReadOnlyGitHub(session=session), blob)
+            session.trust_env = False
+            data = raw_image(session, path, blob, 'JPEG', head)
+        if data is None:
+            raise ArtworkUnavailable('This thumbnail is temporarily unavailable')
         with Image.open(BytesIO(data)) as image, BytesIO() as out:
             image.thumbnail((360, 540))
             image.convert('RGB').save(out, format='JPEG', quality=82)
             return out.getvalue()
-    except (GitHubError, BulkError, OSError, TypeError, ValueError, KeyError):
-        raise Invalid('This thumbnail is temporarily unavailable') from None
+    except (requests.RequestException, BulkError, OSError, TypeError, ValueError, Image.DecompressionBombError):
+        raise ArtworkUnavailable('This thumbnail is temporarily unavailable') from None
 
 
 def companion_blobs(paths):
