@@ -7,10 +7,11 @@ import yaml
 
 from create_defaults.bulk.common import BulkError
 from create_defaults.bulk.definitions import merge
-from create_defaults.bulk.retirement import RETIREMENT_DIRECTORIES, is_retired, parse_retirements
+from create_defaults.bulk.poster_destinations import category_for
+from create_defaults.bulk.retirement import parse_retirements, read_retirements
 
 from .adapters import fingerprint
-from .guided import artwork_references, catalog_records, references_for
+from .guided import artwork_references, catalog_records, expanded_records, references_for
 from .publication_plan import collision_key
 from .storage import Invalid
 
@@ -20,13 +21,13 @@ PREFIX = 'create_defaults/bulk/catalog/'
 LEDGER = 'create_defaults/bulk/retired-posters.json'
 
 
-def dependent_ids(records):
-    return {dependency['poster_id'] for row in records
+def dependent_ids(records, retired=()):
+    return {dependency['poster_id'] for row in records if row['id'] not in retired
             for variant in (row, *(merge(row, rule['changes']) for rule in row['overrides']))
             for dependency in variant['dependencies']}
 
 
-def eligible(path, records, references):
+def eligible(path, records, references, retired=()):
     refs = references.get(collision_key(path), ())
     if len(refs) != 1:
         return None
@@ -35,26 +36,26 @@ def eligible(path, records, references):
     if not label.startswith(prefix):
         return None
     identity = label[len(prefix):]
-    category = path.split('/', 1)[0]
-    if category not in RETIREMENT_DIRECTORIES:
+    category = category_for(path)
+    if category is None:
         return None
     record = next((row for row in records if row['id'] == identity), None)
     if (not record or record['category'].lower() != category or record['generator'] is not None
-            or record['overrides'] or record['dependencies']
+            or record['overrides']
             or record['output']['remote_paths'] != {'en': path}
-            or identity in dependent_ids(records)):
+            or identity in dependent_ids(records, retired)):
         return None
     return dict(id=identity, fingerprint=fingerprint(record))
 
 
 @lru_cache(maxsize=1)
 def installed_records():
-    return tuple(catalog_records())
+    return expanded_records(catalog_records())
 
 
 def plan(path):
     try:
-        return eligible(path, installed_records(), artwork_references())
+        return eligible(path, installed_records(), artwork_references(), read_retirements())
     except (BulkError, OSError, ValueError, TypeError, KeyError, yaml.YAMLError, RecursionError):
         return None
 
@@ -68,10 +69,10 @@ def snapshot(github, tree):
             raise Invalid('The live DIC catalog retirement data is unavailable')
         return entry['sha'], github.contents(entry['sha'], entry['size'])
 
-    records = tuple(catalog_records(lambda name: read(PREFIX + name)[1]))
+    records = expanded_records(catalog_records(lambda name: read(PREFIX + name)[1]))
     blob, raw = read(LEDGER)
     retired = parse_retirements(raw)
-    references = references_for(row for row in records if not is_retired(row, retired))
+    references = references_for(records, retired)
     return records, references, blob, retired
 
 
@@ -79,7 +80,7 @@ def changes(snapshot_, members):
     records, references, blob, retired = snapshot_
     proposed = dict(retired)
     ids = {row['id'] for row in records}
-    dependencies = dependent_ids(records)
+    dependencies = dependent_ids(records, retired)
     for member in members:
         path, binding = member['destination'], member['retirement']
         identity = binding['id']
@@ -89,7 +90,7 @@ def changes(snapshot_, members):
                     or references.get(collision_key(path))):
                 raise Invalid('The retired entry or its references changed. Review the deletion again.')
             continue
-        if eligible(path, records, references) != binding:
+        if eligible(path, records, references, retired) != binding:
             raise Invalid('The catalog entry or its references changed. Review the deletion again.')
         proposed[identity] = entry
     if proposed == retired:

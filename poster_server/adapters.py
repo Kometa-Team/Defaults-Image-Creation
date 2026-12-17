@@ -9,8 +9,13 @@ from tempfile import TemporaryDirectory
 from create_defaults.bulk.common import canonical, confined, sha256
 from create_defaults.bulk.retirement import RETIREMENT_CATEGORIES
 
+from . import poster_categories
+
 ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_CATEGORIES = RETIREMENT_CATEGORIES
+# The legacy generic upload form continues to use its original templates.
+# The guided editor resolves its own scoped category and artwork policy.
+DEFAULT_CATEGORIES = tuple(category for category in RETIREMENT_CATEGORIES
+                           if category.lower() in poster_categories.LEGACY)
 NAME_ONLY_CATEGORIES = frozenset({'franchise', 'universe', 'studio'})
 
 
@@ -29,7 +34,8 @@ def choices():
     people = people_module()
     return ([dict(kind='people', key=s, label='People · '+s.title()) for s in people.STYLES]
             + [dict(kind='default', key=d.id, label=d.category+' · '+d.data['display_name'])
-               for d in load_catalog(DEFAULT_CATEGORIES) if not d.data['dependencies'] and not d.data['generator']])
+               for d in load_catalog(DEFAULT_CATEGORIES) if (not d.data['dependencies'] and not d.data['generator']
+                                                            and d.data['output']['remote_paths'].get('en'))])
 
 
 def template(kind, key):
@@ -43,16 +49,22 @@ def template(kind, key):
         return dict(kind=kind, key=key, version=version, application=application)
     if kind != 'default' or not isinstance(key, str) or len(key) > 160:
         raise ValueError('Unsupported poster selection')
-    from create_defaults.bulk.catalog import load_catalog
-    category = next((c for c in DEFAULT_CATEGORIES if key.startswith(c.lower()+'.')), None)
-    if category is None:
-        raise ValueError('This category is not available in the web adapter yet')
-    definition = next((d for d in load_catalog([category], posters=[key]) if d.id == key), None)
-    if definition is None or definition.data['dependencies'] or definition.data['generator']:
-        raise ValueError('Generated families are not available in this single-poster adapter')
+    category = key.partition('.')[0]
+    if category not in poster_categories.DISPLAY:
+        raise ValueError('Unsupported poster category')
+    if category in poster_categories.LEGACY:
+        # Preserve the existing narrow lookup and template identity.
+        from create_defaults.bulk.catalog import load_catalog
+        definition = next(iter(load_catalog([poster_categories.DISPLAY[category]], posters=[key])), None)
+    else:
+        definition = poster_categories.catalog(category)[0].get(key)
+    if definition is None or definition.id != key or not definition.data['output']['remote_paths'].get('en'):
+        raise ValueError('Choose a public English poster')
     from create_defaults.bulk.planner import renderer_identity, SHARED_ASSETS
     data = definition.data
-    assets = [*SHARED_ASSETS, data['composer']['font'], data['composer']['logo']]
+    assets = [*SHARED_ASSETS, data['composer']['font']]
+    if not data['dependencies']:
+        assets.append(data['composer']['logo'])
     hashes = {p: sha256(confined(ROOT/'create_defaults', p, must_exist=True)) for p in assets}
     return dict(kind=kind, key=key, definition=data, definition_sha256=definition.fingerprint,
                 version=renderer_identity(), assets=hashes, application=application)
@@ -90,7 +102,10 @@ def template_matches(request, selected):
     categories_adapter = '3e42664bfc2b961c381d877061750d647e6f60ee83b8e8c5a5fd0eb22da0d171'
     color_predecessor = 'bcc5730cf0ff235bb34d7da0bc7f5b27e9e0dc3c28eb2694d24a544f63fd9b1c'
     naming_predecessor = 'dc0ad9d3a71a5636650bf4e6655cac61fecad2f0ea6ffb6ad783b91e930287da'
-    compatible = (old_code.get('adapters.py') in {categories_adapter, color_predecessor, naming_predecessor}
+    catalog_predecessor = '17d77eb3ded7457aacb89f4cc63997e5733bbce5014c5c381c4811b706fcaeb1'
+    pair_predecessor = '71c4ad735c9a0fa104c3916696b0b9703d73116aa0cbe81d5d97c85f174f8ab7'
+    compatible = (old_code.get('adapters.py') in {categories_adapter, color_predecessor, naming_predecessor,
+                                                  catalog_predecessor, pair_predecessor}
                   or (old_code.get('adapters.py') in legacy_adapters and not guided)
                   or (old_code.get('adapters.py') == previous_adapter and not guided.get('genre_frame'))
                   or (old_code.get('adapters.py') == '279e8c820fe885ab7368da3a66cf55260a77cb5bd998f82f209aad55f64d9bf8'
@@ -102,6 +117,25 @@ def template_matches(request, selected):
 
 
 def render(request, source, directory):
+    from create_defaults.regular_files import regular
+    from .variants import WHITE, validate_pair
+
+    if WHITE not in request:
+        return render_artwork(request, source, directory)
+    validate_pair(request)
+    variant = request[WHITE]
+    white_source = regular(directory, 'white/source')
+    if sha256(white_source) != variant['source_hash']:
+        raise ValueError('White source changed before processing')
+    color = render_artwork(request, source, directory)
+    white = render_artwork(variant, white_source, directory / 'white')
+    if sha256(white_source) != variant['source_hash']:
+        raise ValueError('White source changed during processing')
+    color['validation'][WHITE] = white
+    return color
+
+
+def render_artwork(request, source, directory):
     """Called only in the bounded child process, without GitHub credentials."""
     from PIL import Image
     selected = template(request['kind'], request['template'])

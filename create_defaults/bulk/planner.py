@@ -144,14 +144,22 @@ class Planner:
             except (OSError, TypeError) as error:
                 raise BulkError("invalid_generator", "Registered generators require inspectable versioned Python source") from error
             families[definition.id] = []
+            retired = dict(definition.retired_children)
             for child in children:
                 if not isinstance(child, Definition) or child.data["generator"] is not None:
                     raise BulkError("invalid_generator", "Generators must return complete non-recursive Definition records")
                 child = Definition.create(child.data)
+                if child.id in retired:
+                    path = retired.pop(child.id)
+                    if child.data['output']['remote_paths'] != {'en': path}:
+                        raise BulkError('corrupt_catalog', 'A generated retirement points at unexpected artwork')
+                    continue
                 expanded.append(child)
                 families[definition.id].append(child.id)
                 origins[child.id] = {"specification": {"name": generator["name"], "version": generator["version"], "parameters_sha256": fingerprint(generator["parameters"])},
                                      "parent_fingerprint": definition.fingerprint, "code_sha256": code_sha}
+            if retired:
+                raise BulkError('corrupt_catalog', 'A retired poster is missing from its generator family')
         catalog = {item.id: item for item in expanded}
         if len(catalog) != len(expanded):
             raise BulkError("duplicate_definition", "Generated logical identities conflict")

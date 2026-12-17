@@ -66,7 +66,7 @@ function initializeStudioPage() {
     }
 
     for (const control of document.querySelectorAll('[data-poster-color]')) {
-        const hex = control.querySelector('[name="background"]');
+        const hex = control.querySelector('[data-background-hex]');
         const swatch = control.querySelector('input[type="color"]');
         const rgb = control.querySelector('[data-rgb]');
         const eyedropper = control.querySelector('[data-eyedropper]');

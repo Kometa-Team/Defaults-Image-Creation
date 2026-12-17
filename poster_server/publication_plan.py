@@ -10,15 +10,16 @@ from create_defaults.bulk.common import BulkError, path_key, relative_path
 from create_defaults.bulk.library_publication import batch_plan
 from create_defaults.bulk.library_sources import sealed
 from create_defaults.bulk.remote import GitHubError, ReadOnlyGitHub
-from create_defaults.bulk.retirement import RETIREMENT_DIRECTORIES
+from create_defaults.bulk.poster_destinations import DIRECTORIES as CATEGORY_DIRECTORIES, belongs, category_for
 from create_defaults.regular_files import regular
 
 from .adapters import fingerprint
 from .storage import Invalid
+from .variants import WHITE, validate_pair, white_item
 
 REPOSITORY = 'Kometa-Team/Default-Images'
 BRANCH = 'master'
-DIRECTORIES = RETIREMENT_DIRECTORIES
+DIRECTORIES = frozenset(CATEGORY_DIRECTORIES.values())
 MAX_FILES = 90
 MAX_BYTES = 64 * 1024**2
 MAX_ARTIFACT_BYTES = 12 * 1024**2
@@ -61,20 +62,24 @@ def destination_for(item):
         destination = relative_path(output)
     except BulkError:
         raise Invalid('No eligible English catalog destination') from None
-    parts = PurePosixPath(destination).parts
-    if len(parts) != 2 or parts[0] not in DIRECTORIES or not parts[1].endswith('.jpg'):
+    category = category_for(destination)
+    if category is None:
         raise Invalid('No eligible English catalog destination')
-    if intent.get('category', parts[0]) != parts[0]:
+    if not belongs(destination, intent.get('category', category)):
         raise Invalid('The approved artwork belongs to a different category')
     return destination
 
 
-def approved_member(store, item):
+def approved_member(store, item, *, require_pair=True):
     intent = item['request'].get('guided', {})
     deleting = intent.get('action') == 'delete'
     rename = intent.get('rename')
     if item['status'] != 'approved' or item['artifact'] != ('source' if deleting or rename else 'poster.jpg'):
         raise Invalid('Current revision is not an approved JPEG')
+    try:
+        validate_pair(item['request'], required_pair=require_pair)
+    except ValueError as error:
+        raise Invalid(str(error)) from error
     destination = destination_for(item)
     approval = next((row for row in reversed(store.history(item['id']))
                      if row['revision'] == item['revision'] and row['decision'] == 'approved'), None)
@@ -102,6 +107,8 @@ def approved_member(store, item):
     member = dict(id=item['id'],revision=item['revision'],binding=item['binding'],
                   approval=approval['sequence'],destination=destination,size=size,
                   sha256=item['artifact_hash'],previous=previous)
+    if dependency := intent.get('dependency'):
+        member['dependency'] = dependency
     if rename:
         original = rename['original']
         if size != original['size'] or item['artifact_hash'] != original['sha256']:
@@ -111,8 +118,21 @@ def approved_member(store, item):
     companions = companion_rows(item)
     if companions:
         member['companions'] = companions
-        if previous and previous['sha256'] == member['sha256']:
-            member['change'] = 'unchanged'
+    if (companions or WHITE in item['request']) and previous and previous['sha256'] == member['sha256']:
+        member['change'] = 'unchanged'
+    if WHITE in item['request']:
+        white = white_item(item)
+        white_prior = white['request']['guided']['previous']
+        white_member = dict(id=item['id'], revision=item['revision'], destination=destination_for(white),
+                            sha256=white['artifact_hash'], previous=white_prior,
+                            size=regular(store.directory(item['id'], item['revision']), white['artifact']).stat().st_size)
+        white_member['companions'] = companion_rows(white)
+        if white_prior and white_prior['sha256'] == white['artifact_hash']:
+            white_member['change'] = 'unchanged'
+        if catalog_add:
+            from .catalog_addition import binding
+            white_member['catalog_add'] = binding(white, white_member['companions'].get('logo'), white=True)
+        member[WHITE] = white_member
     if catalog_add:
         from .catalog_addition import binding
 
@@ -126,7 +146,7 @@ def approved_member(store, item):
     return member
 
 
-def member_files(member):
+def member_files(member, *, prefix=''):
     if rename := member.get('rename'):
         original = rename['original']
         yield from rename_files(member, original, member['destination'])
@@ -135,10 +155,16 @@ def member_files(member):
                 previous = dict(path=row['source'], blob=row['blob'], size=row['size'], sha256=row['sha256'])
                 yield from rename_files(member, previous, row['destination'], shared=row['shared'])
         return
-    yield {**member, 'asset': 'source' if member.get('action') == 'delete' else 'poster.jpg'}
+    yield {**member, 'asset': prefix + ('source' if member.get('action') == 'delete' else 'poster.jpg')}
+    if dependency := member.get('dependency'):
+        yield dict(id=member['id'], revision=member['revision'], destination=dependency['path'],
+                   previous=dependency, size=dependency['size'], sha256=dependency['sha256'],
+                   change='unchanged')
     from .artwork import COMPANIONS
     for asset, row in member.get('companions', {}).items():
-        yield dict(row, id=member['id'], revision=member['revision'], asset=COMPANIONS[asset])
+        yield dict(row, id=member['id'], revision=member['revision'], asset=prefix + COMPANIONS[asset])
+    if WHITE in member:
+        yield from member_files(member[WHITE], prefix='white/')
 
 
 def rename_files(member, original, destination, *, shared=False):
@@ -231,6 +257,8 @@ def preview(store, actor, selected=None, *, client=None):
             member = approved_member(store, item)
             validate_filename_choice(item['request'])
             validate_caption(item['request'])
+            if WHITE in item['request']:
+                validate_caption(item['request'][WHITE])
         except Invalid as error:
             excluded.append(dict(id=identity, reason=str(error)))
             continue
@@ -261,7 +289,7 @@ def preview(store, actor, selected=None, *, client=None):
             reason = ('Approved deletion target changed' if member.get('action') == 'delete' else
                       'Approved replacement preimage changed' if member['previous'] else
                       'Destination already exists or collides with an existing path')
-        elif not count or (not member.get('companions') and member.get('action') != 'delete'
+        elif not count or (WHITE not in member and not member.get('companions') and member.get('action') != 'delete'
                            and member['previous'] and member['previous']['sha256'] == member['sha256']):
             reason = 'Current artwork already matches the approved artwork'
         elif count > max_files or size > max_bytes or any(

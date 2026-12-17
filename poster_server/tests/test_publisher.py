@@ -35,7 +35,7 @@ class GitHubFixture:
         assert branch == 'master'
         return self.default, ROOT if self.default == BASE else AFTER
 
-    def tree(self, sha):
+    def tree(self, sha, recursive=False):
         folders = {ROOT: '', AFTER: '', GENRE: 'genre/', PLAYLIST: 'playlist/'}
         categories = {'genre/': GENRE, 'playlist/': PLAYLIST}
 
@@ -43,7 +43,7 @@ class GitHubFixture:
             return categories.get(path) or hashlib.sha1(path.encode()).hexdigest()
 
         for path in self.default_files:
-            folder = path.rsplit('/', 1)[0]
+            folder = path.rpartition('/')[0]
             while folder:
                 folders[folder_oid(folder + '/')] = folder + '/'
                 folder = folder.rpartition('/')[0]
@@ -51,6 +51,10 @@ class GitHubFixture:
         entries = {}
         for path, blob in self.default_files.items():
             if not path.startswith(prefix):
+                continue
+            if recursive:
+                relative = path.removeprefix(prefix)
+                entries[relative] = {'path': relative, 'mode': '100644', 'sha': blob}
                 continue
             name, separator, _ = path.removeprefix(prefix).partition('/')
             entries[name] = ({'path': name, 'mode': '040000', 'sha': folder_oid(prefix + name + '/')}

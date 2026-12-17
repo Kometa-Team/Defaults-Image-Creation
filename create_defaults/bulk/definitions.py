@@ -94,6 +94,7 @@ class Definition:
     id: str
     category: str
     encoded: bytes
+    retired_children: tuple[tuple[str, str], ...] = ()
 
     @classmethod
     def create(cls, value):

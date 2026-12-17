@@ -6,6 +6,16 @@
 {% if dependency %}<p class="notice">{{ dependency }}</p>{% endif %}
 {% include '_deletion_retirement.html' %}
 {% if intent.shared_catalog_logo %}<p class="muted">This request updates the poster. Other posters use the same catalog logo and overlays.</p>{% endif %}
+{% if white %}
+<section class="panel preview">
+  <h2>Proposed artwork</h2>
+  {% include '_variant_previews.html' %}
+  <div class="actions">
+    {% if previous %}<a href="{{ url_for('canonical_preview',identity=item.id,target=target) }}" data-source-dialog="source-preview" data-preview-title="Current Color artwork">View current Color</a>{% endif %}
+    {% if white.guided.previous %}<a href="{{ url_for('image',identity=item.id,revision=item.revision,asset='white-prior') }}" data-source-dialog="source-preview" data-preview-title="Current White artwork">View current White</a>{% endif %}
+  </div>
+</section>
+{% else %}
 <div class="{{ 'poster-comparison' if previous and intent.action != 'delete' else 'split' }}">
 {% if previous %}
   <section class="panel preview">
@@ -33,6 +43,7 @@
   </section>
   {% endif %}
 </div>
+{% endif %}
   {% if intent.rename %}
   <p>Rename <code>{{ intent.rename.original.path }}</code> to <code>{{ intent.destination }}</code>.</p>
   <ul>
@@ -42,7 +53,12 @@
   </ul>
   {% endif %}
 {% include '_artwork_dialog.html' %}
-{% include '_companion_artwork.html' %}
+{% with variant_title='Color artwork files' if white else 'Artwork files' %}{% include '_companion_artwork.html' %}{% endwith %}
+{% if white_companions %}
+  {% with variant_title='White artwork files', companions=white_companions, asset_prefix='white-', intent=white.guided, poster_change=white_poster_change %}
+    {% include '_companion_artwork.html' %}
+  {% endwith %}
+{% endif %}
  {% if settings.color_exception %}
 <p class="notice"><strong>Logo color exception.</strong> Approval accepts the original logo colors for this poster. This category normally uses white logos.</p>
 {% endif %}

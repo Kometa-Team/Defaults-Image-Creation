@@ -18,9 +18,12 @@
   <a class="button quiet" href="{{ url_for('index', action=view, category=value) }}"{% if category == value %} aria-current="page"{% endif %}>{{ label }}</a>
   {% endfor %}
 </nav>
+{% if family %}
+<p>Catalog family{% if family_label %} <strong>{{ family_label }}</strong>{% endif %} · <a href="{{ url_for('index', action=view, category=category) }}">Show all families</a></p>
+{% endif %}
 <section class="panel">
   {% if items %}
-  <form method="post" action="{{ url_for('submission_selection', action=view, category=category, page=page) }}" data-submission-select data-form-progress="Opening selected submissions…">
+  <form method="post" action="{{ url_for('submission_selection', action=view, category=category, family=family or none, page=page) }}" data-submission-select data-form-progress="Opening selected submissions…">
     <input type="hidden" name="csrf" value="{{ session.csrf }}">
     <div class="actions submission-controls">
       <button name="operation" value="review">Review selected</button>
@@ -36,7 +39,9 @@
                                                aria-label="Select {{ item.metadata.title }}"></label>
         <div>
           <a href="{{ url_for('detail', identity=item.id) }}">{{ item.metadata.title }}</a>
-          <p class="small muted">{{ item.contributor }} · Revision {{ item.revision }}</p>
+          <p class="small muted">{{ item.contributor }} · Revision {{ item.revision }}
+            {% if item.family and not family %} · <a href="{{ url_for('index', action=view, category=item.category, family=item.family) }}">View family</a>{% endif %}
+          </p>
         </div>
         <div class="submission-status">
           <span class="badge" data-submission-action="{{ item.action }}">{{ submission_actions[item.action] }}{% if item.category %} · {{ submission_categories[item.category] }}{% endif %}</span>
@@ -53,9 +58,9 @@
 </section>
 {% if pages > 1 %}
 <nav class="actions" aria-label="Submission pages">
-  {% if page > 1 %}<a href="{{ url_for('index', action=view, category=category, page=page-1) }}">Previous</a>{% endif %}
+  {% if page > 1 %}<a href="{{ url_for('index', action=view, category=category, family=family or none, page=page-1) }}">Previous</a>{% endif %}
   <span>Page {{ page }} of {{ pages }}</span>
-  {% if page < pages %}<a href="{{ url_for('index', action=view, category=category, page=page+1) }}">Next</a>{% endif %}
+  {% if page < pages %}<a href="{{ url_for('index', action=view, category=category, family=family or none, page=page+1) }}">Next</a>{% endif %}
 </nav>
 {% endif %}
 {% endblock %}

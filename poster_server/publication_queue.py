@@ -16,7 +16,8 @@ ACTIVE = 'queued', 'publishing', 'pr_open'
 
 
 def _candidate(store, member):
-    observed = approved_member(store, store.inspect(member['id']))
+    # Already confirmed batches keep their exact recorded membership.
+    observed = approved_member(store, store.inspect(member['id']), require_pair=False)
     if observed != member:
         raise Invalid('The current revision differs from this publication authorization')
 

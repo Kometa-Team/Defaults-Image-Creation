@@ -128,6 +128,13 @@ def validate_caption(request):
         caption = request['title'].upper()
     if not caption:
         return
+    if (intent.get('catalog_editor') and intent.get('proposed') and intent.get('category') in {'year', 'decade'}):
+        from pathlib import PurePosixPath
+        from .poster_categories import valid_new_code
+
+        if caption == PurePosixPath(intent['destination']).stem and valid_new_code(intent['category'], caption):
+            return
+        raise Invalid('The caption must match the year in the catalog filename.')
     uppercase = caption.strip().upper()
     normalized = unicodedata.normalize('NFC', uppercase)
     if 'TRANSLATION NOT FOUND' in normalized or '<<' in normalized or '>>' in normalized:
