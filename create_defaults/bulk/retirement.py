@@ -7,6 +7,8 @@ import re
 from .common import BulkError
 
 LEDGER_PATH = Path(__file__).with_name('retired-posters.json')
+RETIREMENT_CATEGORIES = ('Genre', 'Playlist', 'Franchise', 'Universe', 'Seasonal', 'Studio')
+RETIREMENT_DIRECTORIES = frozenset(category.lower() for category in RETIREMENT_CATEGORIES)
 
 
 def parse_retirements(data):
@@ -15,7 +17,8 @@ def parse_retirements(data):
             or type(doc['version']) is not int or doc['version'] != 1 or not isinstance(doc['posters'], dict)):
         raise BulkError('corrupt_catalog', 'Invalid poster retirements')
     for identity, entry in doc['posters'].items():
-        if (not re.fullmatch(r'(genre|playlist)[.][a-z0-9.-]+', identity)
+        prefix, _, suffix = identity.partition('.')
+        if (prefix not in RETIREMENT_DIRECTORIES or not re.fullmatch(r'[a-z0-9.-]+', suffix)
                 or not isinstance(entry, dict) or set(entry) != {'path', 'fingerprint'}
                 or not isinstance(entry['path'], str)
                 or not re.fullmatch(identity.split('.', 1)[0] + r'/[^/]+[.]jpg', entry['path'])

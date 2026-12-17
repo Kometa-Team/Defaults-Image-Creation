@@ -183,8 +183,8 @@ database back to an earlier schema.
 
 In the Logscan-mounted workspace, choose **Add**, **Modify**, or **Delete**.
 The first guided categories are
-English Genre and Playlist. Both use a transparent PNG logo and leave
-catalog typography in place. Playlist can also use a supplied background
+English Genre, Playlist, Franchise, Universe, Seasonal and Studio. These
+categories use transparent PNG logos and retain catalog typography. Playlist can also use a supplied background
 color. Studio retains the logo, settings and catalog snapshot with the
 rendered JPEG.
 
@@ -265,7 +265,8 @@ Deletion review snapshots count toward the disk budget.
   normalization, grayscale and lettering rules, `bulk_regeneration_plan.image_header`
   and `bulk_regenerate.atomic_poster`. Transparent output additionally checks the
   existing `SIZE`, RGBA mode and real alpha. Original accepts an exact-size photo.
-- Defaults: existing Genre/Playlist catalog definitions and schema loader,
+- Defaults: existing Genre, Playlist, Franchise, Universe, Seasonal and Studio
+  catalog definitions and schema loader,
   `effective_parameters`, English `Translations`, `typography.evaluate`,
   `create_poster`, Playlist's bounded composition style, and the existing full
   decode/mode/canvas output validator in `bulk.workers`.
@@ -283,8 +284,8 @@ Deletion review snapshots count toward the disk budget.
   People requires >=4.67). This application uses 4.67, records its actual renderer
   environment and needs neither rembg nor DDColor/BiRefNet/GPU dependencies.
 
-This first version exposes the seven People styles and individual Genre/Playlist
-definitions. Overlays, other Default categories, translations, generated families,
+Studio exposes the seven People styles and individual English Genre, Playlist,
+Franchise, Universe, Seasonal and Studio definitions. Overlays, other Default categories, translations, generated families,
 background removal and colorization remain existing CLI capabilities, **not web
 features**. Uploads must already meet the selected source contract. Unsupported
 inputs fail processing and cannot be submitted or approved. No replacement

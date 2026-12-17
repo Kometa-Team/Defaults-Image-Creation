@@ -400,6 +400,7 @@ function initializeStudioPage() {
                     ? originalPath : 'genre/' + filenameStem(text) + '.jpg';
                 return;
             }
+            if (!customPlaylist) return;
             const usingCustom = text === 'other';
             customPlaylist.hidden = !usingCustom;
             customCaption.disabled = !usingCustom;

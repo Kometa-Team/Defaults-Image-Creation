@@ -7,7 +7,7 @@ import yaml
 
 from create_defaults.bulk.common import BulkError
 from create_defaults.bulk.definitions import merge
-from create_defaults.bulk.retirement import is_retired, parse_retirements
+from create_defaults.bulk.retirement import RETIREMENT_DIRECTORIES, is_retired, parse_retirements
 
 from .adapters import fingerprint
 from .guided import artwork_references, catalog_records, references_for
@@ -36,7 +36,7 @@ def eligible(path, records, references):
         return None
     identity = label[len(prefix):]
     category = path.split('/', 1)[0]
-    if category not in {'genre', 'playlist'}:
+    if category not in RETIREMENT_DIRECTORIES:
         return None
     record = next((row for row in records if row['id'] == identity), None)
     if (not record or record['category'].lower() != category or record['generator'] is not None
