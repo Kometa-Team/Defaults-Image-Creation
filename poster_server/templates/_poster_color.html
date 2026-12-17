@@ -1,10 +1,10 @@
 <fieldset class="poster-color" data-poster-color>
-  <legend>Background color{% if optional_background %} (optional){% endif %}</legend>
+  <legend>{{ background_label|default('Background color') }}{% if optional_background %} (optional){% endif %}</legend>
   <div class="poster-color-controls">
-    <label>HEX <input name="background" value="{{ color }}" pattern="#[0-9A-Fa-f]{6}" maxlength="7"{% if optional_background %} placeholder="#123456"{% else %} required{% endif %}></label>
+    <label>HEX <input data-background-hex name="{{ background_name|default('background') }}" value="{{ color }}" pattern="#[0-9A-Fa-f]{6}" maxlength="7"{% if optional_background %} placeholder="#123456"{% else %} required{% endif %}></label>
     <div class="poster-rgb-field" data-rgb-field hidden>
-      <label for="studio-background-rgb">RGB</label>
-      <output id="studio-background-rgb" data-rgb></output>
+      <label for="{{ background_name|default('background') }}-rgb">RGB</label>
+      <output id="{{ background_name|default('background') }}-rgb" data-rgb></output>
     </div>
     <label data-color-swatch hidden>Color picker <input type="color" value="{{ color or '#000000' }}"></label>
     <button type="button" class="quiet" data-eyedropper hidden>Eyedropper</button>

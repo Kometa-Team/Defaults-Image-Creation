@@ -195,7 +195,7 @@ def files_for(lease):
             expected[member['destination']] = (member, None, None)
             continue
         path = regular(folder,member['asset'])
-        if member['asset'] == 'poster.jpg':
+        if member['asset'] in {'poster.jpg', 'white/poster.jpg'}:
             _check_image(path)
         with path.open('rb') as stream:
             data = stream.read(member['size']+1)
@@ -274,7 +274,11 @@ def validate_artwork_text(lease):
         except Invalid as error:
             raise Failure(str(error)) from None
         try:
+            from .variants import WHITE
+
             validate_caption(item['request'])
+            if WHITE in item['request']:
+                validate_caption(item['request'][WHITE])
         except MissingTranslation:
             raise Failure('TRANSLATION NOT FOUND. Check the English caption in Kometa Weblate before retrying.') from None
         except TranslationUnavailable as error:

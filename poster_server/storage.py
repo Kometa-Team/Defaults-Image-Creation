@@ -196,6 +196,8 @@ class Store:
                 request = item['request']
                 from .artwork import check_companions
                 check_companions(request, item['report'], folder)
+                from .variants import verify
+                verify(request, item['report'], folder)
                 intent = request.get('guided', {})
                 exact = intent.get('action') == 'delete' or 'rename' in intent
                 matching = (fingerprint(request['template_snapshot']) == request['template_hash'] if exact
@@ -212,7 +214,21 @@ class Store:
                 item['status'] = 'stale'
         return item
 
-    def create(self, user, metadata, upload, identity=None, *, guided=None, expected_revision=None):
+    def create(self, user, metadata, upload, identity=None, *, guided=None, expected_revision=None, white=None):
+        from .variants import WHITE, validate_pair
+
+        request, raw = self._prepare_source(metadata, upload, guided)
+        white_raw = b''
+        if white is not None:
+            request[WHITE], white_raw = self._prepare_source(*white)
+        try:
+            validate_pair(request, required_pair=True)
+        except ValueError as error:
+            raise Invalid(str(error)) from error
+        return self._save_revision(user, request, raw, identity,
+                                   expected_revision=expected_revision, white_raw=white_raw)
+
+    def _prepare_source(self, metadata, upload, guided):
         kind, selection = metadata.get('kind'), metadata.get('template')
         title, caption = metadata.get('title','').strip(), metadata.get('caption','').strip()
         if kind == 'default':
@@ -261,7 +277,7 @@ class Store:
                        source_hash=hashlib.sha256(raw).hexdigest())
         if guided:
             request['guided'] = guided
-        return self._save_revision(user, request, raw, identity, expected_revision=expected_revision)
+        return request, raw
 
     def create_deletion(self, user, guided, raw, identity=None):
         return self._save_revision(user, self._deletion_request(guided, raw), raw, identity, deletion=True)
@@ -357,26 +373,29 @@ class Store:
 
     @staticmethod
     def _draft_backgrounds(db, identity):
-        rows = db.execute('''SELECT DISTINCT json_extract(r.request,'$.guided.background') AS color
+        rows = db.execute('''SELECT json_extract(r.request,'$.guided.background') AS color,
+                                    json_extract(r.request,'$.white_variant.guided.background') AS white_color
             FROM submissions s JOIN revisions r ON r.id=s.id AND r.revision=s.revision
             WHERE s.id<>? AND r.status<>'withdrawn' AND color IS NOT NULL''', (identity or '',))
-        return {row['color'].upper() for row in rows if row['color']}
+        return {color.upper() for row in rows for color in row if color}
 
     def draft_backgrounds(self, identity=None):
         with self.db() as db:
             return self._draft_backgrounds(db, identity)
 
-    def _save_revision(self, user, request, raw, identity, *, deletion=False, expected_revision=None):
+    def _save_revision(self, user, request, raw, identity, *, deletion=False, expected_revision=None, white_raw=b''):
         with self.db() as db:
-            self._check_capacity(len(raw), deletion=deletion)
+            self._check_capacity(len(raw) + len(white_raw), deletion=deletion)
             intent = request.get('guided', {})
+            white = request.get('white_variant', {}).get('guided', {})
             if ((intent.get('catalog_editor') and intent.get('action') == 'add')
                     or (intent.get('category') in NAME_ONLY_CATEGORIES
                         and (intent.get('action') == 'add' or 'rename' in intent))):
                 from .publication_plan import collision_key
 
                 destination = intent['destination']
-                pending = db.execute("""SELECT json_extract(r.request,'$.guided.destination') AS destination
+                pending = db.execute("""SELECT json_extract(r.request,'$.guided.destination') AS destination,
+                           json_extract(r.request,'$.white_variant.guided.destination') AS white_destination
                     FROM submissions s JOIN revisions r ON r.id=s.id AND r.revision=s.revision
                     WHERE s.id<>? AND r.status NOT IN ('withdrawn','rejected','superseded')
                     AND (json_extract(r.request,'$.guided.action')='add'
@@ -385,19 +404,23 @@ class Store:
                     AND NOT EXISTS (SELECT 1 FROM poster_batch_members m
                         WHERE m.submission=s.id AND m.revision=r.revision AND m.state='published')
                     """, (identity or '', intent['category']))
-                key = collision_key(destination)
-                if any(collision_key(row['destination']) == key for row in pending):
+                keys = {collision_key(destination)}
+                if white:
+                    keys.add(collision_key(white['destination']))
+                if any(collision_key(path) in keys for row in pending for path in row if path):
                     raise Invalid(f'{destination} is already in another Studio submission. Choose a different poster name.')
             if intent.get('action') == 'add' and (intent.get('proposed') or
                     (intent.get('catalog_editor') and intent.get('base_poster') and intent.get('logo_kind') != 'background')):
                 from .guided import catalog_backgrounds, nearby_background
-                color = intent['background']
-                if not color:
-                    raise Invalid('Enter a background color for the new poster.')
-                occupied = catalog_backgrounds() | self._draft_backgrounds(db, identity)
-                if color in occupied:
-                    suggestion = nearby_background(color, occupied)
-                    raise Invalid(f'Background color {color} is already used. Try {suggestion} or choose another color.')
+                occupied = set(catalog_backgrounds()) | self._draft_backgrounds(db, identity)
+                for settings in (intent, white) if white else (intent,):
+                    color = settings['background']
+                    if not color:
+                        raise Invalid('Enter a background color for each new poster.')
+                    if color in occupied:
+                        suggestion = nearby_background(color, occupied)
+                        raise Invalid(f'Background color {color} is already used. Try {suggestion} or choose another color.')
+                    occupied.add(color)
             if identity:
                 old = db.execute('SELECT * FROM submissions WHERE id=?',(identity,)).fetchone()
                 if old is None or old['owner'] != user['id']:
@@ -424,8 +447,15 @@ class Store:
             folder = self.directory(identity,revision)
             folder.mkdir(parents=True,exist_ok=False,mode=0o700)
             exact = deletion or 'rename' in intent
-            self._record_revision(db, folder, identity, revision, request, raw,
-                                  exact, 'preview' if exact else 'draft', time.time())
+            try:
+                if white_raw:
+                    (folder / 'white').mkdir(mode=0o700)
+                    atomic_bytes(folder / 'white/source', white_raw)
+                self._record_revision(db, folder, identity, revision, request, raw,
+                                      exact, 'preview' if exact else 'draft', time.time())
+            except Exception:
+                shutil.rmtree(folder, ignore_errors=True)
+                raise
         return identity
 
     def withdraw(self, identity, user, revision):
@@ -497,6 +527,12 @@ class Store:
         item = self.inspect(identity)
         if revision != item['revision'] or not re.fullmatch('[0-9a-f]{64}',binding) or not hmac.compare_digest(binding,item['binding']):
             raise Invalid('Revision changed; refresh and inspect the current preview')
+        if decision in {'submit', 'approved'}:
+            from .variants import validate_pair
+            try:
+                validate_pair(item['request'], required_pair=True)
+            except ValueError as error:
+                raise Invalid(str(error)) from error
         if decision == 'submit':
             if item['owner'] != user['id'] or item['status'] != 'preview':
                 raise Invalid('Only the contributor can submit a validated preview')

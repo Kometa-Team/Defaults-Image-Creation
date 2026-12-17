@@ -1,19 +1,23 @@
 """Exercise the real Studio entry points and public catalog geometry."""
 
+from io import BytesIO
 from urllib.parse import urlencode
+
+from PIL import Image, ImageDraw
 
 import pytest
 
 from create_defaults.bulk.catalog import load_catalog
 from create_defaults.bulk.generators import GENERATORS
 from create_defaults.bulk.planner import Planner
-from create_defaults.bulk.poster_destinations import belongs
+from create_defaults.bulk.poster_destinations import BRANCHED, belongs
 from poster_server import guided, poster_categories
 from poster_server.artwork import paths
 from poster_server.catalog_retirement import changes, installed_records, plan
-from poster_server.publication_plan import approved_member, destination_for
-from test_guided_workflow import ORIGIN, field, logo, studio
-from test_publisher import image_bytes
+from poster_server.publication_plan import approved_member, destination_for, member_files
+from poster_server.variants import WHITE, source_path
+from test_guided_workflow import CatalogGitHubFixture, ORIGIN, field, logo, studio
+from test_publisher import MERGE, image_bytes
 
 
 @pytest.mark.parametrize('category', poster_categories.EXAMPLES)
@@ -41,6 +45,8 @@ def test_catalog_category_entry_points(studio, category):
     item = studio.store.inspect(target.headers['Location'].rsplit('/', 1)[1])
     assert item['request']['guided']['destination'] == path
     assert destination_for(item) == path
+    if category in BRANCHED:
+        assert item['request'][WHITE]['guided']['destination'] == source_path(path, 'white')
 
 
 @pytest.mark.parametrize(('path', 'kind'), [
@@ -122,12 +128,18 @@ def test_provider_new_name_and_white_branch(studio):
     identity = studio.submit(href, render=True)
     item = studio.store.inspect(identity)
     intent = item['request']['guided']
-    assert intent['destination'] == 'network/white/A New Network.jpg'
-    assert intent['logo_color'] == 'white'
+    assert intent['destination'] == 'network/color/A New Network.jpg'
+    assert item['request'][WHITE]['guided']['destination'] == 'network/white/A New Network.jpg'
+    assert item['request'][WHITE]['guided']['logo_color'] == 'white'
     assert set(item['report']['companions']) == {'logo', 'standard', 'bigger'}
     editor = studio.author.get(f'/posters/new?revise={identity}', base_url=ORIGIN, follow_redirects=True)
     assert editor.status_code == 200
     assert b'A New Network' in editor.data
+    assert b'save and preview both' in editor.data.lower()
+    detail = studio.author.get(href, base_url=ORIGIN)
+    assert b'alt="Color poster preview"' in detail.data
+    assert b'alt="White poster preview"' in detail.data
+    assert studio.author.get(href + '/1/white-poster', base_url=ORIGIN).mimetype == 'image/jpeg'
 
 
 def test_add_from_existing_uses_the_same_branch_and_a_distinct_background(studio):
@@ -184,3 +196,115 @@ def test_streaming_variant_reuses_color_logo_and_both_existing_overlay_sizes(stu
     assert member['catalog_add']['composer']['logo'] == 'logos_streaming/New Provider.png'
     assert member['catalog_add']['caption']['key'] == 'key_names.MOVIES'
     assert all(row['change'] == 'unchanged' for row in member['companions'].values())
+    assert member[WHITE]['destination'] == 'streaming/white/New Provider_movies.jpg'
+    assert member[WHITE]['catalog_add']['composer']['logo'] == 'logos_streaming/white/New Provider.png'
+
+
+
+def test_white_logo_can_be_corrected_independently_before_review(studio):
+    category = 'network'
+    key = poster_categories.named_variants(category, guided.catalog_targets(category))['color']
+    url = f'/posters/new?action=add&category={category}&propose=1&poster={key}'
+    form = studio.author.get(url, base_url=ORIGIN)
+    new = studio.author.post(url, base_url=ORIGIN, data={
+        'csrf': field(form, 'csrf'), 'background': field(form, 'background'),
+        'white_background': field(form, 'white_background'), 'poster_name': 'A Pair', 'source': logo(),
+    })
+    assert new.status_code == 302, new.text
+    href = new.location
+    draft = studio.author.get(href, base_url=ORIGIN)
+    assert studio.author.post(href+'/process', base_url=ORIGIN, data={'csrf': field(draft, 'csrf')}).status_code == 302
+    color = studio.author.get(href+'/1/logo', base_url=ORIGIN).data
+    old_white = studio.author.get(href+'/1/white-logo', base_url=ORIGIN).data
+    identity = href.rsplit('/', 1)[1]
+    form = studio.author.get(f'/posters/new?revise={identity}', base_url=ORIGIN, follow_redirects=True)
+    upload = BytesIO()
+    with Image.new('RGBA', (100, 100)) as artwork:
+        ImageDraw.Draw(artwork).rectangle((0, 0, 50, 84), fill='red')
+        artwork.save(upload, 'PNG')
+    upload.seek(0)
+    revised = studio.author.post(form.request.path + '?' + form.request.query_string.decode(), base_url=ORIGIN, data={
+        'csrf': field(form, 'csrf'), 'expected_revision': field(form, 'expected_revision'),
+        'background': field(form, 'background'), 'white_background': field(form, 'white_background'),
+        'poster_name': 'A Pair', 'white_source': (upload, 'white.png'),
+    })
+    assert revised.status_code == 302, revised.text
+    draft = studio.author.get(href, base_url=ORIGIN)
+    assert studio.author.post(href+'/process', base_url=ORIGIN, data={'csrf': field(draft, 'csrf')}).status_code == 302
+    assert studio.author.get(href+'/2/logo', base_url=ORIGIN).data == color
+    new_white = studio.author.get(href+'/2/white-logo', base_url=ORIGIN).data
+    assert new_white != old_white
+    with Image.open(BytesIO(new_white)) as white_logo:
+        assert white_logo.convert('RGBA').getpixel((5, 5)) == (255, 255, 255, 255)
+
+
+def test_approval_rechecks_both_current_jpegs(studio):
+    category = 'network'
+    color = 'network/color/#0.jpg'
+    white = source_path(color, 'white')
+    studio.remote.put(color, image_bytes('JPEG', 'green'))
+    studio.remote.put(white, image_bytes('JPEG', 'blue'))
+    key = next(code for code, (_, path) in guided.catalog_targets(category).items() if path == color)
+    url = f'/posters/new?action=replace&category={category}&poster={key}'
+    page = studio.author.get(url, base_url=ORIGIN)
+    response = studio.author.post(url, base_url=ORIGIN, data={
+        'csrf': field(page, 'csrf'), 'published_blob': field(page, 'published_blob'),
+        'white_published_blob': field(page, 'white_published_blob'),
+        'source': logo(), 'white_source': logo(),
+    })
+    assert response.status_code == 302, response.text
+    studio.submit(response.location, render=True)
+    review = studio.reviewer.get(response.location+'/destination', base_url=ORIGIN)
+    assert b'alt="White poster preview"' in review.data
+    studio.remote.put(white, image_bytes('JPEG', 'purple'))
+    fail = studio.decision(response.location, page=review)
+    assert fail.status_code == 409, fail.text
+    assert b'canonical destination changed' in fail.data
+
+
+def test_publication_keeps_new_color_and_white_in_one_catalog_and_artwork_draft(studio):
+    from create_defaults.bulk.retirement import LEDGER_PATH
+    from poster_server import catalog_retirement
+    from poster_server.publication_queue import receipts
+    from poster_server.publisher import run_once
+
+    category = 'network'
+    key = poster_categories.named_variants(category, guided.catalog_targets(category))['color']
+    url = f'/posters/new?action=add&category={category}&propose=1&poster={key}'
+    page = studio.author.get(url, base_url=ORIGIN)
+    response = studio.author.post(url, base_url=ORIGIN, data={
+        'csrf': field(page, 'csrf'), 'background': field(page, 'background'),
+        'white_background': field(page, 'white_background'), 'poster_name': 'Paired Channel',
+        'source': logo(),
+    })
+    assert response.status_code == 302, response.text
+    identity = studio.submit(response.location, render=True)
+    assert studio.decision(response.location).status_code == 302
+    approved = approved_member(studio.store, studio.store.inspect(identity))
+    artwork_paths = {row['destination'] for row in member_files(approved)}
+    assert {'network/color/Paired Channel.jpg', 'network/white/Paired Channel.jpg'} <= artwork_paths
+    studio.confirm(studio.plan(identity))
+
+    dic = CatalogGitHubFixture()
+    for path in (*guided.CATALOG.glob('*.yml'), guided.CATALOG / 'index-v1.json'):
+        dic.put(catalog_retirement.PREFIX + path.name, path.read_bytes())
+    dic.put(catalog_retirement.LEDGER, LEDGER_PATH.read_bytes())
+    assert run_once(studio.store, studio.remote, dic)
+    assert dic.pr_writes == 1 and studio.remote.pr_writes == 0
+    assert {'create_defaults/logos_network/Paired Channel.png',
+            'create_defaults/logos_network/white/Paired Channel.png'} <= dic.files.keys()
+
+    dic.default_files.update(dic.files)
+    dic.default = MERGE
+    dic.pull.update(state='closed', merged=True, merged_at='2026-12-17T12:00:00Z', merge_commit_sha=MERGE)
+    studio.due()
+    assert run_once(studio.store, studio.remote, dic)
+    assert studio.remote.pr_writes == 1
+    assert studio.remote.files.keys() == artwork_paths
+
+    studio.remote.default_files.update(studio.remote.files)
+    studio.remote.default = MERGE
+    studio.remote.pull.update(state='closed', merged=True, merged_at='2026-12-17T12:00:00Z', merge_commit_sha=MERGE)
+    studio.due()
+    assert run_once(studio.store, studio.remote, dic)
+    assert receipts(studio.store)[0]['state'] == 'published'

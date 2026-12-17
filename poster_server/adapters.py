@@ -103,8 +103,9 @@ def template_matches(request, selected):
     color_predecessor = 'bcc5730cf0ff235bb34d7da0bc7f5b27e9e0dc3c28eb2694d24a544f63fd9b1c'
     naming_predecessor = 'dc0ad9d3a71a5636650bf4e6655cac61fecad2f0ea6ffb6ad783b91e930287da'
     catalog_predecessor = '17d77eb3ded7457aacb89f4cc63997e5733bbce5014c5c381c4811b706fcaeb1'
+    pair_predecessor = '71c4ad735c9a0fa104c3916696b0b9703d73116aa0cbe81d5d97c85f174f8ab7'
     compatible = (old_code.get('adapters.py') in {categories_adapter, color_predecessor, naming_predecessor,
-                                                  catalog_predecessor}
+                                                  catalog_predecessor, pair_predecessor}
                   or (old_code.get('adapters.py') in legacy_adapters and not guided)
                   or (old_code.get('adapters.py') == previous_adapter and not guided.get('genre_frame'))
                   or (old_code.get('adapters.py') == '279e8c820fe885ab7368da3a66cf55260a77cb5bd998f82f209aad55f64d9bf8'
@@ -116,6 +117,25 @@ def template_matches(request, selected):
 
 
 def render(request, source, directory):
+    from create_defaults.regular_files import regular
+    from .variants import WHITE, validate_pair
+
+    if WHITE not in request:
+        return render_artwork(request, source, directory)
+    validate_pair(request)
+    variant = request[WHITE]
+    white_source = regular(directory, 'white/source')
+    if sha256(white_source) != variant['source_hash']:
+        raise ValueError('White source changed before processing')
+    color = render_artwork(request, source, directory)
+    white = render_artwork(variant, white_source, directory / 'white')
+    if sha256(white_source) != variant['source_hash']:
+        raise ValueError('White source changed during processing')
+    color['validation'][WHITE] = white
+    return color
+
+
+def render_artwork(request, source, directory):
     """Called only in the bounded child process, without GitHub credentials."""
     from PIL import Image
     selected = template(request['kind'], request['template'])

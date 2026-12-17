@@ -81,6 +81,8 @@ def process(store, identity, *, expected_revision=None):
             raise Invalid('Processing evidence changed')
         from .artwork import check_companions
         check_companions(item['request'], value['validation'], folder)
+        from .variants import verify
+        verify(item['request'], value['validation'], folder)
         store.finish(identity,revision,value)
         return
     except DiagnosticError as error:
@@ -157,6 +159,11 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                 row = db.execute('SELECT id,name,role FROM users WHERE id=?',(session['user'],)).fetchone()
             g.user = dict(row) if row else None
         if request.method == 'POST':
+            from create_defaults.bulk.poster_destinations import BRANCHED
+
+            if (authority and request.endpoint == 'new' and request.args.get('category') in BRANCHED
+                    and request.args.get('action') in {'add', 'replace'}):
+                request.max_content_length = 2 * MAX_UPLOAD + 64 * 1024
             if not hmac.compare_digest(request.form.get('csrf','').encode(),session['csrf'].encode()):
                 abort(400,description='The form expired. Reload and try again.')
         if request.endpoint not in {'login','static'} and g.user is None:
@@ -758,6 +765,14 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         correcting = bool(prior_item and saved.get('catalog_editor') and saved.get('action') == action
                           and prior['template'] == key and saved.get('base_poster') == base
                           and saved.get('proposed') == proposing)
+        from create_defaults.bulk.poster_destinations import BRANCHED
+
+        paired = category in BRANCHED
+        if paired and key is not None:
+            from .variant_editor import editor
+
+            return editor(store, action=action, category=category, key=key, previous=previous,
+                          prior_item=prior_item, base=base, proposing=proposing, json_response=wants_replace_json())
         variants = poster_categories.named_variants(category, targets)
         code_field = poster_categories.CODE_FIELDS.get(category)
         code_layout = guided.template_example(category) if code_field else None
@@ -775,7 +790,6 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                 if base:
                     raise
                 occupied, unavailable = {}, True
-            preset = next((code for code, (_, path) in targets.items() if path == base), None) if base else None
             if base and (occupied.get(collision_key(base)) or {}).get('path') != base:
                 abort(404)
             folders = sorted({PurePosixPath(path).parent.as_posix() for _, path in targets.values()})
@@ -792,15 +806,15 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             options.sort(key=lambda row: (query.casefold() not in {row[1].casefold(), row[2].casefold(),
                                                                   PurePosixPath(row[2]).stem.casefold()},
                                           row[2].casefold(), row[0]))
-            parent = PurePosixPath(targets[preset][1]).parent.name if preset else None
-            if parent in variants:
-                variants = {label: code for label, code in variants.items() if label.split(' · ')[0] == parent}
+            if paired:
+                variants = {label.removeprefix('color · ') if label != 'color' else 'Base': code
+                            for label, code in variants.items() if label.split(' · ')[0] == 'color'}
             return render_template(
                 'category_editor.html', category=category, policy=guided.CATEGORIES[category],
                 action=action, base=base, previous=previous, variants=variants, code_layout=code_layout,
                 options=options[(page-1)*30:page*30],
                 query=query, folder=folder, folders=folders, page=page, more=len(options)>page*30,
-                unavailable=unavailable,
+                unavailable=unavailable, paired=paired,
             )
 
         if key not in targets or (proposing and (action != 'add' or (key != code_layout and key not in variants.values()))):
@@ -1326,7 +1340,15 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         issue = caption_issue(item['request']) if not receipt or receipt['state'] != 'published' else None
         from .artwork import companion_rows, poster_change
         companions = companion_rows(item) if item['status'] != 'stale' else {}
-        return render_template('detail.html',item=item,history=store.history(identity), intent=intent,
+        from .variants import WHITE, required, white_item
+
+        white = item['request'].get(WHITE)
+        white_companions = companion_rows(white_item(item)) if white and WHITE in item['report'] and item['status'] != 'stale' else {}
+        return render_template('detail.html', white=white, pairing_needed=required(intent) and not white,
+                               white_companions=white_companions,
+                               white_poster_change=poster_change(white_item(item))
+                               if white and WHITE in item['report'] and item['status'] != 'stale' else None,
+                               white_background=artwork_settings(white)['background'] if white else None,item=item,history=store.history(identity), intent=intent,
                                settings=artwork_settings(item['request']),
                                original_background=catalog_background(published_source(intent).get('path')),
                                auto_preview=item['status'] == 'draft' and item['owner'] == g.user['id'],
@@ -1338,7 +1360,11 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
 
     def caption_issue(submission):
         try:
+            from .variants import WHITE
+
             validate_caption(submission)
+            if WHITE in submission:
+                validate_caption(submission[WHITE])
         except MissingTranslation as error:
             return dict(state='missing', key=error.key, value=error.value)
         except TranslationUnavailable as error:
@@ -1395,13 +1421,32 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         dependency = DEFINITION_REQUIRED if intent.get('proposed') and intent.get('action') != 'add' else None
         retirement = deletion_blocker(path) if intent.get('action') == 'delete' else None
         from .artwork import companion_rows, poster_change
-        return render_template('destination.html',item=item,path=path,previous=previous,target=target,
+        from .variants import WHITE, white_item
+        white = item['request'].get(WHITE)
+        return render_template('destination.html', white=white,
+                               white_companions=companion_rows(white_item(item)) if white else {},
+                               white_poster_change=poster_change(white_item(item)) if white else None,
+                               white_background=artwork_settings(white)['background'] if white else None,
+                               item=item,path=path,previous=previous,target=target,
                                settings=artwork_settings(item['request']),
                                original_background=catalog_background(published_source(intent).get('path')),
                                companions=companion_rows(item), poster_change=poster_change(item),
                                intent=intent,dependency=dependency,retirement=retirement,catalog=catalog)
 
     def target_for_review(item, path):
+        from .variants import WHITE, validate_pair
+
+        try:
+            validate_pair(item['request'], required_pair=True)
+        except ValueError as error:
+            raise Invalid(str(error)) from error
+        if WHITE in item['request']:
+            from .variant_editor import review_preimages
+
+            return review_preimages(item['request'])
+        return reviewed_preimage(item, path)
+
+    def reviewed_preimage(item, path):
         from .replacement import current, same_image
 
         observed = current(path)
@@ -1426,7 +1471,8 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         if 'companions' in intent:
             from .artwork import paths
             from .replacement import companion_blobs
-            companion_paths = paths(intent['destination'], logo_stem=intent.get('companion_logo_stem'))
+            companion_paths = paths(intent['destination'], logo_stem=intent.get('companion_logo_stem'),
+                                    logo_kind=intent.get('logo_kind', 'logo'))
             if companion_blobs(companion_paths) != intent['companions']:
                 raise Invalid('A published logo or overlay changed. Create and submit a fresh revision.')
         return previous
@@ -1478,6 +1524,16 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
     def image(identity,revision,asset):
         item = accessible(identity,revision)
         from .artwork import COMPANIONS, companion_rows
+        from .variants import WHITE, white_item
+
+        prefix = ''
+        if asset.startswith('white-'):
+            if (WHITE not in item['request'] or WHITE not in item['report']
+                    or item['status'] in {'stale', 'failed', 'processing'}):
+                abort(404)
+            item = white_item(item)
+            asset = asset.removeprefix('white-')
+            prefix = 'white/'
         if asset in COMPANIONS and item['status'] not in {'stale','failed','processing'}:
             row = companion_rows(item).get(asset)
             if row is None:
@@ -1489,9 +1545,9 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                 previous = row['previous']
                 return send_file(BytesIO(companion_image(previous['blob'], previous['path'])), mimetype='image/png',
                                  conditional=False, etag=False)
-            name = COMPANIONS[asset]
+            name = prefix + COMPANIONS[asset]
         elif asset == 'source':
-            name = 'source'
+            name = prefix + 'source'
         elif asset == 'prior':
             intent = item['request'].get('guided', {})
             previous = intent.get('reference') or intent.get('previous')

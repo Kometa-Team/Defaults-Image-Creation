@@ -1,21 +1,21 @@
 {% if companions %}
 <section class="panel preview">
-  <h2>Artwork files</h2>
+  <h2>{{ variant_title|default('Artwork files') }}</h2>
   <h3>Poster</h3>
   <p><code>{{ intent.destination }}</code> · {{ action_labels.get(poster_change, poster_change|capitalize) }}</p>
-  {% for assets in (('logo',), ('standard', 'bigger')) %}
+  {% for assets in (('logo',), ('standard', 'bigger')) if assets|select('in', companions)|list %}
   <h3>{{ 'Logo' if assets == ('logo',) else 'Overlays' }}</h3>
   <div class="split">
-    {% for asset in assets %}
+    {% for asset in assets if asset in companions %}
     {% set row = companions[asset] %}
     {% set label = {'logo': 'Logo', 'standard': 'Standard overlay', 'bigger': 'Bigger overlay'}[asset] %}
-    {% set proposed = url_for('image', identity=item.id, revision=item.revision, asset=asset) %}
+    {% set proposed = url_for('image', identity=item.id, revision=item.revision, asset=asset_prefix|default('') ~ asset) %}
     <div>
       {% if assets|length > 1 %}<h4>{{ label }}</h4>{% endif %}
       <p><code>{{ row.destination }}</code> · {{ action_labels.get(row.change, row.change|capitalize) }}</p>
       <div class="actions">
       {% if row.change == 'replace' %}
-      {% set current = url_for('image', identity=item.id, revision=item.revision, asset=asset, version='current') %}
+      {% set current = url_for('image', identity=item.id, revision=item.revision, asset=asset_prefix|default('') ~ asset, version='current') %}
       <figure data-companion-preview>
         <a href="{{ current }}" data-source-dialog="source-preview" data-preview-title="Current {{ label }}">
           <img class="companion-preview" src="{{ current }}" alt="Current {{ label }}" loading="lazy" decoding="async">

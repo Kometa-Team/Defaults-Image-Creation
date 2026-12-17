@@ -19,7 +19,7 @@ from .storage import Invalid
 INDEX = PREFIX + 'index-v1.json'
 
 
-def binding(item, logo):
+def binding(item, logo, *, white=False):
     """Use the approved artwork settings and rendered logo for regeneration."""
     from .artwork import paths
 
@@ -34,7 +34,7 @@ def binding(item, logo):
     category = intent['category']
     destination = PurePosixPath(intent['destination'])
     filename = destination.name
-    identity = f"{category}.{item['id']}"
+    identity = f"{category}.{item['id']}" + ('.white' if white else '')
     catalog_logo = 'transparent.png'
     if not text_only:
         logo_path = paths(intent['destination'], logo_stem=intent.get('companion_logo_stem'))['logo']
@@ -91,7 +91,11 @@ def changes(github, tree, snapshot, members, store):
             key: value for key, value in index.items() if key != 'sha256'}):
         raise Invalid('The DIC catalog index could not be verified.')
     entries = index['posters']
-    for member in members:
+    from .variants import WHITE
+
+    scoped = [(member, '') for member in members]
+    scoped.extend((member[WHITE], 'white/') for member in members if WHITE in member)
+    for member, prefix in scoped:
         record = member['catalog_add']
         identity = record['id']
         destination = member['destination']
@@ -115,7 +119,7 @@ def changes(github, tree, snapshot, members, store):
             continue
         logo = member['companions']['logo']
         folder = store.directory(member['id'], member['revision'])
-        with regular(folder, 'logo.png').open('rb') as stream:
+        with regular(folder, prefix + 'logo.png').open('rb') as stream:
             data = stream.read(logo['size'] + 1)
         if (len(data) != logo['size'] or hashlib.sha256(data).hexdigest() != logo['sha256']
                 or blob_sha(data) != logo['blob']):

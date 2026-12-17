@@ -1,0 +1,15 @@
+{% from '_background_color.html' import preview_background %}
+<div class="poster-comparison">
+  {% for label, asset, destination, background in (
+    ('Color', 'poster', intent.destination, settings.background),
+    ('White', 'white-poster', white.guided.destination, white_background)
+  ) %}
+  <figure>
+    {% set variant_url = url_for('image', identity=item.id, revision=item.revision, asset=asset) %}
+    <a href="{{ variant_url }}" data-source-dialog="source-preview" data-preview-title="{{ label }} artwork">
+      <img src="{{ variant_url }}" alt="{{ label }} poster preview">
+    </a>
+    <figcaption>{{ label }} · <code>{{ destination }}</code>{{ preview_background(background) }}</figcaption>
+  </figure>
+  {% endfor %}
+</div>

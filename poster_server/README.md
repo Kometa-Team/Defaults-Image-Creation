@@ -254,8 +254,10 @@ Genre, Playlist, Franchise, Universe, Seasonal, Aspect, Content Rating, and
 Resolution default to white logos. Keeping the original colors flags an
 exception in the Maintainer queue and approval screen. Studio accepts either
 treatment for Studio and Video Format. Chart, Country, Network, and Streaming
-use the category's color or white variant. Previews display the background in
-HEX and RGB. Studio renders Standard and Bigger companion overlays where the
+submit Color and White in one revision. Studio previews the two posters
+side by side and supports a separate PNG for the White variant. One
+Maintainer decision and one publication batch cover the pair. Previews
+display each background in HEX and RGB. Studio renders Standard and Bigger companion overlays where the
 catalog defines them. Existing shared companion files can be reused across
 posters in the same branch.
 

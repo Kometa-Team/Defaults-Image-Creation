@@ -122,6 +122,7 @@
 main figure { margin: 0; }
 main figcaption { margin-top: 8px; text-align: center; overflow-wrap: anywhere; }
 [data-genre-destination], [data-playlist-destination] { overflow-wrap: anywhere; }
+.paired-revision { display: grid; gap: 24px; }
 .poster-comparison { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
 .poster-comparison > * { min-width: 0; }
 .poster-comparison figure img, .poster-comparison .panel img { display: block; width: 100%; aspect-ratio: 2 / 3; object-fit: contain; }
