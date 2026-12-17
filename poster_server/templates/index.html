@@ -6,16 +6,21 @@
     <h1>{{ 'Review queue' if g.user.role == 'maintainer' else 'Your submissions' }}</h1>
     <p class="muted">{{ 'Review submitted artwork and manage items in the queue.' if g.user.role == 'maintainer' else 'Track your artwork, make revisions, or withdraw a submission.' }}</p>
   </div>
-  {% if not config.POSTER_LOGSCAN_SIGN_IN %}<a class="button" href="{{ url_for('new') }}">+ New poster</a>{% endif %}
+  {% if not config.POSTER_LOGSCAN_SIGN_IN %}<a class="button" href="{{ url_for('new') }}">+ Add a poster</a>{% endif %}
 </div>
 <nav class="actions submission-filters" aria-label="Filter submissions by action">
   {% for value, label in submission_actions.items() %}
-  <a class="button quiet" href="{{ url_for('index', action=value) }}"{% if view == value %} aria-current="page"{% endif %}>{{ label }}</a>
+  <a class="button quiet" href="{{ url_for('index', action=value, category=category) }}"{% if view == value %} aria-current="page"{% endif %}>{{ label }}</a>
+  {% endfor %}
+</nav>
+<nav class="actions submission-filters" aria-label="Filter submissions by category">
+  {% for value, label in submission_categories.items() %}
+  <a class="button quiet" href="{{ url_for('index', action=view, category=value) }}"{% if category == value %} aria-current="page"{% endif %}>{{ label }}</a>
   {% endfor %}
 </nav>
 <section class="panel">
   {% if items %}
-  <form method="post" action="{{ url_for('submission_selection') }}" data-submission-select data-form-progress="Opening selected submissions…">
+  <form method="post" action="{{ url_for('submission_selection', action=view, category=category, page=page) }}" data-submission-select data-form-progress="Opening selected submissions…">
     <input type="hidden" name="csrf" value="{{ session.csrf }}">
     <div class="actions submission-controls">
       <button name="operation" value="review">Review selected</button>
@@ -34,7 +39,7 @@
           <p class="small muted">{{ item.contributor }} · Revision {{ item.revision }}</p>
         </div>
         <div class="submission-status">
-          <span class="badge">{{ submission_actions[item.action] }}</span>
+          <span class="badge">{{ submission_actions[item.action] }}{% if item.category %} · {{ submission_categories[item.category] }}{% endif %}</span>
           <span class="badge {{ item.status }}">{{ item.status|replace('_',' ') }}</span>
         </div>
       </li>
@@ -47,9 +52,9 @@
 </section>
 {% if pages > 1 %}
 <nav class="actions" aria-label="Submission pages">
-  {% if page > 1 %}<a href="{{ url_for('index', action=view, page=page-1) }}">Previous</a>{% endif %}
+  {% if page > 1 %}<a href="{{ url_for('index', action=view, category=category, page=page-1) }}">Previous</a>{% endif %}
   <span>Page {{ page }} of {{ pages }}</span>
-  {% if page < pages %}<a href="{{ url_for('index', action=view, page=page+1) }}">Next</a>{% endif %}
+  {% if page < pages %}<a href="{{ url_for('index', action=view, category=category, page=page+1) }}">Next</a>{% endif %}
 </nav>
 {% endif %}
 {% endblock %}

@@ -25,7 +25,8 @@ from .publication_plan import BRANCH, REPOSITORY, collision_key, destinations
 from .replacement import ArtworkUnavailable
 from .storage import Invalid
 
-ACTIONS = {'add': 'Add a poster', 'replace': 'Replace a poster', 'delete': 'Delete a poster'}
+ACTION_LABELS = {'add': 'Add', 'replace': 'Modify', 'delete': 'Delete'}
+ACTIONS = {action: f'{label} a poster' for action, label in ACTION_LABELS.items()}
 PLAYLIST_CAPTIONS = ('TIMELINE ORDER', 'PROPER VIEWING ORDER')
 DELETE_SELECTION_LIMIT = 25
 CATEGORIES = {
@@ -37,7 +38,7 @@ CATEGORIES = {
     'playlist': {
         'name': 'Playlist', 'example': 'playlist/Arrowverse (Timeline Order).jpg',
         'blob': '3cfcfb0efb1745fbeccb8904819003221d2d2e5e',
-        'criteria': 'Use a transparent PNG logo that fits the bounded playlist layout. The catalog sets the font. For replacements, choose a caption or enter another English caption. You can choose a background color.',
+        'criteria': 'Use a transparent PNG logo that fits the bounded playlist layout. The catalog sets the font. When modifying a poster, choose a caption or enter another English caption. You can choose a background color.',
     },
 }
 DEFINITION_REQUIRED = 'Add the Kometa collection or playlist definition and its DIC catalog mapping, then create a revision using that mapping before publishing.'
@@ -309,6 +310,30 @@ def catalog_records(read=None):
             for raw in document['definitions']:
                 profile = profiles[raw['extends']] if 'extends' in raw else {}
                 yield merge(profile,{key:value for key,value in raw.items() if key != 'extends'})
+
+
+@lru_cache(maxsize=1)
+def catalog_backgrounds():
+    colors = set()
+    for row in catalog_records():
+        for variant in [row, *(merge(row, override['changes']) for override in row['overrides'])]:
+            color = variant['composer'].get('base_color')
+            if isinstance(color, str):
+                colors.add(color.upper())
+    return frozenset(colors)
+
+
+def nearby_background(color, occupied):
+    channels = bytes.fromhex(color.removeprefix('#'))
+    for distance in range(1, 256):
+        for channel in (2, 1, 0):
+            for direction in (1, -1):
+                value = channels[channel] + direction * distance
+                if 0 <= value <= 255:
+                    candidate = '#' + (channels[:channel] + bytes([value]) + channels[channel+1:]).hex().upper()
+                    if candidate not in occupied:
+                        return candidate
+    raise Invalid('Choose a different starting background color.')
 
 
 @lru_cache(maxsize=1)

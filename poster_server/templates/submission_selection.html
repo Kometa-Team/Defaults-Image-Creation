@@ -1,11 +1,11 @@
 {% extends 'base.html' %}
 {% block content %}
-<a class="back" href="{{ url_for('index') }}">Back to submissions</a>
+<a class="back" href="{{ back_url }}">Back to submissions</a>
 <h1>{{ 'Review selected submissions' if operation == 'review' else 'Remove selected submissions from the queue?' }}</h1>
 {% if operation == 'withdraw' %}
 <p>Removing a submission withdraws its request from Studio. Published artwork is managed through the Delete workflow.</p>
 {% endif %}
-<form action="{{ url_for('submission_selection') }}" method="post"{% if operation == 'withdraw' %} data-form-progress="Removing selected submissions…"{% endif %}>
+<form action="{{ selection_url }}" method="post"{% if operation == 'withdraw' %} data-form-progress="Removing selected submissions…"{% endif %}>
   <input type="hidden" name="csrf" value="{{ session.csrf }}">
   <ul class="submission-list submission-list--selection">
   {% for item in items %}
@@ -19,7 +19,7 @@
         {% endif %}
       </div>
       <div class="submission-status">
-        <span class="badge">{{ submission_actions[item.action] }}</span>
+        <span class="badge">{{ submission_actions[item.action] }}{% if item.category %} · {{ submission_categories[item.category] }}{% endif %}</span>
         <span class="badge {{ item.status }}">{{ item.status|replace('_',' ') }}</span>
       </div>
     </li>

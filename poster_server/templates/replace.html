@@ -1,7 +1,7 @@
 {% extends 'base.html' %}
 {% block content %}
 <a class="back" href="{{ url_for('new', revise=previous, action='replace', category=category, q=query, page=page, per_page=page_size) }}">Back to {{ policy.name }} posters</a>
-<h1>{{ 'Revise' if correcting else 'Replace' }} {{ selected.label }}</h1>
+<h1>{{ 'Revise' if correcting else 'Modify' }} {{ selected.label }}</h1>
 <div class="split">
   <section class="panel">
     <h2>Published artwork</h2>
@@ -11,7 +11,7 @@
     </figure>
   </section>
   <section class="panel">
-    <h2>Replacement artwork</h2>
+    <h2>Updated artwork</h2>
     <form method="post" enctype="multipart/form-data" data-replace-form>
       <input type="hidden" name="csrf" value="{{ session.csrf }}">
       <input type="hidden" name="selection" value="{{ selected.key }}">

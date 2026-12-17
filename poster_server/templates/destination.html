@@ -1,6 +1,6 @@
 {% extends 'base.html' %}
 {% block content %}
-<div class="heading"><h1>Review {{ 'deletion' if intent.action == 'delete' else ('replacement' if previous else 'addition') }}</h1></div>
+<div class="heading"><h1>{{ 'Review deletion' if intent.action == 'delete' else ('Review artwork changes' if previous else 'Review addition') }}</h1></div>
 <p><code>{{ path }}</code></p>
 {% if intent.reason %}<p>Deletion reason: {{ intent.reason }}</p>{% endif %}
 {% if dependency %}<p class="notice">{{ dependency }}</p>{% endif %}
@@ -34,7 +34,7 @@
   <input type="hidden" name="revision" value="{{ item.revision }}">
   <input type="hidden" name="binding" value="{{ item.binding }}">
   <input type="hidden" name="target" value="{{ target }}">
-  <button name="decision" value="approved">Approve {{ 'catalog retirement and artwork removal' if catalog else ('deletion' if intent.action == 'delete' else ('replacement' if previous else 'addition')) }}</button>
+  <button name="decision" value="approved">Approve {{ 'catalog retirement and artwork removal' if catalog else ('deletion' if intent.action == 'delete' else ('artwork changes' if previous else 'addition')) }}</button>
   <p class="small muted studio-action-status" role="status" data-form-progress-status></p>
 </form>
 {% endblock %}

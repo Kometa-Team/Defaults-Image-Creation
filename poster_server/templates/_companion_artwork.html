@@ -2,7 +2,7 @@
 <section class="panel preview">
   <h2>Artwork files</h2>
   <h3>Poster</h3>
-  <p><code>{{ intent.destination }}</code> · {{ poster_change|capitalize }}</p>
+  <p><code>{{ intent.destination }}</code> · {{ action_labels.get(poster_change, poster_change|capitalize) }}</p>
   {% for assets in (('logo',), ('standard', 'bigger')) %}
   <h3>{{ 'Logo' if assets == ('logo',) else 'Overlays' }}</h3>
   <div class="split">
@@ -12,7 +12,7 @@
     {% set proposed = url_for('image', identity=item.id, revision=item.revision, asset=asset) %}
     <div>
       {% if assets|length > 1 %}<h4>{{ label }}</h4>{% endif %}
-      <p><code>{{ row.destination }}</code> · {{ row.change|capitalize }}</p>
+      <p><code>{{ row.destination }}</code> · {{ action_labels.get(row.change, row.change|capitalize) }}</p>
       <div class="actions">
       {% if row.change == 'replace' %}
       {% set current = url_for('image', identity=item.id, revision=item.revision, asset=asset, version='current') %}

@@ -1010,21 +1010,97 @@ def test_add_from_published_gallery_creates_new_draft(studio, category, base, ca
     url = root + '&' + urlencode({'base': base, 'per_page': 5})
     page = studio.author.get(url, base_url=ORIGIN)
     assert b'Published starting point' in page.data
-    fields = dict(csrf=field(page, 'csrf'), selection=selection, caption=caption, background='#26354A', **extra)
+    original_color, _, _ = guided.replacement_defaults(category, selection)
+    suggested = field(page, 'background')
+    assert suggested != original_color and suggested not in guided.catalog_backgrounds()
+    assert sum(abs(a - b) for a, b in zip(bytes.fromhex(original_color[1:]), bytes.fromhex(suggested[1:]))) <= 3
+    fields = dict(csrf=field(page, 'csrf'), selection=selection, caption=caption, background=suggested, **extra)
     studio.remote.put(destination, image_bytes('JPEG', 'red'))
     blocked = studio.author.post(url, base_url=ORIGIN, data=dict(fields, source=logo()))
     assert blocked.status_code == 409 and b'destination already exists' in blocked.data
     del studio.remote.default_files[destination]
+    blocked_color = studio.author.post(url, base_url=ORIGIN,
+                                      data=dict(fields, source=logo(), background=original_color.lower()))
+    assert blocked_color.status_code == 409 and b'already used' in blocked_color.data
     draft = studio.author.post(url, base_url=ORIGIN, data=dict(fields, source=logo()))
     assert draft.status_code == 302, draft.text
     item = studio.store.item(draft.location.rsplit('/', 1)[1])
     intent = item['request']['guided']
     assert intent['destination'] == destination and intent['base_poster'] == base
-    assert intent['proposed'] and intent['previous'] is None and intent['background'] == '#26354A'
+    assert intent['proposed'] and intent['previous'] is None and intent['background'] == suggested
     assert studio.submit(draft.location, render=True) == item['id']
     assert studio.remote.pr_writes == 0
-    corrected = studio.author.get(f'/posters/new?revise={item["id"]}', base_url=ORIGIN)
-    assert corrected.status_code == 302 and 'base=' in corrected.location
+    reused_color = studio.author.post(url, base_url=ORIGIN, data=dict(fields, source=logo()))
+    assert reused_color.status_code == 409 and b'already used' in reused_color.data
+
+    detail = studio.author.get(draft.location, base_url=ORIGIN)
+    correction_link = re.search(rb'href="([^"]+)">Create a corrected revision', detail.data)[1].decode()
+    monkeypatch.setattr(guided, 'published_inventory', lambda category: pytest.fail('correction should use saved artwork settings'))
+    edit_redirect = studio.author.get(correction_link, base_url=ORIGIN)
+    assert edit_redirect.status_code == 302 and 'base=' in edit_redirect.location
+    corrected = studio.author.get(edit_redirect.location, base_url=ORIGIN)
+    assert b'Save corrected revision' in corrected.data
+    assert field(corrected, 'background') == suggested
+    assert field(corrected, 'caption') == caption.upper()
+    revision_data = dict(fields, expected_revision=field(corrected, 'expected_revision'),
+                         caption=caption + ' Revised', csrf=field(corrected, 'csrf'))
+    saved = studio.author.post(edit_redirect.location, base_url=ORIGIN, data=revision_data)
+    assert saved.status_code == 302 and saved.location == draft.location
+    revised = studio.store.item(item['id'])
+    assert revised['revision'] == 2 and revised['source_hash'] == item['source_hash']
+    assert revised['request']['caption'] == (caption + ' Revised').upper()
+
+
+@pytest.mark.parametrize('proposed', [False, True])
+def test_corrected_add_reopens_catalog_and_legacy_proposal_forms(studio, proposed, monkeypatch):
+    from poster_server import caption_policy
+
+    monkeypatch.setattr(caption_policy, 'synced_names', dict)
+    key = next(key for key, (_, path) in guided.catalog_targets('playlist').items() if path == PLAYLIST)
+    selection = 'unmapped' if proposed else key
+    data = dict(source=logo(), background='#135724')
+    if proposed:
+        data['proposed_title'] = 'Studio Legacy Collection'
+    added = studio.create('add', 'playlist', selection, **data)
+    assert added.status_code == 302, added.text
+    identity = added.location.rsplit('/', 1)[1]
+    detail = studio.author.get(added.location, base_url=ORIGIN)
+    correction_link = re.search(rb'href="([^"]+)">Create a corrected revision', detail.data)[1].decode()
+    start = studio.author.get(correction_link, base_url=ORIGIN)
+    assert start.status_code == 302 and ('propose=1' if proposed else 'catalog=1') in start.location
+    form = studio.author.get(start.location, base_url=ORIGIN)
+    assert form.status_code == 200 and b'Save corrected revision' in form.data
+    assert b'Leave blank to keep the logo' in form.data
+    assert b'value="#135724"' in form.data
+    if proposed:
+        assert field(form, 'proposed_title') == 'Studio Legacy Collection'
+    else:
+        assert f'value="{key}" selected'.encode() in form.data
+    updated = dict(csrf=field(form, 'csrf'), expected_revision=field(form, 'expected_revision'),
+                   selection=selection, background='#135725')
+    if proposed:
+        updated['proposed_title'] = 'Studio Corrected Collection'
+    saved = studio.author.post(start.location, base_url=ORIGIN, data=updated)
+    assert saved.status_code == 302 and saved.location == added.location
+    item = studio.store.item(identity)
+    assert item['revision'] == 2 and item['source_hash'] == studio.store.item(identity, 1)['source_hash']
+    assert item['request']['guided']['background'] == '#135725'
+
+
+def test_owner_can_withdraw_a_deletion_from_detail(studio):
+    studio.remote.put(RETIRED, image_bytes('JPEG', 'green'))
+    created = studio.create('delete', 'genre', RETIRED, reason='Retire this artwork.')
+    assert created.status_code == 302
+    identity = created.location.rsplit('/', 1)[1]
+    detail = studio.author.get(created.location, base_url=ORIGIN)
+    assert b'Create a corrected revision' not in detail.data
+    assert b'Withdraw deletion request' in detail.data
+    old_link = studio.author.get(f'/posters/new?revise={identity}', base_url=ORIGIN)
+    assert old_link.status_code == 302 and old_link.location == created.location
+    result = studio.author.post(created.location + '/withdraw', base_url=ORIGIN,
+                                data=dict(csrf=field(detail, 'csrf'), revision=field(detail, 'revision')))
+    assert result.status_code == 302 and studio.store.item(identity)['status'] == 'withdrawn'
+    assert RETIRED in studio.remote.default_files and studio.remote.pr_writes == 0
 
 
 def test_bulk_delete_gallery_submits_exact_independent_requests(studio):
@@ -1270,17 +1346,25 @@ def test_submission_filters_and_bulk_withdraw_keep_revision_and_permissions(stud
         for action, actor in [('add', owner), ('replace', owner), ('delete', owner), ('private', reviewer)]:
             identity = ids[action] = uuid4().hex
             db.execute('INSERT INTO submissions VALUES(?,?,1)', (identity, actor['id']))
-            request = dict(kind='default', title=f'Test {action}', guided={'action': action})
+            metadata = {'action': action, 'category': 'playlist' if action == 'replace' else 'genre'}
+            request = dict(kind='default', title=f'Test {action}', guided=metadata)
             db.execute("INSERT INTO revisions VALUES(?,1,?,'test',NULL,NULL,NULL,'ready_for_review',0)",
                        (identity, json.dumps(request)))
     filtered = studio.author.get('/posters/?action=delete', base_url=ORIGIN)
     assert b'Test delete' in filtered.data and b'Test replace' not in filtered.data
     listing = studio.author.get('/posters/', base_url=ORIGIN)
     assert b'Test add' in listing.data and b'Test private' not in listing.data
+    assert 'Add · Genre'.encode() in listing.data and 'Modify · Playlist'.encode() in listing.data
+    combined = studio.author.get('/posters/?action=replace&category=playlist', base_url=ORIGIN)
+    assert b'Test replace' in combined.data and b'Test delete' not in combined.data
+    assert b'action=replace&amp;category=playlist" aria-current="page">Playlist' in combined.data
+    empty = studio.author.get('/posters/?action=replace&category=genre', base_url=ORIGIN)
+    assert b'No submissions match' in empty.data
     url = '/posters/submissions/selection'
     payload = dict(csrf=field(listing, 'csrf'), submission=[ids['add']+':1', ids['replace']+':1'])
     review = studio.author.post(url, base_url=ORIGIN, data=dict(payload, operation='review'))
     assert b'Test add' in review.data and b'Test replace' in review.data
+    assert 'Add · Genre'.encode() in review.data and 'Modify · Playlist'.encode() in review.data
     stale = studio.author.post(url, base_url=ORIGIN, data=dict(payload, operation='confirm_withdraw',
                                submission=[ids['add']+':1', ids['replace']+':2']))
     assert stale.status_code == 409 and studio.store.item(ids['add'])['status'] == 'ready_for_review'
