@@ -231,6 +231,18 @@ If a GitHub owner closed a draft without merging, create a new revision and
 obtain fresh approval before publishing it again. The same volume stores
 approvals, leases, and receipts. Stopping the worker preserves them.
 
+The Add, Replace, and Delete galleries share search and page-size controls.
+For an addition, choose a published starting point and set its logo, color,
+and English caption. Playlist additions also take the playlist name. The New
+gallery links to existing eligible catalog destinations. An unmapped addition
+requires the Kometa definition and DIC mapping before publication.
+
+To request several removals, select the posters across gallery pages, then
+review the selection. Give each poster a reason or use a shared reason.
+Studio checks the exact files again and submits separate requests for Maintainer
+review. Each approved deletion still needs publication authorization and
+GitHub review. Existing catalog and generator dependencies block publication.
+
 ## Reused capabilities and deliberate limits
 
 - People: `create_people_poster.Renderer`, its seven existing styles, cutout

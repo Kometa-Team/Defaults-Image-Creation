@@ -1,0 +1,40 @@
+{% extends 'base.html' %}
+{% block content %}
+{% if submitted %}
+<div data-clear-delete-selection="studio-delete-{{ g.user.id }}-{{ category }}">
+  <h1>Deletion requests submitted</h1>
+  <p>{{ submitted | length }} {{ 'poster is' if submitted | length == 1 else 'posters are' }} awaiting Maintainer review.</p>
+  <ul>{% for identity, path in submitted %}
+    <li><a href="{{ url_for('detail', identity=identity) }}">{{ path }}</a></li>
+  {% endfor %}</ul>
+  <a href="{{ url_for('index') }}">View submissions</a>
+  <a href="{{ back_url }}">Back to the gallery</a>
+</div>
+{% else %}
+<a class="back" href="{{ back_url }}">Back to the gallery</a>
+<h1>Review selected deletions</h1>
+<p>A separate Studio Maintainer reviews each request. Publication creates a draft GitHub PR for a repository maintainer to review and merge.</p>
+<form method="post" action="{{ submit_url }}">
+  <input type="hidden" name="csrf" value="{{ session.csrf }}">
+  <input type="hidden" name="step" value="submit">
+  <label>Shared deletion reason
+    <textarea name="reason" rows="3" maxlength="1000"></textarea>
+    <small>Applies to each poster without an individual reason.</small>
+  </label>
+  <div class="poster-gallery">
+    {% for row in rows %}
+    <section class="panel delete-review-card">
+      <input type="hidden" name="target" value="{{ row.blob }}:{{ row.path }}">
+      <figure>
+        <img class="category-example" src="{{ url_for('replacement_thumbnail', category=category, blob=row.blob) }}" alt="{{ row.label }}">
+        <figcaption><code>{{ row.path }}</code></figcaption>
+      </figure>
+      {% if row.dependency %}<p class="notice">{{ row.dependency }}</p>{% endif %}
+      <label>Reason for {{ row.label }}<textarea name="reason_{{ loop.index0 }}" rows="3" maxlength="1000"></textarea></label>
+    </section>
+    {% endfor %}
+  </div>
+  <p><button>Submit {{ rows | length }} deletion {{ 'request' if rows | length == 1 else 'requests' }} for review</button></p>
+</form>
+{% endif %}
+{% endblock %}

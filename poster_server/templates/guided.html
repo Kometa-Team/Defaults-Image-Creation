@@ -13,7 +13,7 @@
 <h2>Choose an English category</h2>
 <div class="actions">
   {% for key,policy in categories.items() %}
-  <a class="button" data-category-loading href="{{ url_for('new', revise=previous, action=action, category=key, per_page=request.args.get('per_page') if action == 'replace' else none) }}">{{ policy.name }}<span class="preview-spinner" aria-hidden="true" hidden></span></a>
+  <a class="button" data-category-loading href="{{ url_for('new', revise=previous, action=action, category=key, per_page=request.args.get('per_page')) }}">{{ policy.name }}<span class="preview-spinner" aria-hidden="true" hidden></span></a>
   {% endfor %}
 </div>
 <p class="small muted" role="status" data-category-status></p>

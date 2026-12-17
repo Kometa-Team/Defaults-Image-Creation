@@ -23,6 +23,7 @@ from .storage import Invalid
 
 ACTIONS = {'add': 'Add a poster', 'replace': 'Replace a poster', 'delete': 'Delete a poster'}
 PLAYLIST_CAPTIONS = ('TIMELINE ORDER', 'PROPER VIEWING ORDER')
+DELETE_SELECTION_LIMIT = 25
 CATEGORIES = {
     'genre': {
         'name': 'Genre', 'example': 'genre/Action.jpg',
@@ -98,9 +99,11 @@ def playlist_base_name(path, original_caption):
     return stem
 
 
-def new_playlist_path(caption, original, original_caption):
+def new_playlist_path(caption, original, name):
     stem = caption_filename_stem(caption)
-    name = playlist_base_name(original, original_caption)
+    if not name.strip() or name.lower().endswith(('.jpg', '.jpeg', '.png')):
+        raise Invalid('Enter a playlist name without a filename extension.')
+    name = name.strip()
     try:
         destination = new_poster_path('playlist', f'{name} ({stem}).jpg', original)
     except Invalid:
@@ -145,23 +148,32 @@ def live_entries(category):
 
 
 @lru_cache(maxsize=4)
-def _replacement_inventory(category, cache_window):
+def _published_inventory(category, cache_window):
     entries = live_entries(category)
+    by_path = {path: (key, label) for key, (label, path) in catalog_targets(category).items()}
+    fallback, _ = by_path.get(CATEGORIES[category]['example'], (None, None))
     candidates = []
-    for key, (label, path) in catalog_targets(category).items():
-        entry = entries.get(collision_key(path))
-        if entry and entry['path'] == path:
-            candidates.append(dict(key=key, label=label, path=path, blob=entry['blob']))
-    return sorted(candidates, key=lambda item: item['label'].casefold())
+    for entry in entries.values():
+        if not entry or not entry['path'].endswith('.jpg'):
+            continue
+        path = entry['path']
+        key, label = by_path.get(path, (None, PurePosixPath(path).stem))
+        candidates.append(dict(key=key, label=label, path=path, blob=entry['blob'],
+                               base=key or fallback))
+    return sorted(candidates, key=lambda item: (item['label'].casefold(), item['path']))
+
+
+def published_inventory(category):
+    # Browsing can use a snapshot. Saving and publishing recheck the live branch.
+    return _published_inventory(category, int(monotonic() // 300))
 
 
 def replacement_inventory(category):
-    # This snapshot is for browsing. Saving and publishing check the live branch.
-    return _replacement_inventory(category, int(monotonic() // 300))
+    return [entry for entry in published_inventory(category) if entry['key']]
 
 
 def invalidate_replacement_inventory():
-    _replacement_inventory.cache_clear()
+    _published_inventory.cache_clear()
 
 
 @lru_cache(maxsize=32)
@@ -219,13 +231,13 @@ def proposed_mapping(category, title):
     return preset, title, path
 
 
-def render_inputs(action, category, files, background):
+def render_inputs(action, category, files, background, *, based_on_published=False, reuse_source=False):
     if set(files) - {'source'} or len(files.getlist('source')) > 1:
         raise Invalid('Choose one transparent PNG logo')
     upload = files.get('source')
-    if (upload and not upload.filename.lower().endswith('.png')) or (not upload and action != 'replace'):
+    if (upload and not upload.filename.lower().endswith('.png')) or (not upload and action != 'replace' and not reuse_source):
         raise Invalid('Upload one transparent PNG logo')
-    if action != 'replace' and category != 'playlist' and background:
+    if action != 'replace' and category != 'playlist' and background and not based_on_published:
         raise Invalid('Genre additions use the catalog background color')
     if background and not re.fullmatch(r'#[0-9A-Fa-f]{6}', background):
         raise Invalid('Enter a background color in #RRGGBB format')

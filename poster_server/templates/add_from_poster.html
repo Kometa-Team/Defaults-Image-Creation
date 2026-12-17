@@ -1,0 +1,42 @@
+{% extends 'base.html' %}
+{% block content %}
+<a class="back" href="{{ url_for('new', revise=previous, action='add', category=category, q=query, page=page, per_page=page_size) }}">Back to posters</a>
+<h1>{{ 'Revise' if correcting else 'Add a poster based on' }} {{ selected.label }}</h1>
+<div class="split">
+  <section class="panel">
+    <h2>Published starting point</h2>
+    <figure>
+      <img class="category-example" src="{{ url_for('replacement_thumbnail', category=category, blob=selected.blob) }}" alt="{{ selected.label }}">
+      <figcaption><code>{{ selected.path }}</code></figcaption>
+    </figure>
+    {% if not selected.key %}<p>Studio will use the category’s standard layout for the new poster. This starting point has no DIC catalog mapping.</p>{% endif %}
+  </section>
+  <section class="panel">
+    <h2>New artwork</h2>
+    <form method="post" enctype="multipart/form-data">
+      <input type="hidden" name="csrf" value="{{ session.csrf }}">
+      <input type="hidden" name="selection" value="{{ selected.base }}">
+      {% if previous %}<input type="hidden" name="expected_revision" value="{{ revision }}">{% endif %}
+      <label>{{ 'Transparent PNG icon' if category == 'genre' else 'Transparent PNG logo' }}
+        <input type="file" name="source" accept="image/png"{% if not correcting %} required{% endif %}>
+        {% if correcting %}<small>Leave blank to keep the logo in this revision.</small>{% endif %}
+        {% if category == 'genre' %}<small>Upload the icon alone. Studio fits it inside the standard TV frame.</small>{% endif %}
+      </label>
+      {% if category == 'playlist' %}
+      <label>Playlist name<input name="playlist_name" value="{{ playlist_name }}" maxlength="120" required></label>
+      {% endif %}
+      <label>English caption
+        <input name="caption" value="{{ caption }}" maxlength="200" data-uppercase-caption autocapitalize="characters"
+               {% if category == 'playlist' %}list="playlist-captions"{% endif %} required>
+        <small>Studio uses this caption to determine the filename and check the English translation.</small>
+      </label>
+      {% if category == 'playlist' %}
+      <datalist id="playlist-captions">{% for option in captions %}<option value="{{ option }}"></option>{% endfor %}</datalist>
+      {% endif %}
+      {% include '_poster_color.html' %}
+      <p>{{ definition_required }}</p>
+      <button>{{ 'Save corrected revision' if correcting else 'Save draft' }}</button>
+    </form>
+  </section>
+</div>
+{% endblock %}

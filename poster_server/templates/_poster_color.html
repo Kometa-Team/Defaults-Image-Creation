@@ -1,0 +1,9 @@
+<fieldset class="poster-color" data-poster-color>
+  <legend>Background color</legend>
+  <div class="poster-color-controls">
+    <label>HEX <input name="background" value="{{ color }}" pattern="#[0-9A-Fa-f]{6}" maxlength="7" required></label>
+    <label data-color-swatch hidden>Color picker <input type="color" value="{{ color }}"></label>
+    <button type="button" class="quiet" data-eyedropper hidden>Eyedropper</button>
+  </div>
+  <output data-rgb hidden></output>
+</fieldset>
