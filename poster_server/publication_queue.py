@@ -150,6 +150,21 @@ class Lease:
             _candidate(self.store,member)
         self.guard()
 
+    def catalog_receipt(self):
+        with self.store.db() as db:
+            row = db.execute('SELECT pr,head FROM poster_catalog_receipts WHERE batch=?', (self.id,)).fetchone()
+        return dict(row) if row else None
+
+    def record_catalog(self, pr, head):
+        with self.store.db() as db:
+            self._check(db, time.time())
+            previous = db.execute('SELECT pr,head FROM poster_catalog_receipts WHERE batch=?', (self.id,)).fetchone()
+            if previous and (previous['pr'], previous['head']) != (pr, head):
+                raise Invalid('Catalog pull request changed after it was recorded')
+            if not previous:
+                db.execute('INSERT INTO poster_catalog_receipts VALUES(?,?,?)', (self.id, pr, head))
+                event(db, self.id, 'catalog_pr_open', detail=str(pr))
+
     def finish(self, state, *, pr=None, head=None, merge=None, verified=None, error=None):
         now = time.time()
         with self.store.db() as db:
@@ -172,5 +187,6 @@ class Lease:
 def receipts(store):
     with store.db() as db:
         return [dict(row) for row in db.execute("""
-            SELECT m.batch,m.submission,m.revision,m.destination,m.state,m.verified_head,b.state AS batch_state,b.pr,b.error
-            FROM poster_batch_members m JOIN poster_batches b ON b.id=m.batch ORDER BY b.created DESC,m.destination""")]
+            SELECT m.batch,m.submission,m.revision,m.destination,m.state,m.verified_head,b.state AS batch_state,b.pr,b.error,c.pr AS catalog_pr
+            FROM poster_batch_members m JOIN poster_batches b ON b.id=m.batch
+            LEFT JOIN poster_catalog_receipts c ON c.batch=b.id ORDER BY b.created DESC,m.destination""")]

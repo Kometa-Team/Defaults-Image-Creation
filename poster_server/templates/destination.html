@@ -34,6 +34,6 @@
   <input type="hidden" name="revision" value="{{ item.revision }}">
   <input type="hidden" name="binding" value="{{ item.binding }}">
   <input type="hidden" name="target" value="{{ target }}">
-  <button name="decision" value="approved">Approve {{ 'deletion' if intent.action == 'delete' else ('replacement' if previous else 'addition') }}</button>
+  <button name="decision" value="approved">Approve {{ 'catalog retirement and artwork removal' if catalog else ('deletion' if intent.action == 'delete' else ('replacement' if previous else 'addition')) }}</button>
 </form>
 {% endblock %}

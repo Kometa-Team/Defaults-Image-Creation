@@ -8,33 +8,47 @@
   </div>
   {% if not config.POSTER_LOGSCAN_SIGN_IN %}<a class="button" href="{{ url_for('new') }}">+ New poster</a>{% endif %}
 </div>
-<section class="panel submission-table">
-  <table>
-    <thead><tr><th>Poster</th><th>Submitted by</th><th>Revision</th><th>Status</th><th>Actions</th></tr></thead>
-    <tbody>
+<nav class="actions submission-filters" aria-label="Filter submissions by action">
+  {% for value, label in submission_actions.items() %}
+  <a class="button quiet" href="{{ url_for('index', action=value) }}"{% if view == value %} aria-current="page"{% endif %}>{{ label }}</a>
+  {% endfor %}
+</nav>
+<section class="panel">
+  {% if items %}
+  <form method="post" action="{{ url_for('submission_selection') }}" data-submission-select>
+    <input type="hidden" name="csrf" value="{{ session.csrf }}">
+    <div class="actions submission-controls">
+      <button name="operation" value="review">Review selected</button>
+      <button name="operation" value="withdraw" class="quiet">Remove selected from queue</button>
+      <label class="submission-check" data-select-all hidden><input type="checkbox"> Select visible</label>
+      <output data-submission-count aria-live="polite"></output>
+    </div>
+    <ul class="submission-list">
     {% for item in items %}
-      <tr>
-        <td><a href="{{ url_for('detail',identity=item.id) }}">{{ (item.request|fromjson).title }}</a></td>
-        <td>{{ item.contributor }}</td>
-        <td>{{ item.revision }}</td>
-        <td><span class="badge {{ item.status }}">{{ item.status|replace('_',' ') }}</span></td>
-        <td>
-          {% if item.removable %}
-          <details>
-            <summary>Remove</summary>
-            <form method="post" action="{{ url_for('withdraw_submission', identity=item.id) }}">
-              <input type="hidden" name="csrf" value="{{ session.csrf }}">
-              <input type="hidden" name="revision" value="{{ item.revision }}">
-              <button class="danger">Remove from queue</button>
-            </form>
-          </details>
-          {% endif %}
-        </td>
-      </tr>
-    {% else %}
-      <tr><td colspan="5" class="muted empty">No submissions in the queue.</td></tr>
+      <li>
+        <label class="submission-check"><input type="checkbox" name="submission" value="{{ item.id }}:{{ item.revision }}"
+                                               aria-label="Select {{ item.metadata.title }}"></label>
+        <div>
+          <a href="{{ url_for('detail', identity=item.id) }}">{{ item.metadata.title }}</a>
+          <p class="small muted">{{ item.contributor }} · Revision {{ item.revision }}</p>
+        </div>
+        <div class="submission-status">
+          <span class="badge">{{ submission_actions[item.action] }}</span>
+          <span class="badge {{ item.status }}">{{ item.status|replace('_',' ') }}</span>
+        </div>
+      </li>
     {% endfor %}
-    </tbody>
-  </table>
+    </ul>
+  </form>
+  {% else %}
+  <p class="muted empty">No submissions match this filter.</p>
+  {% endif %}
 </section>
+{% if pages > 1 %}
+<nav class="actions" aria-label="Submission pages">
+  {% if page > 1 %}<a href="{{ url_for('index', action=view, page=page-1) }}">Previous</a>{% endif %}
+  <span>Page {{ page }} of {{ pages }}</span>
+  {% if page < pages %}<a href="{{ url_for('index', action=view, page=page+1) }}">Next</a>{% endif %}
+</nav>
+{% endif %}
 {% endblock %}

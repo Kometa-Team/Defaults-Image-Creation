@@ -68,16 +68,21 @@ def approved_member(store, item):
     if item['status'] != 'approved' or item['artifact'] != ('source' if deleting else 'poster.jpg'):
         raise Invalid('Current revision is not an approved JPEG')
     destination = destination_for(item)
-    if intent.get('proposed') or deleting:
-        from .guided import DEFINITION_REQUIRED, deletion_dependency
-        dependency = DEFINITION_REQUIRED if intent.get('proposed') else deletion_dependency(destination)
-        if dependency:
-            raise Invalid(dependency)
     approval = next((row for row in reversed(store.history(item['id']))
                      if row['revision'] == item['revision'] and row['decision'] == 'approved'), None)
     if (not approval or approval['binding'] != item['binding']
             or approval['actor'] == item['owner']):
         raise Invalid('Exact Maintainer approval is unavailable')
+    retirement = store.retirement(approval['sequence']) if deleting else None
+    if intent.get('proposed') or (deleting and retirement is None):
+        from .guided import DEFINITION_REQUIRED, deletion_dependency
+        dependency = DEFINITION_REQUIRED if intent.get('proposed') else deletion_dependency(destination)
+        if dependency:
+            if deleting:
+                from .catalog_retirement import plan as catalog_plan
+                if catalog_plan(destination):
+                    raise Invalid('Review catalog retirement on the submission before authorizing both changes.')
+            raise Invalid(dependency)
     try:
         size = regular(store.directory(item['id'], item['revision']), item['artifact']).stat().st_size
     except (OSError, ValueError):
@@ -98,6 +103,8 @@ def approved_member(store, item):
         if not previous or size != previous['size'] or item['artifact_hash'] != previous['sha256']:
             raise Invalid('The approved deletion target no longer matches its exact JPEG')
         member['action'] = 'delete'
+        if retirement is not None:
+            member['retirement'] = retirement
     return member
 
 
@@ -231,4 +238,13 @@ def preview(store, actor, selected=None, *, client=None):
                            baseline=dict(repository=REPOSITORY, branch=BRANCH, head=head),
                            members=eligible))
     plan = batch_plan(manifest, max_files=max_files, max_bytes=max_bytes, member_cost=member_cost)
+    if any(member.get('retirement') for member in eligible):
+        batches = []
+        for retirement in (False, True):
+            group = [member for member in eligible if bool(member.get('retirement')) == retirement]
+            grouped = sealed(dict(kind=manifest['kind'], baseline=manifest['baseline'], members=group))
+            batches.extend(batch_plan(grouped, max_files=max_files, max_bytes=max_bytes, member_cost=member_cost)['batches'])
+        plan.pop('sha256')
+        plan['batches'] = [dict(batch, sequence=index) for index, batch in enumerate(batches, start=1)]
+        plan = sealed(plan)
     return dict(plan=plan, excluded=excluded)

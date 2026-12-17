@@ -6,12 +6,14 @@ import json
 from .common import BulkError, fingerprint
 from .config import CATEGORIES, select_categories
 from .definitions import load_definitions
+from .retirement import is_retired, read_retirements
 
 
 CATALOG = Path(__file__).resolve().parent / "catalog"
 
 
-def load_catalog(categories=(), *, posters=()):
+def load_catalog(categories=(), *, posters=(), include_retired=False):
+    retirements = {} if include_retired else read_retirements()
     selected = select_categories(categories)
     identities = None
     if posters:
@@ -28,6 +30,8 @@ def load_catalog(categories=(), *, posters=()):
             item = index["posters"].get(identity)
             if item is None:
                 raise BulkError("invalid_selection", "Unknown poster identity")
+            if item["definition"] in retirements:
+                raise BulkError("retired_poster", "The requested poster or a required dependency has been retired")
             visited.add(identity)
             identities.add(item["definition"])
             needed_categories.add(item["category"])
@@ -48,4 +52,5 @@ def load_catalog(categories=(), *, posters=()):
     if "Overlays" in selected and not any(value.casefold() == "all" for value in categories):
         raise BulkError("overlay_not_implemented", "Overlay production is deferred to Package D")
     paths = [CATALOG / (category.lower() + ".yml") for category in CATEGORIES if category in selected and category != "Overlays"]
-    return load_definitions(paths, profiles_path=CATALOG / "profiles.yml", identities=identities)
+    definitions = load_definitions(paths, profiles_path=CATALOG / "profiles.yml", identities=identities)
+    return tuple(item for item in definitions if not is_retired(item.data, retirements))

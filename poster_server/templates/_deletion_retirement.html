@@ -3,12 +3,19 @@
   {% if retirement.unavailable %}
   <strong>Catalog check unavailable</strong>
   <p>A Studio Maintainer can review this request. Publication can proceed once Studio can verify the catalog and generator references.</p>
+  {% elif catalog %}
+  <strong>Catalog retirement included</strong>
+  <p>After approval and publication authorization, Studio drafts the catalog removal first. Once that PR merges and Studio verifies it, Studio drafts the artwork removal.</p>
+  <details>
+    <summary>Catalog entry</summary>
+    <p><code>{{ catalog.id }}</code></p>
+  </details>
   {% else %}
   <strong>Catalog change needed before publication</strong>
   {% if g.user.role == 'maintainer' %}
   <p>Retire or update the references below in a DIC pull request so the generator stops recreating this image. After that PR merges, update Poster Studio, then publish the approved removal from Publication.</p>
   {% else %}
-  <p>You can request removal now. A Maintainer will need to update the catalog first so the generator stops recreating this image.</p>
+  <p>You can request removal now. This entry has catalog dependencies that the Studio Maintainer will handle before publication.</p>
   {% endif %}
   <details>
     <summary>View catalog references</summary>

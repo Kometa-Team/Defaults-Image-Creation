@@ -1,8 +1,15 @@
 {% extends 'base.html' %}{% block content %}{% set intent = intent|default({}) %}<a class="back" href="{{ url_for('index') }}">← All submissions</a><div class="heading"><div><p class="eyebrow">{{ intent.action|default(item.request.kind) }} / REVISION {{ item.revision }}</p><h1>{{ item.request.title }}</h1><p class="muted">By {{ item.contributor }} · {{ item.request.template }}</p></div><span class="badge {{ item.status }}">{{ item.status|replace('_',' ') }}</span></div>{% if receipt %}
 <p class="notice">
+  {% if receipt.state == 'publishing' and receipt.catalog_pr and not receipt.pr %}
+  Waiting for the catalog merge before drafting artwork removal
+  {% else %}
   {{ {'queued':'Queued for publication','publishing':'Creating or recovering a draft PR',
        'pr_open':'Awaiting GitHub review and merge','published':'Verified on Default-Images master',
        'needs_attention':'Publication needs attention'}.get(receipt.state, receipt.state) }}
+  {% endif %}
+  {% if receipt.catalog_pr %}
+  <a href="https://github.com/Kometa-Team/Defaults-Image-Creation/pull/{{ receipt.catalog_pr }}">Catalog PR #{{ receipt.catalog_pr }}</a>
+  {% endif %}
   {% if receipt.pr %}<a href="https://github.com/Kometa-Team/Default-Images/pull/{{ receipt.pr }}">GitHub PR #{{ receipt.pr }}</a>{% endif %}
   {% if receipt.verified_head %}<code>{{ receipt.verified_head }}</code>{% endif %}
   {% if receipt.error and receipt.state != 'published' %}{{ receipt.error }}{% endif %}
@@ -10,6 +17,9 @@
 {% endif %}
 {% if dependency %}<p class="notice">{{ dependency }}</p>{% endif %}
 {% include '_deletion_retirement.html' %}
+{% if catalog and not receipt and item.status == 'approved' and g.user.role == 'maintainer' and item.owner != g.user.id %}
+<p><a href="{{ url_for('destination_review', identity=item.id) }}">Review catalog retirement</a></p>
+{% endif %}
 {% if intent.reference %}
 <p class="notice">Separate poster at <code>{{ intent.destination }}</code>. The published <code>{{ intent.reference.path }}</code> stays in place.</p>
 {% elif intent.filename_action == 'keep' %}

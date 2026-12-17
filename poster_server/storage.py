@@ -67,6 +67,14 @@ class Store:
                 BEGIN SELECT RAISE(ABORT,'immutable replacement approval'); END;
             CREATE TRIGGER IF NOT EXISTS replacement_no_delete BEFORE DELETE ON poster_replacements
                 BEGIN SELECT RAISE(ABORT,'immutable replacement approval'); END;
+            CREATE TABLE IF NOT EXISTS poster_retirement_approvals (
+                approval INTEGER PRIMARY KEY REFERENCES history(sequence), selection TEXT NOT NULL);
+            CREATE TRIGGER IF NOT EXISTS retirement_approval_no_update BEFORE UPDATE ON poster_retirement_approvals
+                BEGIN SELECT RAISE(ABORT,'immutable catalog retirement approval'); END;
+            CREATE TRIGGER IF NOT EXISTS retirement_approval_no_delete BEFORE DELETE ON poster_retirement_approvals
+                BEGIN SELECT RAISE(ABORT,'immutable catalog retirement approval'); END;
+            CREATE TABLE IF NOT EXISTS poster_catalog_receipts (
+                batch TEXT PRIMARY KEY REFERENCES poster_batches(id), pr INTEGER NOT NULL, head TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS login_attempts(identity TEXT NOT NULL, created REAL NOT NULL);
         CREATE TABLE IF NOT EXISTS poster_batches (
             id TEXT PRIMARY KEY, actor INTEGER NOT NULL, approval TEXT NOT NULL,
@@ -366,35 +374,43 @@ class Store:
         return identity
 
     def withdraw(self, identity, user, revision):
+        self.withdraw_selected(user, [(identity, revision)])
+
+    def withdraw_selected(self, user, selections):
         with self.db() as db:
             self.recover(db)
-            row = db.execute('''SELECT s.owner,r.* FROM submissions s
-                JOIN revisions r ON r.id=s.id AND r.revision=s.revision WHERE s.id=?''', (identity,)).fetchone()
-            if row is None or (row['owner'] != user['id'] and user['role'] != 'maintainer'):
-                raise Invalid('Submission not found')
-            if row['revision'] != revision:
-                raise Invalid('The revision changed. Review the current submission before removing it.')
-            if row['status'] == 'withdrawn':
-                return
-            if row['status'] == 'processing' or db.execute('''
-                    SELECT 1 FROM poster_batch_members WHERE submission=?
-                ''', (identity,)).fetchone():
-                raise Invalid('This revision is being processed or belongs to a publication batch')
-            binding = fingerprint(dict(id=identity,revision=revision,request=json.loads(row['request']),
-                source_hash=row['source_hash'],artifact_hash=row['artifact_hash'],
-                report=json.loads(row['report']) if row['report'] else {}))
-            now = time.time()
-            db.execute("UPDATE revisions SET status='withdrawn',updated=? WHERE id=? AND revision=?",
-                       (now,identity,revision))
-            db.execute('''INSERT INTO history(id,revision,actor,decision,reason,binding,created)
-                VALUES(?,?,?,'withdrawn','Removed from Submissions',?,?)''',
-                       (identity,revision,user['id'],binding,now))
+            for identity, revision in selections:
+                self._withdraw(db, identity, user, revision)
+
+    def _withdraw(self, db, identity, user, revision):
+        row = db.execute('''SELECT s.owner,r.* FROM submissions s
+            JOIN revisions r ON r.id=s.id AND r.revision=s.revision WHERE s.id=?''', (identity,)).fetchone()
+        if row is None or (row['owner'] != user['id'] and user['role'] != 'maintainer'):
+            raise Invalid('Submission not found')
+        if row['revision'] != revision:
+            raise Invalid('The revision changed. Review the current submission before removing it.')
+        if row['status'] == 'withdrawn':
+            return
+        if row['status'] == 'processing' or db.execute('''
+                SELECT 1 FROM poster_batch_members WHERE submission=?
+            ''', (identity,)).fetchone():
+            raise Invalid('This revision is being processed or belongs to a publication batch')
+        binding = fingerprint(dict(id=identity,revision=revision,request=json.loads(row['request']),
+            source_hash=row['source_hash'],artifact_hash=row['artifact_hash'],
+            report=json.loads(row['report']) if row['report'] else {}))
+        now = time.time()
+        db.execute("UPDATE revisions SET status='withdrawn',updated=? WHERE id=? AND revision=?",
+                   (now,identity,revision))
+        db.execute('''INSERT INTO history(id,revision,actor,decision,reason,binding,created)
+            VALUES(?,?,?,'withdrawn','Removed from Submissions',?,?)''',
+                   (identity,revision,user['id'],binding,now))
 
     def publication_receipt(self, identity, revision):
         with self.db() as db:
             return db.execute("""
-                SELECT m.state,m.verified_head,b.pr,b.error
+                SELECT m.state,m.verified_head,b.pr,b.error,c.pr AS catalog_pr
                 FROM poster_batch_members m JOIN poster_batches b ON b.id=m.batch
+                LEFT JOIN poster_catalog_receipts c ON c.batch=b.id
                 WHERE m.submission=? AND m.revision=? ORDER BY b.created DESC LIMIT 1
             """,(identity,revision)).fetchone()
 
@@ -422,7 +438,7 @@ class Store:
                 db.execute("UPDATE revisions SET status='failed',report=?,updated=? WHERE id=? AND revision=? AND status='processing'",
                     (json.dumps(report),time.time(),identity,revision))
 
-    def decide(self, identity, user, decision, revision, binding, reason='', *, replacement=None):
+    def decide(self, identity, user, decision, revision, binding, reason='', *, replacement=None, retirement=None):
         item = self.inspect(identity)
         if revision != item['revision'] or not re.fullmatch('[0-9a-f]{64}',binding) or not hmac.compare_digest(binding,item['binding']):
             raise Invalid('Revision changed; refresh and inspect the current preview')
@@ -431,7 +447,8 @@ class Store:
                 raise Invalid('Only the contributor can submit a validated preview')
             status = 'ready_for_review'
         elif decision in {'approved','rejected','changes_requested'}:
-            if user['role'] != 'maintainer' or user['id'] == item['owner'] or item['status'] != 'ready_for_review':
+            revisiting = decision == 'approved' and retirement and item['status'] == 'approved'
+            if user['role'] != 'maintainer' or user['id'] == item['owner'] or (item['status'] != 'ready_for_review' and not revisiting):
                 raise Invalid('A separate maintainer must review the submitted revision')
             if decision != 'approved' and not reason.strip():
                 raise Invalid('A reason is required')
@@ -445,6 +462,10 @@ class Store:
             current = db.execute('SELECT revision FROM submissions WHERE id=?',(identity,)).fetchone()[0]
             if current != revision or row['status'] != item['status']:
                 raise Invalid('Submission changed during review; refresh')
+            if item['status'] == 'approved' and db.execute(
+                'SELECT 1 FROM poster_batch_members WHERE submission=? AND revision=?', (identity, revision)
+            ).fetchone():
+                raise Invalid('This revision already belongs to a publication batch')
             db.execute('UPDATE revisions SET status=?,updated=? WHERE id=? AND revision=?',(status,time.time(),identity,revision))
             approval = db.execute('INSERT INTO history(id,revision,actor,decision,reason,binding,created) VALUES(?,?,?,?,?,?,?)',
                                   (identity,revision,user['id'],status,reason.strip(),binding,time.time()))
@@ -453,7 +474,17 @@ class Store:
                     raise Invalid('Replacement requires a Default poster approval')
                 db.execute('INSERT INTO poster_replacements VALUES(?,?,?,?)',
                            (identity,revision,approval.lastrowid,json.dumps(replacement,sort_keys=True)))
+            if retirement is not None:
+                if decision != 'approved' or not replacement or item['request'].get('guided', {}).get('action') != 'delete':
+                    raise Invalid('Catalog retirement requires approval of the exact artwork removal')
+                db.execute('INSERT INTO poster_retirement_approvals VALUES(?,?)',
+                           (approval.lastrowid, json.dumps(retirement, sort_keys=True)))
         return status
+
+    def retirement(self, approval):
+        with self.db() as db:
+            row = db.execute('SELECT selection FROM poster_retirement_approvals WHERE approval=?', (approval,)).fetchone()
+        return json.loads(row['selection']) if row else None
 
     def replacement(self, identity, revision, approval):
         with self.db() as db:

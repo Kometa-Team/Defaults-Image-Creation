@@ -17,6 +17,7 @@ from create_defaults.bulk.definitions import Definition, merge
 from create_defaults.bulk.generators import GENERATORS
 from create_defaults.bulk.planner import Planner
 from create_defaults.bulk.remote import GitHubError, ReadOnlyGitHub
+from create_defaults.bulk.retirement import is_retired, read_retirements
 
 from .publication_plan import BRANCH, REPOSITORY, collision_key, destinations
 from .storage import Invalid
@@ -251,14 +252,16 @@ class CatalogMetadataLoader(getattr(yaml,'CSafeLoader',SafeLoader)):
 CatalogMetadataLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG,_mapping)
 
 
-def catalog_records():
-    def read(name):
-        return yaml.load((CATALOG/name).read_text(encoding='utf-8-sig'),Loader=CatalogMetadataLoader)
+def catalog_records(read=None):
+    if read is None:
+        read = lambda name: (CATALOG/name).read_bytes()
+    def load(name):
+        return yaml.load(read(name), Loader=CatalogMetadataLoader)
 
-    profiles = read('profiles.yml')['profiles']
+    profiles = load('profiles.yml')['profiles']
     for category in DIC_CATEGORIES:
         if category != 'Overlays':
-            document = read(category.lower()+'.yml')
+            document = load(category.lower()+'.yml')
             if document['schema_version'] != 1 or document['category'] != category:
                 raise Invalid('Unexpected DIC catalog metadata')
             for raw in document['definitions']:
@@ -268,6 +271,11 @@ def catalog_records():
 
 @lru_cache(maxsize=1)
 def artwork_references():
+    retired = read_retirements()
+    return references_for(row for row in catalog_records() if not is_retired(row, retired))
+
+
+def references_for(records):
     references = {}
 
     def record(data, label):
@@ -283,7 +291,7 @@ def artwork_references():
                     references.setdefault(collision_key(path), set()).add(label)
 
     generators = []
-    for data in catalog_records():
+    for data in records:
         record(data,'catalog definition '+data['id'])
         if data['generator'] is not None:
             generators.append(Definition.create(data))

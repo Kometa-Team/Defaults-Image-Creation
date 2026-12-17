@@ -240,6 +240,27 @@ function initializeStudioPage() {
         signal.addEventListener('abort', () => window.clearInterval(timer), {once: true});
     }
 
+    for (const form of document.querySelectorAll('[data-submission-select]')) {
+        const boxes = [...form.querySelectorAll('input[name="submission"]')];
+        const selectAll = form.querySelector('[data-select-all] input');
+        const count = form.querySelector('[data-submission-count]');
+        const actions = form.querySelectorAll('button[name="operation"]');
+        function update() {
+            const selected = boxes.filter(box => box.checked).length;
+            selectAll.checked = selected === boxes.length;
+            selectAll.indeterminate = selected > 0 && selected < boxes.length;
+            count.textContent = selected + ' selected';
+            for (const button of actions) button.disabled = selected === 0;
+        }
+        selectAll.closest('label').hidden = false;
+        selectAll.addEventListener('change', () => {
+            for (const box of boxes) box.checked = selectAll.checked;
+            update();
+        });
+        for (const box of boxes) box.addEventListener('change', update);
+        update();
+    }
+
     for (const result of document.querySelectorAll('[data-clear-delete-selection]')) {
         try { sessionStorage.removeItem(result.dataset.clearDeleteSelection); } catch { /* Current-page selection works without storage. */ }
     }
