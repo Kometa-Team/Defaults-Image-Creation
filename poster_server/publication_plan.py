@@ -10,6 +10,7 @@ from create_defaults.bulk.common import BulkError, path_key, relative_path
 from create_defaults.bulk.library_publication import batch_plan
 from create_defaults.bulk.library_sources import sealed
 from create_defaults.bulk.remote import GitHubError, ReadOnlyGitHub
+from create_defaults.bulk.retirement import RETIREMENT_DIRECTORIES
 from create_defaults.regular_files import regular
 
 from .adapters import fingerprint
@@ -17,14 +18,14 @@ from .storage import Invalid
 
 REPOSITORY = 'Kometa-Team/Default-Images'
 BRANCH = 'master'
-DIRECTORIES = {'genre', 'playlist'}
+DIRECTORIES = RETIREMENT_DIRECTORIES
 MAX_FILES = 90
 MAX_BYTES = 64 * 1024**2
 MAX_ARTIFACT_BYTES = 12 * 1024**2
 
 
 def collision_key(path):
-    return path_key(str(PurePosixPath(path).with_suffix('')))
+    return str(PurePosixPath(path_key(path)).with_suffix(''))
 
 
 def limits():
@@ -59,6 +60,8 @@ def destination_for(item):
     parts = PurePosixPath(destination).parts
     if len(parts) != 2 or parts[0] not in DIRECTORIES or not parts[1].endswith('.jpg'):
         raise Invalid('No eligible English catalog destination')
+    if intent.get('category', parts[0]) != parts[0]:
+        raise Invalid('The approved artwork belongs to a different category')
     return destination
 
 
@@ -131,10 +134,10 @@ def path_access(members):
     return paths, writes
 
 
-def destinations(github, paths):
+def destinations(github, paths, *, tree_cache=None):
     folders = {PurePosixPath(path).parent.parts for path in paths}
     head, tree = github.head(BRANCH)
-    inventories = {}
+    inventories = {} if tree_cache is None else tree_cache
 
     def entries(tree):
         if tree not in inventories:
@@ -142,6 +145,8 @@ def destinations(github, paths):
             if inventory.get('truncated') is not False:
                 raise GitHubError('Incomplete destination inventory')
             inventories[tree] = inventory['tree']
+            if tree_cache is not None and len(inventories) > 32:
+                inventories.pop(next(iter(inventories)))
         return inventories[tree]
 
     occupied = {}

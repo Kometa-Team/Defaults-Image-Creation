@@ -24,7 +24,7 @@
 <div class="split">
   <section class="panel">
     <h2>{{ policy.name }} criteria</h2>
-    <p>{{ policy.criteria }}</p>
+    <p>{{ policy.criteria|default('Use a transparent PNG logo. Studio uses the catalog layout and typography.') }}</p>
     {% if action == 'add' %}<p>A new collection or playlist needs a Kometa definition and DIC catalog mapping before publication.</p>{% endif %}
     {% if action == 'delete' %}<p>Check the exact JPEG and explain why it should be removed. An active DIC catalog or generator reference blocks publication.</p>{% endif %}
     <figure>
@@ -57,9 +57,11 @@
       {% if action == 'delete' %}
       <label>Reason for deletion<textarea name="reason" required maxlength="1000" rows="4"></textarea></label>
       {% else %}
+      {% set catalog_logo_allowed = action == 'add' and not proposing and category not in ('genre', 'playlist') %}
       <label>Transparent PNG logo
-        <input type="file" name="source" accept="image/png"{% if not correcting %} required{% endif %}>
-        {% if correcting %}<small>Leave blank to keep the logo in this revision.</small>{% endif %}
+        <input type="file" name="source" accept="image/png"{% if not correcting and not catalog_logo_allowed %} required{% endif %}>
+        {% if correcting %}<small>Leave blank to keep the logo in this revision.</small>
+        {% elif catalog_logo_allowed %}<small>Leave blank to use the catalog or published logo when available.</small>{% endif %}
       </label>
       {% if category == 'playlist' %}
       <label>Background color (optional)<input name="background" placeholder="#123456" pattern="#[0-9a-fA-F]{6}" maxlength="7" value="{{ prior_request.guided.background|default('') if correcting and prior_request.guided is defined else '' }}">

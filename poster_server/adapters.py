@@ -6,9 +6,10 @@ import sys
 from tempfile import TemporaryDirectory
 
 from create_defaults.bulk.common import canonical, confined, sha256
+from create_defaults.bulk.retirement import RETIREMENT_CATEGORIES
 
 ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_CATEGORIES = ('Genre', 'Playlist')
+DEFAULT_CATEGORIES = RETIREMENT_CATEGORIES
 
 
 def people_module():
@@ -65,8 +66,8 @@ def template_matches(request, selected):
         return False
     guided = request.get('guided', {})
     if 'companions' in guided:
-        from .artwork import identity
-        if guided.get('artwork_identity') != identity():
+        from .artwork import matches_identity
+        if not matches_identity(guided.get('artwork_identity'), guided.get('category')):
             return False
     frame = guided.get('genre_frame')
     if frame:
@@ -84,7 +85,9 @@ def template_matches(request, selected):
     old_code = original.get('application', {})
     new_code = selected.get('application', {})
     previous_adapter = 'e34c30566a3e9b533582b5385bc5ab90f1a72ca780c639adbcb7a6554276fe1b'
-    compatible = ((old_code.get('adapters.py') in legacy_adapters and not guided)
+    categories_adapter = '3e42664bfc2b961c381d877061750d647e6f60ee83b8e8c5a5fd0eb22da0d171'
+    compatible = (old_code.get('adapters.py') == categories_adapter
+                  or (old_code.get('adapters.py') in legacy_adapters and not guided)
                   or (old_code.get('adapters.py') == previous_adapter and not guided.get('genre_frame'))
                   or (old_code.get('adapters.py') == '279e8c820fe885ab7368da3a66cf55260a77cb5bd998f82f209aad55f64d9bf8'
                       and 'companions' not in guided))

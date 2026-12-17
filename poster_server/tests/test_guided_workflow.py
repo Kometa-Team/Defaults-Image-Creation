@@ -691,8 +691,25 @@ def test_gallery_keeps_snapshot_during_rate_limit_and_recovers(studio, monkeypat
         assert head.call_count == 1
 
     clock += 60
-    refreshed = studio.author.get(genre, base_url=ORIGIN)
-    assert refreshed.status_code == 200 and remote.default_files[ACTION].encode() in refreshed.data
+    # A real Git tree's identity changes when its contents change.
+    from test_publisher import GENRE, ROOT
+    new_root, new_genre = 'a' * 40, '9' * 40
+    original_tree = remote.tree
+
+    def tree(sha):
+        if sha == new_genre:
+            return original_tree(GENRE)
+        assert sha == new_root
+        result = original_tree(ROOT)
+        for entry in result['tree']:
+            if entry['path'] == 'genre':
+                entry['sha'] = new_genre
+        return result
+
+    with patch.object(remote, 'head', return_value=(MERGE, new_root)), patch.object(remote, 'tree', side_effect=tree) as fetch:
+        refreshed = studio.author.get(genre, base_url=ORIGIN)
+        assert refreshed.status_code == 200 and remote.default_files[ACTION].encode() in refreshed.data
+        assert {call.args[0] for call in fetch.call_args_list} == {new_root, new_genre}
 
 
 def test_custom_playlist_caption_previews_separate_artwork_and_checks_translation(studio, monkeypatch):
@@ -1101,6 +1118,118 @@ def test_owner_can_withdraw_a_deletion_from_detail(studio):
                                 data=dict(csrf=field(detail, 'csrf'), revision=field(detail, 'revision')))
     assert result.status_code == 302 and studio.store.item(identity)['status'] == 'withdrawn'
     assert RETIRED in studio.remote.default_files and studio.remote.pr_writes == 0
+
+
+@pytest.mark.parametrize(('category', 'base', 'stem'), [
+    ('franchise', 'franchise/Reacher.jpg', 'Reacher'),
+    ('universe', 'universe/avp.jpg', 'avp'),
+    ('seasonal', 'seasonal/aapi.jpg', 'APAC month'),
+    ('studio', 'studio/101 Studios.jpg', '101 Studios'),
+])
+def test_extended_category_supports_add_modify_and_delete(studio, category, base, stem, monkeypatch):
+    from create_defaults.bulk.retirement import parse_retirements
+    from poster_server import catalog_retirement, caption_policy
+
+    monkeypatch.setattr(caption_policy, 'synced_names', dict)
+    studio.remote.put(base, image_bytes('JPEG', 'green'))
+    label = guided.CATEGORIES[category]['name']
+    key = next(key for key, (_, path) in guided.catalog_targets(category).items() if path == base)
+    for action in ('add', 'replace', 'delete'):
+        gallery = studio.author.get(f'/posters/new?action={action}&category={category}', base_url=ORIGIN)
+        assert gallery.status_code == 200
+        assert f'/posters/published/{category}/'.encode() in gallery.data
+    example = studio.author.get(f'/posters/examples/{category}.jpg', base_url=ORIGIN)
+    assert example.status_code == 302 and example.location.endswith(studio.remote.default_files[base] + '.jpg')
+
+    add_url = '/posters/new?' + urlencode(dict(action='add', category=category, base=base))
+    add_page = studio.author.get(add_url, base_url=ORIGIN)
+    color = field(add_page, 'background')
+    assert color not in guided.catalog_backgrounds()
+    draft = studio.author.post(add_url, base_url=ORIGIN, data=dict(
+        csrf=field(add_page, 'csrf'), selection=field(add_page, 'selection'),
+        caption='Studio Category Trial', background=color, source=logo()))
+    assert draft.status_code == 302, draft.text
+    added = studio.store.item(draft.location.rsplit('/', 1)[1])
+    assert added['request']['guided']['destination'] == f'{category}/Studio Category Trial.jpg'
+
+    if category == 'seasonal':
+        current_logo = companion_paths(base, logo_stem=stem)['logo']
+        studio.remote.put(current_logo, logo(padding=32)[0].getvalue())
+    modified = studio.create('replace', category, key, background='#26354A', source=logo())
+    assert modified.status_code == 302, modified.text
+    identity = studio.submit(modified.location, render=True)
+    approval = studio.reviewer.get(modified.location + '/destination', base_url=ORIGIN)
+    assert studio.decision(modified.location, page=approval).status_code == 302
+    publication = studio.plan(identity)
+    expected_paths = companion_paths(base, logo_stem=stem)
+    assert publication.status_code == 200
+    for path in (base, *expected_paths.values()):
+        assert path.encode() in publication.data
+    if category == 'seasonal':
+        studio.confirm(publication)
+        studio.draft_and_restart()
+        assert studio.remote.files.keys() == {base, *expected_paths.values()}
+
+    delete_url = f'/posters/delete/{category}/selection'
+    selection = dict(csrf=field(gallery, 'csrf'), target=studio.remote.default_files[base] + ':' + base)
+    review = studio.author.post(delete_url, base_url=ORIGIN, data=dict(selection, step='review'))
+    assert review.status_code == 200 and b'Request poster removal' in review.data
+    delete = studio.author.post(delete_url, base_url=ORIGIN,
+                               data=dict(selection, step='submit', reason='Retire this entry.'))
+    assert delete.status_code == 201, delete.text
+    detail = re.search(rb'href="(/posters/submissions/[a-f0-9]{32})"', delete.data)[1].decode()
+    deletion_review = studio.reviewer.get(detail + '/destination', base_url=ORIGIN)
+    assert b'Approve catalog retirement and artwork removal' in deletion_review.data
+    assert studio.decision(detail, page=deletion_review).status_code == 302
+    retirement = catalog_retirement.plan(base)
+    entry = dict(path=base, fingerprint=retirement['fingerprint'])
+    ledger = json.dumps({'version': 1, 'posters': {key: entry}})
+    assert parse_retirements(ledger)[key] == entry
+
+    queue = studio.reviewer.get(f'/posters/?category={category}', base_url=ORIGIN)
+    for action in ('Add', 'Modify', 'Delete'):
+        assert f'{action} · {label}'.encode() in queue.data
+
+
+def test_new_catalog_add_reuses_the_published_seasonal_logo(studio):
+    path = 'seasonal/aapi.jpg'
+    published_logo = 'seasonal/logos/APAC month.png'
+    studio.remote.put(published_logo, logo()[0].getvalue())
+    key = next(key for key, (_, dest) in guided.catalog_targets('seasonal').items() if dest == path)
+    draft = studio.create('add', 'seasonal', key)
+    assert draft.status_code == 302, draft.text
+    item = studio.store.item(draft.location.rsplit('/', 1)[1])
+    intent = item['request']['guided']
+    assert intent['destination'] == path and intent['logo_source'] == 'published'
+    assert intent['reuse_companions'] and intent['companions']['logo'] == studio.remote.default_files[published_logo]
+
+
+def test_seasonal_modify_preserves_companions_shared_by_christmas_posters(studio):
+    path = 'seasonal/christmas_cartoons.jpg'
+    studio.remote.put(path, image_bytes('JPEG', 'green'))
+    key = next(key for key, (_, dest) in guided.catalog_targets('seasonal').items() if dest == path)
+    modified = studio.create('replace', 'seasonal', key, source=logo())
+    assert modified.status_code == 302, modified.text
+    item = studio.store.item(modified.location.rsplit('/', 1)[1])
+    intent = item['request']['guided']
+    assert intent['shared_catalog_logo'] is True and 'companions' not in intent
+    assert studio.submit(modified.location, render=True) == item['id']
+
+
+def test_previous_genre_and_playlist_artwork_fingerprints_remain_valid():
+    from poster_server.adapters import template
+    from poster_server.artwork import identity
+
+    for category, path in (('genre', ACTION), ('playlist', PLAYLIST)):
+        key = next(key for key, (_, destination) in guided.catalog_targets(category).items() if destination == path)
+        current = template('default', key)
+        prior = dict(current, application=dict(current['application'],
+                     **{'adapters.py': '3e42664bfc2b961c381d877061750d647e6f60ee83b8e8c5a5fd0eb22da0d171'}))
+        prior_artwork = dict(identity(), studio='ba028b799b63a6cc501b5164ebef7cad4a0507b3326ef4cfa2256383c0083544')
+        saved = dict(template_snapshot=prior, template_hash=fingerprint(prior),
+                     guided=dict(category=category, companions={}, artwork_identity=prior_artwork))
+        assert template_matches(saved, current)
+        assert not template_matches(saved, dict(current, key='different'))
 
 
 def test_bulk_delete_gallery_submits_exact_independent_requests(studio):

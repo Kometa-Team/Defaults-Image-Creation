@@ -506,8 +506,8 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             caption = unicodedata.normalize('NFC', request.form.get('caption', '').strip().upper())
             if not caption:
                 raise Invalid('Enter an English caption for the new poster.')
-            if category == 'genre':
-                path = guided.new_genre_path(caption, base)
+            if category != 'playlist':
+                path = guided.caption_path(category, caption, base)
                 title = caption
             else:
                 title = request.form.get('playlist_name', '').strip()
@@ -522,6 +522,8 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
 
         caption_choice = request.form.get('caption', '')
         caption = unicodedata.normalize('NFC', caption_choice.strip().upper())
+        if proposing and category not in {'genre', 'playlist'}:
+            caption = unicodedata.normalize('NFC', title.upper())
         custom_playlist = category == 'playlist' and caption_choice == 'other'
         if action == 'replace' and category == 'playlist':
             _, original, _ = guided.replacement_defaults(category, selection)
@@ -562,7 +564,7 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             elif custom_playlist:
                 changed_caption = True
                 filename_action = 'new'
-            else:
+            elif category == 'playlist':
                 filename_action = request.form.get('filename_action', '')
                 changed_caption = caption and caption != catalog_caption
                 if changed_caption and filename_action not in {'keep', 'new'}:
@@ -572,6 +574,11 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                     raise Invalid('Change the caption before choosing a separate filename.')
                 if new_filename and filename_action != 'new':
                     raise Invalid('Choose a separate poster before entering a new filename.')
+            else:
+                if request.form.get('filename_action', '') not in {'', 'keep'} or request.form.get('new_filename'):
+                    raise Invalid('This category uses the original catalog filename.')
+                filename_action = 'keep'
+                changed_caption = bool(caption)
             if filename_action == 'new':
                 if category == 'genre':
                     destination = guided.new_genre_path(caption, path)
@@ -592,12 +599,15 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             details['reason'] = reason
             identity = store.create_deletion(g.user,details,image_from(observed),previous)
         else:
+            mapped = not details['proposed']
+            catalog_add = action == 'add' and mapped and category not in {'genre', 'playlist'}
             upload, details['background'] = guided.render_inputs(
                 action, category, request.files, request.form.get('background', ''),
-                based_on_published=base is not None, reuse_source=correcting,
+                based_on_published=base is not None, reuse_source=correcting or catalog_add,
             )
             metadata = dict(kind='default',template=selection,title=title,caption=caption)
             keep_logo = upload is None and correcting and not reset
+            logo_stem, shared_logo = guided.mapped_logo(category, selection) if mapped else (None, False)
             try:
                 with ExitStack() as sources:
                     if keep_logo:
@@ -618,13 +628,12 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                             raise Invalid('The catalog logo is unavailable. Upload a transparent PNG instead.')
                         upload = FileStorage(sources.enter_context(logo.open('rb')), filename=logo.name)
                         details['logo_source'] = 'catalog'
-                    paths = companion_paths(details['destination'])
-                    details['companions'] = companion_blobs(paths)
-                    original_paths = companion_paths(path)
-                    details['reuse_companions'] = bool(details.get('logo_source') in {'catalog', 'published'}
-                                                       and paths == original_paths)
-                    if details['reuse_companions']:
-                        published_logo = details['companions']['logo']
+                    paths = companion_paths(details['destination'], logo_stem=logo_stem)
+                    original_paths = companion_paths(path, logo_stem=logo_stem)
+                    reuse = bool(details.get('logo_source') in {'catalog', 'published'} and paths == original_paths)
+                    companions = companion_blobs(paths) if not shared_logo or reuse else {}
+                    if reuse:
+                        published_logo = companions['logo']
                         if keep_logo:
                             from create_people_posters.github_inventory_core import blob_sha
                             if ((published_logo and published_logo != blob_sha(raw))
@@ -634,10 +643,17 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                             data = companion_image(published_logo, paths['logo'])
                             upload = FileStorage(BytesIO(data), filename='published-logo.png')
                             details['logo_source'] = 'published'
-                    if details['previous'] is None and any(details['companions'].values()):
-                        if category != 'playlist' or not details['reuse_companions']:
-                            raise Invalid('A logo or overlay already exists for this filename. Choose a different destination or replace the existing artwork.')
-                    details['artwork_identity'] = artwork_identity()
+                    if shared_logo:
+                        details['shared_catalog_logo'] = True
+                    else:
+                        if details['previous'] is None and any(companions.values()):
+                            if (category != 'playlist' and not catalog_add) or not reuse:
+                                raise Invalid('A logo or overlay already exists for this filename. Choose a different destination or replace the existing artwork.')
+                        details['companions'] = companions
+                        details['reuse_companions'] = reuse
+                        if logo_stem:
+                            details['companion_logo_stem'] = logo_stem
+                        details['artwork_identity'] = artwork_identity()
                     if (category == 'genre' and not details.get('logo_source')
                             and (not keep_logo or prior_intent.get('genre_frame'))):
                         # Saved logos from before frame support may already include the bezel.
@@ -684,7 +700,7 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             saved_color = intent.get('background') if correcting else None
             color = (saved_color if saved_color and saved_color not in occupied
                      else guided.nearby_background(saved_color or color, occupied | {color}))
-            if category == 'genre':
+            if category == 'genre' or (category != 'playlist' and not caption):
                 caption = guided.genre_caption(base)
             return render_template('add_from_poster.html', category=category, selected=selected, previous=previous,
                                    query=query, page=requested_page, page_size=page_size, correcting=correcting,
@@ -701,6 +717,7 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             if category == 'genre':
                 caption = guided.genre_caption(selected['path'])
             original_caption = unicodedata.normalize('NFC', caption.strip().upper())
+            _, shared_logo = guided.mapped_logo(category, key)
             caption = original_caption
             filename_action, new_filename = '', ''
             correcting = (prior_request.get('template') == key
@@ -719,7 +736,7 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                                    original_caption=original_caption, filename_action=filename_action,
                                    new_filename=new_filename,
                                    playlist_base=guided.playlist_base_name(selected['path'], original_caption) if category == 'playlist' else None,
-                                   correcting=correcting, revision=revision, reset=reset,
+                                   correcting=correcting, revision=revision, reset=reset, shared_logo=shared_logo,
                                    catalog_logo=(not correcting or reset) and guided.catalog_logo(category, key) is not None)
         matches = [item for item in inventory
                    if query.casefold() in (item['label'] + ' ' + item['path']).casefold()]
@@ -826,13 +843,20 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
     @app.get('/examples/<category>.jpg')
     def example(category):
         from . import guided
+        from .publication_plan import collision_key
         from .replacement import published_example
 
         if not authority or category not in guided.CATEGORIES:
             abort(404)
         policy = guided.CATEGORIES[category]
-        raw = published_example(policy['blob'], policy['example'])
-        return send_file(BytesIO(raw),mimetype='image/jpeg',conditional=False,etag=False)
+        if 'blob' in policy:
+            raw = published_example(policy['blob'], policy['example'])
+            return send_file(BytesIO(raw), mimetype='image/jpeg', conditional=False, etag=False)
+        _, entries = guided.gallery_snapshot(refresh=False)
+        entry = entries.get(collision_key(policy['example']))
+        if not entry or entry['path'] != policy['example']:
+            abort(404)
+        return redirect(url_for('replacement_thumbnail', category=category, blob=entry['blob']))
 
     @app.get('/submissions/<identity>')
     def detail(identity):
@@ -930,7 +954,8 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         if 'companions' in intent:
             from .artwork import paths
             from .replacement import companion_blobs
-            if companion_blobs(paths(intent['destination'])) != intent['companions']:
+            companion_paths = paths(intent['destination'], logo_stem=intent.get('companion_logo_stem'))
+            if companion_blobs(companion_paths) != intent['companions']:
                 raise Invalid('A published logo or overlay changed. Create and submit a fresh revision.')
         return previous
 

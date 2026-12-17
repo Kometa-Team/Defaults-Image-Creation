@@ -16,6 +16,7 @@
 </p>
 {% endif %}
 {% if dependency %}<p class="notice">{{ dependency }}</p>{% endif %}
+{% if intent.shared_catalog_logo %}<p class="muted">This request updates the poster. Other posters use the same catalog logo and overlays.</p>{% endif %}
 {% if reviewing %}{% include '_deletion_retirement.html' %}{% endif %}
 {% if reviewing and catalog and not receipt and item.status == 'approved' %}
 <p><a href="{{ url_for('destination_review', identity=item.id) }}">Review catalog retirement</a></p>

@@ -1,4 +1,4 @@
-"""Exact companion artwork for guided Genre and Playlist submissions."""
+"""Exact companion artwork for guided poster submissions."""
 
 from pathlib import Path, PurePosixPath
 import re
@@ -22,6 +22,12 @@ def identity():
     return dict(studio=sha256(Path(__file__)), renderer=overlays.identity(), catalog=sha256(overlays.CATALOG))
 
 
+def matches_identity(recorded, category):
+    current = identity()
+    previous = dict(current, studio='ba028b799b63a6cc501b5164ebef7cad4a0507b3326ef4cfa2256383c0083544')
+    return recorded == current or (category in {'genre', 'playlist'} and recorded == previous)
+
+
 def poster_change(item):
     previous = item['request'].get('guided', {}).get('previous')
     if previous is None:
@@ -29,9 +35,9 @@ def poster_change(item):
     return 'unchanged' if previous['sha256'] == item['artifact_hash'] else 'replace'
 
 
-def paths(poster):
+def paths(poster, *, logo_stem=None):
     category, filename = PurePosixPath(poster).parts
-    stem = filename.removesuffix('.jpg')
+    stem = logo_stem or filename.removesuffix('.jpg')
     if category == 'playlist':
         stem = re.sub(r' \((?:Timeline Order|Proper Viewing Order)\)$', '', stem, flags=re.IGNORECASE)
     return dict(logo=f'{category}/logos/{stem}.png',
@@ -94,7 +100,7 @@ def companion_rows(item):
     if generated is None:
         return {}
     rows = {}
-    for asset, path in paths(intent['destination']).items():
+    for asset, path in paths(intent['destination'], logo_stem=intent.get('companion_logo_stem')).items():
         previous = intent['companions'][asset]
         proof = generated[asset]
         unchanged = proof is None or proof['blob'] == previous

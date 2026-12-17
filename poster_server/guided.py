@@ -19,7 +19,7 @@ from create_defaults.bulk.definitions import Definition, merge
 from create_defaults.bulk.generators import GENERATORS
 from create_defaults.bulk.planner import Planner
 from create_defaults.bulk.remote import GitHubError, ReadOnlyGitHub
-from create_defaults.bulk.retirement import is_retired, read_retirements
+from create_defaults.bulk.retirement import RETIREMENT_DIRECTORIES, is_retired, read_retirements
 
 from .publication_plan import BRANCH, REPOSITORY, collision_key, destinations
 from .replacement import ArtworkUnavailable
@@ -40,6 +40,10 @@ CATEGORIES = {
         'blob': '3cfcfb0efb1745fbeccb8904819003221d2d2e5e',
         'criteria': 'Use a transparent PNG logo that fits the bounded playlist layout. The catalog sets the font. When modifying a poster, choose a caption or enter another English caption. You can choose a background color.',
     },
+    'franchise': {'name': 'Franchise', 'example': 'franchise/Reacher.jpg'},
+    'universe': {'name': 'Universe', 'example': 'universe/avp.jpg'},
+    'seasonal': {'name': 'Seasonal', 'example': 'seasonal/aapi.jpg'},
+    'studio': {'name': 'Studio', 'example': 'studio/101 Studios.jpg'},
 }
 DEFINITION_REQUIRED = 'Add the Kometa collection or playlist definition and its DIC catalog mapping, then create a revision using that mapping before publishing.'
 
@@ -84,16 +88,21 @@ def caption_filename_stem(caption):
     return lower if unicodedata.normalize('NFC', lower.upper()) == caption else caption
 
 
-def new_genre_path(caption, original):
+def caption_path(category, caption, original):
+    name = CATEGORIES[category]['name']
     stem = caption_filename_stem(caption)
     try:
-        destination = new_poster_path('genre', stem + '.jpg', original)
+        destination = new_poster_path(category, stem + '.jpg', original)
     except Invalid:
-        raise Invalid('Use a Genre caption that can form a distinct JPEG filename.') from None
+        raise Invalid(f'Use a {name} caption that can form a distinct JPEG filename.') from None
     destination = unicodedata.normalize('NFC', destination)
     if genre_caption(destination) != caption:
-        raise Invalid('Use a Genre caption that can form a JPEG filename with the same lettering.')
+        raise Invalid(f'Use a {name} caption that can form a JPEG filename with the same lettering.')
     return destination
+
+
+def new_genre_path(caption, original):
+    return caption_path('genre', caption, original)
 
 
 def playlist_base_name(path, original_caption):
@@ -134,10 +143,15 @@ def validate_filename_choice(request):
         raise Invalid('The caption changed. Create a corrected revision and confirm the filename before publishing.')
 
 
-@lru_cache(maxsize=2)
+@lru_cache(maxsize=len(CATEGORIES))
+def category_catalog(category):
+    return tuple(load_catalog([CATEGORIES[category]['name']]))
+
+
+@lru_cache(maxsize=len(CATEGORIES))
 def catalog_targets(category):
     return {row.id: (row.data['display_name'], path)
-            for row in load_catalog([CATEGORIES[category]['name']])
+            for row in category_catalog(category)
             if not row.data['dependencies'] and not row.data['generator']
             for path in [row.data['output']['remote_paths'].get('en')]
             if isinstance(path, str) and re.fullmatch(re.escape(category) + r'/[^/]+[.]jpg', path)}
@@ -155,6 +169,7 @@ def live_entries(category):
 _gallery_lock = Lock()
 _gallery_snapshot = None
 _gallery_refresh_after = 0
+_gallery_trees = {}
 
 
 def gallery_snapshot(*, refresh=True):
@@ -184,7 +199,7 @@ def _refresh_gallery():
         with requests.Session() as session:
             github = ReadOnlyGitHub(session=session, max_bytes=4*1024**2, sleep=defer_retry)
             paths = [policy['example'] for policy in CATEGORIES.values()]
-            _gallery_snapshot = destinations(github, paths)
+            _gallery_snapshot = destinations(github, paths, tree_cache=_gallery_trees)
     except (GitHubError, BulkError, KeyError, TypeError, ValueError) as error:
         status = error.status if isinstance(error, GitHubError) else 'unknown'
         logging.getLogger(__name__).warning('Studio gallery refresh failed (GitHub status %s).', status or 'unknown')
@@ -197,7 +212,7 @@ def published_inventory(category):
     # Browsing can use the last good snapshot. Saving and publishing check the live branch.
     _, entries = gallery_snapshot()
     by_path = {path: (key, label) for key, (label, path) in catalog_targets(category).items()}
-    fallback, _ = by_path.get(CATEGORIES[category]['example'], (None, None))
+    fallback = template_example(category)
     candidates = []
     for entry in entries.values():
         if not entry or not entry['path'].startswith(category + '/') or not entry['path'].endswith('.jpg'):
@@ -218,6 +233,7 @@ def invalidate_replacement_inventory():
     with _gallery_lock:
         _gallery_snapshot = None
         _gallery_refresh_after = 0
+        _gallery_trees.clear()
 
 
 @lru_cache(maxsize=32)
@@ -231,9 +247,19 @@ def replacement_defaults(category, selection):
     return composer['base_color'], caption, composer['logo']
 
 
+def mapped_logo(category, selection):
+    if category in {'genre', 'playlist'}:
+        return None, False
+    _, _, logo = replacement_defaults(category, selection)
+    if not logo or not logo.startswith(f'logos_{category}/'):
+        return None, False
+    shared = sum(row.data['composer']['logo'] == logo for row in category_catalog(category)) > 1
+    return PurePosixPath(logo).stem, shared
+
+
 def catalog_logo(category, selection):
     _, _, logo = replacement_defaults(category, selection)
-    if not logo or not logo.lower().endswith('.png'):
+    if not logo or (category not in {'genre', 'playlist'} and logo == 'transparent.png') or not logo.lower().endswith('.png'):
         return None
     try:
         return confined(CATALOG.parents[1], logo, must_exist=True)
@@ -257,6 +283,12 @@ def targets(action, category):
     return sorted(eligible, key=lambda item: item[1].casefold())
 
 
+def template_example(category):
+    targets = catalog_targets(category)
+    example = CATEGORIES[category]['example']
+    return next((key for key, (_, path) in targets.items() if path == example), next(iter(targets), None))
+
+
 def proposed_mapping(category, title):
     title = unicodedata.normalize('NFC', title.strip())
     if not title or len(title) > 100 or '/' in title or title.casefold().endswith(('.jpg', '.jpeg', '.png')):
@@ -268,8 +300,7 @@ def proposed_mapping(category, title):
     catalog = catalog_targets(category)
     if any(collision_key(existing) == collision_key(path) for _, existing in catalog.values()):
         raise Invalid('Choose the existing catalog mapping for this name')
-    example = CATEGORIES[category]['example']
-    preset = next((key for key, (_, destination) in catalog.items() if destination == example), None)
+    preset = template_example(category)
     if preset is None:
         raise Invalid('The catalog example for this category is unavailable')
     return preset, title, path
@@ -282,7 +313,7 @@ def render_inputs(action, category, files, background, *, based_on_published=Fal
     if (upload and not upload.filename.lower().endswith('.png')) or (not upload and action != 'replace' and not reuse_source):
         raise Invalid('Upload one transparent PNG logo')
     if action != 'replace' and category != 'playlist' and background and not based_on_published:
-        raise Invalid('Genre additions use the catalog background color')
+        raise Invalid(f"{CATEGORIES[category]['name']} additions use the catalog background color")
     if background and not re.fullmatch(r'#[0-9A-Fa-f]{6}', background):
         raise Invalid('Enter a background color in #RRGGBB format')
     return upload if upload else None, background.upper()
@@ -353,7 +384,7 @@ def references_for(records):
             if isinstance(logo,str) and logo.startswith('defaults-en/'):
                 paths.append(logo.removeprefix('defaults-en/'))
             for path in paths:
-                if (isinstance(path,str) and path.startswith(('genre/', 'playlist/'))
+                if (isinstance(path,str) and path.partition('/')[0] in RETIREMENT_DIRECTORIES
                         and path.lower().endswith(('.jpg', '.jpeg', '.png'))):
                     references.setdefault(collision_key(path), set()).add(label)
 

@@ -39,14 +39,14 @@
           <option value="other"{% if caption not in captions %} selected{% endif %}>Other</option>
         </select>
         {% else %}
-        <input type="text" name="caption" value="{{ caption }}" maxlength="200" data-uppercase-caption autocapitalize="characters" required>
-        <small>Use an English caption from Kometa’s Defaults translations.</small>
+        <input type="text" name="caption" value="{{ caption }}" maxlength="200" data-uppercase-caption autocapitalize="characters"{% if category == 'genre' %} required{% endif %}>
+        <small>{% if category != 'genre' %}Leave blank to use the catalog caption. {% endif %}Use an English caption from Kometa’s Defaults translations.</small>
         {% endif %}
       </label>
       {% if category == 'genre' %}
       <p>Repository filename <output data-genre-destination data-original-caption="{{ original_caption }}" data-original-path="{{ selected.path }}">{{ selected.path }}</output></p>
       <p class="small muted">The filename follows the caption. Changing the caption creates a separate poster and keeps <code>{{ selected.path }}</code> published.</p>
-      {% else %}
+      {% elif category == 'playlist' %}
       <div data-custom-playlist>
         <label>Other English caption
           <input name="custom_caption" value="{{ caption if caption not in captions else '' }}" maxlength="200" data-uppercase-caption autocapitalize="characters">
@@ -70,7 +70,10 @@
         <small data-new-filename>{{ selected.path }} stays published when you create a separate poster. Studio checks that the new filename is available.</small>
         <small data-keep-filename>Keeping the filename replaces {{ selected.path }} with the changed caption after approval and publication.</small>
       </fieldset>
+      {% else %}
+      <p>Repository filename <code>{{ selected.path }}</code></p>
       {% endif %}
+      {% if shared_logo %}<p class="small muted">This request updates the poster. Other posters use the same catalog logo and overlays.</p>{% endif %}
       <div class="actions">
         <button>{{ 'Save corrected revision' if correcting else 'Save draft' }}<span class="preview-spinner" aria-hidden="true" hidden></span></button>
         <a class="button quiet" data-replace-reset href="{{ url_for('new', revise=previous, action='replace', category=category, poster=selected.key, q=query, page=page, per_page=page_size, reset=1) }}">Reset to original<span class="preview-spinner" aria-hidden="true" hidden></span></a>
