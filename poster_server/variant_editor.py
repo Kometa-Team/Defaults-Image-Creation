@@ -10,7 +10,7 @@ from werkzeug.datastructures import FileStorage
 
 from create_defaults.regular_files import regular
 
-from . import guided, poster_categories
+from . import category_add, guided, poster_categories
 from .artwork import identity, paths
 from .publication_plan import collision_key
 from .replacement import companion_blobs, companion_image, current_artwork, same_image
@@ -100,8 +100,6 @@ def review_preimages(request):
 
 def editor(store, *, action, category, key, previous, prior_item, base, proposing, json_response):
     keys = pair_keys(category, key)
-    if proposing and key not in poster_categories.named_variants(category, guided.catalog_targets(category)).values():
-        abort(404)
     prior = prior_item['request'] if prior_item else {}
     prior_intent = prior.get('guided', {})
     same = bool(prior_item and prior.get('template') in keys.values() and prior_intent.get('category') == category
@@ -115,6 +113,7 @@ def editor(store, *, action, category, key, previous, prior_item, base, proposin
         else:
             saved['white' if prior['template'] == keys['white'] else 'color'] = prior
     variants = variants_for(category, keys, saved, proposing, base, store, previous)
+    caption_field = category_add.caption_field_for(category, poster_categories.catalog(category)[0][keys['color']])
     inventory = guided.category_snapshot(category)[1] if not proposing or base else {}
     if base and base != prior_intent.get('base_poster') and (inventory.get(collision_key(base)) or {}).get('path') != base:
         abort(404)
@@ -132,9 +131,17 @@ def editor(store, *, action, category, key, previous, prior_item, base, proposin
             raise Invalid('Both variants are already published. Open the pair in Modify.')
     suffix = poster_categories.provider_suffix(category, variants['color']['path']) if proposing else ''
     if request.method in {'GET', 'HEAD'}:
+        references = {branch: inventory.get(collision_key(source_path(base, branch)))
+                      for branch in variants} if base else {}
         return render_template('variant_editor.html', category=category, policy=guided.CATEGORIES[category],
                                action=action, previous=previous, variants=variants, proposing=proposing, base=base,
+                               references=references, key=keys['color'],
                                title=variants['color']['title'], correcting=same and not resetting, suffix=suffix,
+                               identity_field=category_add.IDENTITY_FIELDS.get(category),
+                               caption_field=caption_field,
+                               caption=variants['color']['caption'], logo_kind=variants['color']['kind'],
+                               caption_value=prior_intent.get('caption_input', '') if saved else '',
+                               layouts=category_add.layouts(category) if proposing and not base and not previous else (),
                                poster_name=PurePosixPath(prior_intent['destination']).stem.removesuffix(suffix)
                                if proposing and saved else '',
                                revision=prior_item['revision'] if prior_item else None)
@@ -142,6 +149,8 @@ def editor(store, *, action, category, key, previous, prior_item, base, proposin
                'white_published_blob', 'use_color_logo'}
     if proposing:
         allowed.add('poster_name')
+        if caption_field:
+            allowed.add('caption')
     revision = request.form.get('expected_revision', type=int)
     if previous and (not same or revision != prior_item['revision']):
         raise Invalid('The submission changed. Reopen the current revision.')
@@ -156,17 +165,16 @@ def editor(store, *, action, category, key, previous, prior_item, base, proposin
     if use_color and variants['white']['kind'] != 'logo':
         raise Invalid('This catalog pair uses text instead of a logo.')
     if proposing:
-        stem = request.form.get('poster_name', '').strip()
-        if not stem:
-            stem = guided.logo_filename_stem(request.files.get('source'), 120)
-        directory = PurePosixPath(variants['color']['path']).parent.as_posix()
-        new_base = PurePosixPath(guided.named_poster_path(category, stem, None, directory=directory))
-        stem = new_base.stem
+        caption_input = request.form.get('caption', '')
+        title, color_path = category_add.destination(category, variants['color']['path'],
+                                                         request.form.get('poster_name', ''), caption_input,
+                                                         request.files.get('source'))
+        stem = PurePosixPath(color_path).stem.removesuffix(suffix)
         for branch, row in variants.items():
-            row['path'] = source_path(str(new_base.with_name(stem + suffix + '.jpg')), branch)
-            row['title'] = stem + (f' ({suffix[1:].title()})' if suffix else '')
-            if any(collision_key(path) == collision_key(row['path']) for _, path in guided.catalog_targets(category).values()):
-                raise Invalid('This provider name is already reserved for this variant.')
+            row['path'] = source_path(color_path, branch)
+            row['title'] = title
+            row['new_caption'], row['caption_settings'] = category_add.caption_for(category, row['key'], caption_input, title)
+        category_add.require_available(category, *(row['path'] for row in variants.values()))
     observed = current_artwork([row['path'] for row in variants.values()])
     all_paths = {}
     for branch, row in variants.items():
@@ -188,6 +196,12 @@ def editor(store, *, action, category, key, previous, prior_item, base, proposin
         row['companions'] = ({} if category == 'country' and branch == 'white'
                              else paths(row['path'], logo_stem=row['stem'], logo_kind=row['kind']))
         all_paths.update((branch + '/' + asset, path) for asset, path in row['companions'].items())
+        if proposing and base and row['kind'] == 'logo' and (category != 'country' or branch == 'color'):
+            origin = source_path(base, branch)
+            template = next((key for key, (_, path) in guided.catalog_targets(category).items() if path == origin), None)
+            if template:
+                mapped, _ = guided.mapped_logo(category, template)
+                all_paths['reference/' + branch] = paths(origin, logo_stem=mapped)['logo']
     proofs = companion_blobs(all_paths) if all_paths else {}
     folder = store.directory(previous, prior_item['revision']) if saved else None
     prepared = {}
@@ -197,13 +211,14 @@ def editor(store, *, action, category, key, previous, prior_item, base, proposin
         if base:
             details['base_poster'] = base
         if proposing:
-            details['poster_name_only'] = not suffix
+            details.update(row['caption_settings'])
+            details['poster_name_only'] = not (suffix or row['new_caption'] or caption_field)
         companions = {asset: proofs[branch + '/' + asset] for asset in row['companions']}
         raw = sources[branch]
         retained = saved.get(branch)
         borrow = (branch == 'white' and row['kind'] == 'logo' and raw is None
                   and (use_color or (sources['color'] is not None and (not retained or retained['guided'].get('from_color_logo')))
-                       or (proposing and not retained and not companions.get('logo'))))
+                       or (proposing and not base and not retained and not companions.get('logo'))))
         if borrow:
             raw = prepared['color'][1]
             details.update(from_color_logo=True, logo_color='white')
@@ -227,7 +242,11 @@ def editor(store, *, action, category, key, previous, prior_item, base, proposin
             if companions.get('logo'):
                 raw = companion_image(companions['logo'], row['companions']['logo'])
                 details['logo_source'] = 'published'
-            elif proposing:
+            elif proposing and base and proofs.get('reference/' + branch):
+                reference = 'reference/' + branch
+                raw = companion_image(proofs[reference], all_paths[reference])
+                details['logo_source'] = 'reference'
+            elif proposing and not base and row['kind'] == 'logo':
                 raise Invalid('Upload a color PNG logo. Studio can use it to create the White variant.')
             else:
                 raw = catalog_source(category, row['key'])
@@ -245,7 +264,8 @@ def editor(store, *, action, category, key, previous, prior_item, base, proposin
 
             if blob_sha(raw) != companions['logo']:
                 raise Invalid('A published logo changed. Reset the pair or upload a logo again.')
-        prepared[branch] = (dict(kind='default', template=row['key'], title=row['title'], caption=''), raw, details)
+        prepared[branch] = (dict(kind='default', template=row['key'], title=row['title'],
+                                  caption=row.get('new_caption', '')), raw, details)
     metadata, color_raw, details = prepared['color']
     metadata_white, white_raw, details_white = prepared['white']
     submission = store.create(g.user, metadata, FileStorage(BytesIO(color_raw), filename='color.png'), previous,

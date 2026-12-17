@@ -409,8 +409,8 @@ class Store:
                     keys.add(collision_key(white['destination']))
                 if any(collision_key(path) in keys for row in pending for path in row if path):
                     raise Invalid(f'{destination} is already in another Studio submission. Choose a different poster name.')
-            if intent.get('action') == 'add' and (intent.get('proposed') or
-                    (intent.get('catalog_editor') and intent.get('base_poster') and intent.get('logo_kind') != 'background')):
+            if (intent.get('action') == 'add' and intent.get('logo_kind') != 'background'
+                    and (intent.get('proposed') or (intent.get('catalog_editor') and intent.get('base_poster')))):
                 from .guided import catalog_backgrounds, nearby_background
                 occupied = set(catalog_backgrounds()) | self._draft_backgrounds(db, identity)
                 for settings in (intent, white) if white else (intent,):
