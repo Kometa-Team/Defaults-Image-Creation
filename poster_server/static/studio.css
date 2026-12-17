@@ -78,6 +78,17 @@
 }
 .poster-gallery a > span { text-align: center; overflow-wrap: anywhere; }
 .poster-gallery img { width: 100%; height: auto; aspect-ratio: 2 / 3; }
+.gallery-thumbnail { display: block; }
+.gallery-thumbnail-error {
+  display: grid;
+  place-items: center;
+  aspect-ratio: 2 / 3;
+  background: var(--panel);
+  color: var(--muted);
+  font-size: .85rem;
+  text-align: center;
+}
+.gallery-thumbnail [hidden] { display: none; }
 main input[type="color"] { width: 5rem; height: 2.75rem; padding: 4px; }
 
 .submission-table { overflow-x: auto; }

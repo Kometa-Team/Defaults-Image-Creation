@@ -1,8 +1,10 @@
 """Catalog and canonical destination rules for the guided submission flow."""
 
 from functools import lru_cache
+import logging
 from pathlib import PurePosixPath
 import re
+from threading import Lock
 from time import monotonic
 import unicodedata
 from urllib.parse import quote
@@ -20,6 +22,7 @@ from create_defaults.bulk.remote import GitHubError, ReadOnlyGitHub
 from create_defaults.bulk.retirement import is_retired, read_retirements
 
 from .publication_plan import BRANCH, REPOSITORY, collision_key, destinations
+from .replacement import ArtworkUnavailable
 from .storage import Invalid
 
 ACTIONS = {'add': 'Add a poster', 'replace': 'Replace a poster', 'delete': 'Delete a poster'}
@@ -148,14 +151,55 @@ def live_entries(category):
         raise Invalid('The current artwork inventory could not be verified. Try again later.') from None
 
 
-@lru_cache(maxsize=4)
-def _published_inventory(category, cache_window):
-    entries = live_entries(category)
+_gallery_lock = Lock()
+_gallery_snapshot = None
+_gallery_refresh_after = 0
+
+
+def gallery_snapshot(*, refresh=True):
+    # Reuse the loaded commit for thumbnails and while a refresh is in flight.
+    snapshot = _gallery_snapshot
+    if snapshot is not None and (not refresh or _gallery_lock.locked()):
+        return snapshot
+
+    with _gallery_lock:
+        if monotonic() >= _gallery_refresh_after:
+            _refresh_gallery()
+        if _gallery_snapshot is None:
+            raise ArtworkUnavailable('The published gallery is temporarily unavailable. Try again shortly.')
+        return _gallery_snapshot
+
+
+def _refresh_gallery():
+    global _gallery_snapshot, _gallery_refresh_after
+    retry_delay = 60
+
+    def defer_retry(delay):
+        nonlocal retry_delay
+        retry_delay = max(retry_delay, delay)
+        raise GitHubError('Gallery inventory will retry on a later request')
+
+    try:
+        with requests.Session() as session:
+            github = ReadOnlyGitHub(session=session, max_bytes=4*1024**2, sleep=defer_retry)
+            paths = [policy['example'] for policy in CATEGORIES.values()]
+            _gallery_snapshot = destinations(github, paths)
+    except (GitHubError, BulkError, KeyError, TypeError, ValueError) as error:
+        status = error.status if isinstance(error, GitHubError) else 'unknown'
+        logging.getLogger(__name__).warning('Studio gallery refresh failed (GitHub status %s).', status or 'unknown')
+        _gallery_refresh_after = monotonic() + retry_delay
+    else:
+        _gallery_refresh_after = monotonic() + 600
+
+
+def published_inventory(category):
+    # Browsing can use the last good snapshot. Saving and publishing check the live branch.
+    _, entries = gallery_snapshot()
     by_path = {path: (key, label) for key, (label, path) in catalog_targets(category).items()}
     fallback, _ = by_path.get(CATEGORIES[category]['example'], (None, None))
     candidates = []
     for entry in entries.values():
-        if not entry or not entry['path'].endswith('.jpg'):
+        if not entry or not entry['path'].startswith(category + '/') or not entry['path'].endswith('.jpg'):
             continue
         path = entry['path']
         key, label = by_path.get(path, (None, PurePosixPath(path).stem))
@@ -164,17 +208,15 @@ def _published_inventory(category, cache_window):
     return sorted(candidates, key=lambda item: (item['label'].casefold(), item['path']))
 
 
-def published_inventory(category):
-    # Browsing can use a snapshot. Saving and publishing recheck the live branch.
-    return _published_inventory(category, int(monotonic() // 300))
-
-
 def replacement_inventory(category):
     return [entry for entry in published_inventory(category) if entry['key']]
 
 
 def invalidate_replacement_inventory():
-    _published_inventory.cache_clear()
+    global _gallery_snapshot, _gallery_refresh_after
+    with _gallery_lock:
+        _gallery_snapshot = None
+        _gallery_refresh_after = 0
 
 
 @lru_cache(maxsize=32)

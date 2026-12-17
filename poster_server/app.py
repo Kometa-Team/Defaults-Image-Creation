@@ -162,7 +162,10 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
 
     @app.after_request
     def headers(response):
-        response.headers.update({'Cache-Control':'no-store','X-Content-Type-Options':'nosniff',
+        cache_control = ('private, max-age=86400, immutable'
+                         if request.endpoint == 'replacement_thumbnail' and response.status_code == 200
+                         else 'no-store')
+        response.headers.update({'Cache-Control':cache_control,'X-Content-Type-Options':'nosniff',
             'X-Frame-Options':'DENY','Referrer-Policy':'same-origin',
             'Content-Security-Policy':"default-src 'self'; img-src 'self'; style-src 'self'; script-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'"})
         return response
@@ -745,10 +748,15 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         from . import guided
         from .replacement import published_thumbnail
 
-        if (not authority or category not in guided.CATEGORIES or not re.fullmatch('[a-f0-9]{40}', blob)
-                or not any(item['blob'] == blob for item in guided.published_inventory(category))):
+        if not authority or category not in guided.CATEGORIES or not re.fullmatch('[a-f0-9]{40}', blob):
             abort(404)
-        return send_file(BytesIO(published_thumbnail(blob)), mimetype='image/jpeg', conditional=False, etag=False)
+        head, entries = guided.gallery_snapshot(refresh=False)
+        path = next((entry['path'] for entry in entries.values()
+                     if entry and entry['blob'] == blob and entry['path'].startswith(category + '/')
+                     and entry['path'].endswith('.jpg')), None)
+        if path is None:
+            abort(404)
+        return send_file(BytesIO(published_thumbnail(blob, path, head)), mimetype='image/jpeg', conditional=False, etag=False)
 
     @app.get('/replacement-logo/<category>/<selection>.png')
     def replacement_logo(category, selection):
@@ -768,7 +776,8 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
 
         if not authority or category not in guided.CATEGORIES:
             abort(404)
-        raw = published_example(guided.CATEGORIES[category]['blob'])
+        policy = guided.CATEGORIES[category]
+        raw = published_example(policy['blob'], policy['example'])
         return send_file(BytesIO(raw),mimetype='image/jpeg',conditional=False,etag=False)
 
     @app.get('/submissions/<identity>')
