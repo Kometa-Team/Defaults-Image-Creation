@@ -49,10 +49,10 @@
       </label>
       {% else %}
       <input type="hidden" name="selection" value="unmapped">
-      <label>{{ 'Poster name' if category == 'franchise' else 'New collection or playlist name' }}
+      <label>{{ 'Poster name' if category in name_only_categories else 'New collection or playlist name' }}
         <input name="proposed_title" value="{{ prior_request.title if correcting else '' }}" maxlength="100"
-               {% if category == 'franchise' %}data-logo-filename{% else %}required{% endif %}>
-        {% if category == 'franchise' %}<small>Studio suggests a name from the uploaded PNG. You can edit it before saving.</small>{% endif %}
+               {% if category in name_only_categories %}data-logo-filename{% else %}required{% endif %}>
+        {% if category in name_only_categories %}<small>Studio suggests a name from the uploaded PNG. You can edit it before saving.</small>{% endif %}
         <small>{{ definition_required }}</small>
       </label>
       {% endif %}

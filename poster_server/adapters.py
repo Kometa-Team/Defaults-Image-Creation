@@ -11,6 +11,7 @@ from create_defaults.bulk.retirement import RETIREMENT_CATEGORIES
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_CATEGORIES = RETIREMENT_CATEGORIES
+NAME_ONLY_CATEGORIES = frozenset({'franchise', 'universe', 'studio'})
 
 
 def people_module():
@@ -88,7 +89,8 @@ def template_matches(request, selected):
     previous_adapter = 'e34c30566a3e9b533582b5385bc5ab90f1a72ca780c639adbcb7a6554276fe1b'
     categories_adapter = '3e42664bfc2b961c381d877061750d647e6f60ee83b8e8c5a5fd0eb22da0d171'
     color_predecessor = 'bcc5730cf0ff235bb34d7da0bc7f5b27e9e0dc3c28eb2694d24a544f63fd9b1c'
-    compatible = (old_code.get('adapters.py') in {categories_adapter, color_predecessor}
+    naming_predecessor = 'dc0ad9d3a71a5636650bf4e6655cac61fecad2f0ea6ffb6ad783b91e930287da'
+    compatible = (old_code.get('adapters.py') in {categories_adapter, color_predecessor, naming_predecessor}
                   or (old_code.get('adapters.py') in legacy_adapters and not guided)
                   or (old_code.get('adapters.py') == previous_adapter and not guided.get('genre_frame'))
                   or (old_code.get('adapters.py') == '279e8c820fe885ab7368da3a66cf55260a77cb5bd998f82f209aad55f64d9bf8'
@@ -150,7 +152,7 @@ def render(request, source, directory):
         options = dict(data['composer'])
         caption = Translations({'en': ROOT/'create_defaults/fixtures/english/en.yml'}).resolve(data['caption'], 'en').text
         guided = request.get('guided') or {}
-        options['text'] = request['caption'] or caption
+        options['text'] = '' if guided.get('poster_name_only') else request['caption'] or caption
         if guided:
             if guided['background']:
                 options['base_color'] = guided['background']

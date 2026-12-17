@@ -1162,7 +1162,8 @@ def test_extended_category_supports_add_modify_and_delete(studio, category, base
     add_page = studio.author.get(add_url, base_url=ORIGIN)
     color = field(add_page, 'background')
     assert color not in guided.catalog_backgrounds()
-    wording = {'poster_name' if category == 'franchise' else 'caption': 'Studio Category Trial'}
+    name_field = 'poster_name' if category in guided.NAME_ONLY_CATEGORIES else 'caption'
+    wording = {name_field: 'Studio Category Trial'}
     draft = studio.author.post(add_url, base_url=ORIGIN, data=dict(
         csrf=field(add_page, 'csrf'), selection=field(add_page, 'selection'),
         background=color, source=logo(), **wording))
@@ -1209,37 +1210,85 @@ def test_extended_category_supports_add_modify_and_delete(studio, category, base
         assert f'{action} · {label}'.encode() in queue.data
 
 
-def test_franchise_add_names_from_the_logo_or_an_entered_name(studio):
-    base = 'franchise/Reacher.jpg'
+@pytest.mark.parametrize(('category', 'base'), [
+    ('franchise', 'franchise/Reacher.jpg'),
+    ('universe', 'universe/avp.jpg'),
+    ('studio', 'studio/101 Studios.jpg'),
+])
+def test_name_only_add_suggests_the_logo_filename_and_allows_edits(studio, category, base):
     studio.remote.put(base, image_bytes('JPEG', 'green'))
-    add_url = '/posters/new?' + urlencode(dict(action='add', category='franchise', base=base))
+    add_url = '/posters/new?' + urlencode(dict(action='add', category=category, base=base))
     form = studio.author.get(add_url, base_url=ORIGIN)
     assert b'name="poster_name"' in form.data and b'name="caption"' not in form.data
-    assert b'<option value="white" selected>Make logo white</option>' in form.data
     common = dict(csrf=field(form, 'csrf'), selection=field(form, 'selection'),
-                  background=field(form, 'background'), logo_color='original')
+                  background=field(form, 'background'))
+    if category == 'franchise':
+        assert b'<option value="white" selected>Make logo white</option>' in form.data
+        common['logo_color'] = 'original'
+
     first = studio.author.post(add_url, base_url=ORIGIN, data=dict(common, source=(logo()[0], 'Detective Club.png')))
     assert first.status_code == 302, first.text
     identity = first.location.rsplit('/', 1)[1]
     item = studio.store.item(identity)
     assert item['request']['title'] == 'Detective Club'
     assert item['request']['caption'] == ''
-    assert item['request']['guided']['destination'] == 'franchise/Detective Club.jpg'
+    assert item['request']['guided']['destination'] == f'{category}/Detective Club.jpg'
+    assert item['request']['guided']['poster_name_only'] is True
+
     corrected = studio.author.get(f'/posters/new?revise={identity}', base_url=ORIGIN, follow_redirects=True)
     assert b'<h1>Modify Detective Club</h1>' in corrected.data
     assert field(corrected, 'poster_name') == 'Detective Club'
-    assert b'<option value="original" selected>Keep original colors</option>' in corrected.data
-    blocked = studio.author.post(add_url, base_url=ORIGIN,
-                                 data=dict(common, poster_name='Reacher', source=logo()))
+    if category == 'franchise':
+        assert b'<option value="original" selected>Keep original colors</option>' in corrected.data
+    blocked = studio.author.post(add_url, base_url=ORIGIN, data=dict(
+        common, poster_name=base.rsplit('/', 1)[1], source=logo()))
     assert blocked.status_code == 409
     forged = studio.author.post(add_url, base_url=ORIGIN,
                                 data=dict(common, caption='DRAWN CAPTION', poster_name='Different', source=logo()))
     assert forged.status_code == 409
-    edit = studio.author.post(corrected.request.path + '?' + corrected.request.query_string.decode(),
-                              base_url=ORIGIN, data=dict(common, poster_name='Different Name',
-                              expected_revision=field(corrected, 'expected_revision')))
+    edit = studio.author.post(corrected.request.full_path, base_url=ORIGIN, data=dict(
+        common, poster_name='Different Name', expected_revision=field(corrected, 'expected_revision')))
     assert edit.status_code == 302 and edit.location == first.location
-    assert studio.store.item(identity)['request']['guided']['destination'] == 'franchise/Different Name.jpg'
+    assert studio.store.item(identity)['request']['guided']['destination'] == f'{category}/Different Name.jpg'
+
+    key = next(key for key, (_, destination) in guided.catalog_targets(category).items() if destination == base)
+    modify = studio.author.get('/posters/new?' + urlencode(dict(action='replace', category=category, poster=key)),
+                               base_url=ORIGIN)
+    assert modify.status_code == 200
+    assert b'name="caption"' not in modify.data
+    assert base.encode() in modify.data
+
+    proposal = studio.create('add', category, 'unmapped', source=(logo()[0], 'Proposed Collection.png'))
+    assert proposal.status_code == 302, proposal.text
+    proposed = studio.store.item(proposal.location.rsplit('/', 1)[1])['request']
+    assert proposed['guided']['destination'] == f'{category}/Proposed Collection.jpg'
+    assert proposed['caption'] == ''
+
+
+def test_studio_add_does_not_inherit_the_starting_poster_caption(studio, tmp_path):
+    from create_defaults import create_poster
+    from poster_server.adapters import render
+
+    base = 'studio/other.jpg'
+    studio.remote.put(base, image_bytes('JPEG', 'green'))
+    add_url = '/posters/new?' + urlencode(dict(action='add', category='studio', base=base))
+    form = studio.author.get(add_url, base_url=ORIGIN)
+    added = studio.author.post(add_url, base_url=ORIGIN, data=dict(
+        csrf=field(form, 'csrf'), selection=field(form, 'selection'),
+        background=field(form, 'background'), poster_name='New Studio', source=logo()))
+    assert added.status_code == 302, added.text
+
+    key = next(key for key, (_, destination) in guided.catalog_targets('studio').items() if destination == base)
+    modified = studio.create('replace', 'studio', key, source=logo())
+    assert modified.status_code == 302, modified.text
+    for response, expected in ((added, ''), (modified, 'OTHER STUDIOS')):
+        identity = response.location.rsplit('/', 1)[1]
+        item = studio.store.item(identity)
+        output = tmp_path / identity
+        output.mkdir()
+        with patch.object(create_poster, 'create_poster', wraps=create_poster.create_poster) as compose:
+            render(item['request'], studio.store.directory(identity, item['revision']) / 'source', output)
+        assert compose.call_args.args[0].text == expected
 
 
 @pytest.mark.parametrize(('category', 'path'), [

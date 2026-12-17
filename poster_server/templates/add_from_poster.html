@@ -29,7 +29,7 @@
         {% if category == 'genre' %}<small>Upload the icon alone. Studio fits it inside the standard TV frame.</small>{% endif %}
       </label>
       {% include '_logo_color.html' %}
-      {% if category == 'franchise' %}
+      {% if category in name_only_categories %}
       <label>Poster name
         <input name="poster_name" value="{{ poster_name }}" maxlength="120" data-logo-filename>
         <small>Studio suggests a name from the uploaded PNG. You can edit it before saving.</small>

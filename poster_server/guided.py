@@ -21,6 +21,7 @@ from create_defaults.bulk.planner import Planner
 from create_defaults.bulk.remote import GitHubError, ReadOnlyGitHub
 from create_defaults.bulk.retirement import RETIREMENT_DIRECTORIES, is_retired, read_retirements
 
+from .adapters import NAME_ONLY_CATEGORIES
 from .publication_plan import BRANCH, REPOSITORY, collision_key, destinations
 from .replacement import ArtworkUnavailable
 from .storage import Invalid
@@ -80,7 +81,7 @@ def new_poster_path(category, filename, original):
     return path
 
 
-def franchise_path(name, upload, original=None):
+def named_poster_path(category, name, upload, original=None):
     name = name.strip()
     if not name and upload and upload.filename.lower().endswith('.png'):
         name = upload.filename[:-4]
@@ -88,7 +89,7 @@ def franchise_path(name, upload, original=None):
         name = name[:-4]
     if not name:
         raise Invalid('Enter a poster name or select a transparent PNG logo.')
-    return new_poster_path('franchise', name + '.jpg', original)
+    return new_poster_path(category, name + '.jpg', original)
 
 
 def genre_caption(path):
@@ -311,8 +312,8 @@ def proposed_mapping(category, title):
     title = unicodedata.normalize('NFC', title.strip())
     if not title or len(title) > 100 or '/' in title or title.casefold().endswith(('.jpg', '.jpeg', '.png')):
         raise Invalid('Enter a collection or playlist name without a filename extension')
-    if category == 'franchise':
-        path = franchise_path(title, None)
+    if category in NAME_ONLY_CATEGORIES:
+        path = named_poster_path(category, title, None)
         title = PurePosixPath(path).stem
     else:
         stem = title

@@ -242,8 +242,9 @@ requests from the Studio queue.
 The Add, Modify, and Delete galleries share search and page-size controls.
 For an addition, choose a published starting point and set its logo and
 background. Genre filenames come from the caption. Playlist filenames use
-the playlist name and caption. Franchise additions suggest a poster name
-from the uploaded PNG filename and allow the contributor to edit it.
+the playlist name and caption. Franchise, Universe, and Studio additions
+suggest a poster name from the uploaded PNG filename and let the contributor
+edit it.
 For Genre, Playlist, and Franchise, choose whether to make the logo white or
 keep its original colors. The Add gallery links to existing eligible catalog
 destinations. An unmapped addition requires the Kometa definition and DIC

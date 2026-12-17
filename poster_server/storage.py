@@ -19,7 +19,7 @@ from werkzeug.security import generate_password_hash
 
 from create_defaults.bulk.common import atomic_bytes, reject_links, sha256
 from create_defaults.regular_files import regular
-from .adapters import ROOT, fingerprint, template, template_matches
+from .adapters import NAME_ONLY_CATEGORIES, ROOT, fingerprint, template, template_matches
 
 MAX_UPLOAD = 8 * 1024**2
 MAX_PIXELS = 24_000_000
@@ -216,8 +216,8 @@ class Store:
         title, caption = metadata.get('title','').strip(), metadata.get('caption','').strip()
         if kind == 'default':
             caption = caption.upper()
-            if caption and isinstance(selection, str) and selection.startswith('franchise.'):
-                raise Invalid('Franchise posters use a poster name and logo.')
+            if caption and isinstance(selection, str) and selection.partition('.')[0] in NAME_ONLY_CATEGORIES:
+                raise Invalid('This category uses a poster name and logo.')
         if not 1 <= len(title) <= 120 or len(caption) > 200 or any(ord(c)<32 for c in title+caption):
             raise Invalid('Enter a title up to 120 characters and a caption up to 200 characters')
         selected = template(kind, selection)
