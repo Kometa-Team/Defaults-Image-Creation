@@ -1,7 +1,7 @@
 {% extends 'base.html' %}
 {% block content %}
 <a class="back" href="{{ url_for('new', revise=previous, action='replace', category=category, q=query, page=page, per_page=page_size) }}">Back to {{ policy.name }} posters</a>
-<h1>{{ 'Revise' if correcting else 'Modify' }} {{ selected.label }}</h1>
+<h1>Modify {{ selected.label }}</h1>
 <div class="split">
   <section class="panel">
     <h2>Published artwork</h2>
@@ -26,10 +26,12 @@
       {% set keep_logo = correcting and not reset %}
       <label>{{ 'Transparent PNG icon' if category == 'genre' else 'Transparent PNG logo' }}{% if catalog_logo or keep_logo %} (optional){% endif %}
         <input type="file" name="source" accept="image/png"{% if not catalog_logo and not keep_logo %} required{% endif %}>
-        {% if category == 'genre' %}<small>Upload the icon alone. Studio makes it white and fits it inside the standard TV frame. An icon with a frame already in it will show two frames.</small>{% endif %}
+        {% if category == 'genre' %}<small>Upload the icon alone. Studio fits it inside the standard TV frame. An icon with a frame already in it will show two frames.</small>{% endif %}
         {% if keep_logo %}<small>Leave blank to use the logo from the current revision.</small>{% endif %}
       </label>
+      {% include '_logo_color.html' %}
       {% include '_poster_color.html' %}
+      {% if category != 'franchise' %}
       <label>Caption
         {% if category == 'playlist' %}
         <select name="caption" required>
@@ -43,6 +45,7 @@
         <small>{% if category != 'genre' %}Leave blank to use the catalog caption. {% endif %}Use an English caption from Kometa’s Defaults translations.</small>
         {% endif %}
       </label>
+      {% endif %}
       {% if category == 'genre' %}
       <p>Repository filename <output data-genre-destination data-original-caption="{{ original_caption }}" data-original-path="{{ selected.path }}">{{ selected.path }}</output></p>
       <p class="small muted">The filename follows the caption. Changing the caption creates a separate poster and keeps <code>{{ selected.path }}</code> published.</p>

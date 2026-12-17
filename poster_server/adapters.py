@@ -2,6 +2,7 @@
 import hashlib
 import json
 from pathlib import Path
+from contextlib import ExitStack
 import sys
 from tempfile import TemporaryDirectory
 
@@ -71,8 +72,8 @@ def template_matches(request, selected):
             return False
     frame = guided.get('genre_frame')
     if frame:
-        from .genre_frame import frame_identity
-        if frame != frame_identity():
+        from .genre_frame import frame_matches
+        if not frame_matches(frame, legacy='logo_color' not in guided):
             return False
     if original == selected:
         return True
@@ -86,7 +87,8 @@ def template_matches(request, selected):
     new_code = selected.get('application', {})
     previous_adapter = 'e34c30566a3e9b533582b5385bc5ab90f1a72ca780c639adbcb7a6554276fe1b'
     categories_adapter = '3e42664bfc2b961c381d877061750d647e6f60ee83b8e8c5a5fd0eb22da0d171'
-    compatible = (old_code.get('adapters.py') == categories_adapter
+    color_predecessor = 'bcc5730cf0ff235bb34d7da0bc7f5b27e9e0dc3c28eb2694d24a544f63fd9b1c'
+    compatible = (old_code.get('adapters.py') in {categories_adapter, color_predecessor}
                   or (old_code.get('adapters.py') in legacy_adapters and not guided)
                   or (old_code.get('adapters.py') == previous_adapter and not guided.get('genre_frame'))
                   or (old_code.get('adapters.py') == '279e8c820fe885ab7368da3a66cf55260a77cb5bd998f82f209aad55f64d9bf8'
@@ -147,7 +149,7 @@ def render(request, source, directory):
         data = selected['definition']
         options = dict(data['composer'])
         caption = Translations({'en': ROOT/'create_defaults/fixtures/english/en.yml'}).resolve(data['caption'], 'en').text
-        guided = request.get('guided')
+        guided = request.get('guided') or {}
         options['text'] = request['caption'] or caption
         if guided:
             if guided['background']:
@@ -165,23 +167,32 @@ def render(request, source, directory):
         target = directory/'poster.jpg'
         from .artwork import render_companions
         companions = None
-        if guided and guided.get('genre_frame'):
-            from .genre_frame import compose, frame_identity
-            if frame_identity() != guided['genre_frame']:
-                raise ValueError('Genre frame changed before rendering')
-            with TemporaryDirectory(prefix='genre-frame-', dir=directory) as scratch:
-                options['logo'] = Path(scratch) / 'framed.png'
-                compose(source, options['logo'], options['logo_resize'] or 2000)
-                if frame_identity() != guided['genre_frame']:
-                    raise ValueError('Genre frame changed during rendering')
-                create_poster(PosterOptions(**options), output_path=target, asset_dir=ROOT/'create_defaults')
-                if 'companions' in guided:
-                    companions = render_companions(guided, options['logo'], directory)
-        else:
+        frame = guided.get('genre_frame')
+        logo_color = guided.get('logo_color')
+        with ExitStack() as scratch:
+            if frame or logo_color == 'white':
+                folder = scratch.enter_context(TemporaryDirectory(prefix='studio-logo-', dir=directory))
+                options['logo'] = Path(folder) / 'logo.png'
+                if frame:
+                    from .genre_frame import compose, frame_matches
+                    if not frame_matches(frame, legacy=logo_color is None):
+                        raise ValueError('Genre frame changed before rendering')
+                    compose(source, options['logo'], options['logo_resize'] or 2000,
+                            keep_colors=logo_color == 'original')
+                    if not frame_matches(frame, legacy=logo_color is None):
+                        raise ValueError('Genre frame changed during rendering')
+                else:
+                    with Image.open(source) as uploaded:
+                        alpha = uploaded.convert('RGBA').getchannel('A')
+                        white = Image.new('RGBA', alpha.size, 'white')
+                        white.putalpha(alpha)
+                        white.save(options['logo'], 'PNG')
+            if logo_color is not None:
+                options['white_wash'] = False
             create_poster(PosterOptions(**options), output_path=target, asset_dir=ROOT/'create_defaults',
                           style=PLAYLIST.id if data['category'] == 'Playlist' else None)
-            if guided and 'companions' in guided:
-                companions = render_companions(guided, source, directory)
+            if 'companions' in guided:
+                companions = render_companions(guided, options['logo'], directory)
         _check_image(target)  # Existing real output validator, including full decode.
         diagnostics = dict(validator='Definition.create/typography.evaluate/workers._check_image',
                            typography=geometry['state'], warnings=[])

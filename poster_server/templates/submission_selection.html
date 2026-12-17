@@ -19,7 +19,7 @@
         {% endif %}
       </div>
       <div class="submission-status">
-        <span class="badge">{{ submission_actions[item.action] }}{% if item.category %} · {{ submission_categories[item.category] }}{% endif %}</span>
+        <span class="badge" data-submission-action="{{ item.action }}">{{ submission_actions[item.action] }}{% if item.category %} · {{ submission_categories[item.category] }}{% endif %}</span>
         <span class="badge {{ item.status }}">{{ item.status|replace('_',' ') }}</span>
       </div>
     </li>

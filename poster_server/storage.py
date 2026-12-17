@@ -216,6 +216,8 @@ class Store:
         title, caption = metadata.get('title','').strip(), metadata.get('caption','').strip()
         if kind == 'default':
             caption = caption.upper()
+            if caption and isinstance(selection, str) and selection.startswith('franchise.'):
+                raise Invalid('Franchise posters use a poster name and logo.')
         if not 1 <= len(title) <= 120 or len(caption) > 200 or any(ord(c)<32 for c in title+caption):
             raise Invalid('Enter a title up to 120 characters and a caption up to 200 characters')
         selected = template(kind, selection)

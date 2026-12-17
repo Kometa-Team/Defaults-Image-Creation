@@ -514,6 +514,23 @@ def test_custom_caption_requires_synced_translation(studio, monkeypatch):
     assert merged['state'] == 'published' and merged['verified_head'] == MERGE
 
 
+def test_previous_framed_genre_revision_keeps_its_rendering_identity():
+    from poster_server.adapters import template
+    from poster_server.genre_frame import frame_identity
+
+    selection = next(key for key, (_, path) in guided.catalog_targets('genre').items() if path == ACTION)
+    selected = template('default', selection)
+    previous = dict(selected, application={
+        **selected['application'],
+        'adapters.py': 'bcc5730cf0ff235bb34d7da0bc7f5b27e9e0dc3c28eb2694d24a544f63fd9b1c',
+    })
+    frame = dict(frame_identity(), recipe='78d1f10c94d78baaeea30df9299ffc80b7708a3604c04456f6c107d16ee77b13')
+    request = dict(template_snapshot=previous, template_hash=fingerprint(previous), guided={'genre_frame': frame})
+    assert template_matches(request, selected)
+    request['guided']['logo_color'] = 'original'
+    assert not template_matches(request, selected)
+
+
 def test_framed_genre_preview_detects_changed_frame(studio):
     from poster_server.genre_frame import frame_identity
 
@@ -1145,9 +1162,10 @@ def test_extended_category_supports_add_modify_and_delete(studio, category, base
     add_page = studio.author.get(add_url, base_url=ORIGIN)
     color = field(add_page, 'background')
     assert color not in guided.catalog_backgrounds()
+    wording = {'poster_name' if category == 'franchise' else 'caption': 'Studio Category Trial'}
     draft = studio.author.post(add_url, base_url=ORIGIN, data=dict(
         csrf=field(add_page, 'csrf'), selection=field(add_page, 'selection'),
-        caption='Studio Category Trial', background=color, source=logo()))
+        background=color, source=logo(), **wording))
     assert draft.status_code == 302, draft.text
     added = studio.store.item(draft.location.rsplit('/', 1)[1])
     assert added['request']['guided']['destination'] == f'{category}/Studio Category Trial.jpg'
@@ -1189,6 +1207,67 @@ def test_extended_category_supports_add_modify_and_delete(studio, category, base
     queue = studio.reviewer.get(f'/posters/?category={category}', base_url=ORIGIN)
     for action in ('Add', 'Modify', 'Delete'):
         assert f'{action} · {label}'.encode() in queue.data
+
+
+def test_franchise_add_names_from_the_logo_or_an_entered_name(studio):
+    base = 'franchise/Reacher.jpg'
+    studio.remote.put(base, image_bytes('JPEG', 'green'))
+    add_url = '/posters/new?' + urlencode(dict(action='add', category='franchise', base=base))
+    form = studio.author.get(add_url, base_url=ORIGIN)
+    assert b'name="poster_name"' in form.data and b'name="caption"' not in form.data
+    assert b'<option value="white" selected>Make logo white</option>' in form.data
+    common = dict(csrf=field(form, 'csrf'), selection=field(form, 'selection'),
+                  background=field(form, 'background'), logo_color='original')
+    first = studio.author.post(add_url, base_url=ORIGIN, data=dict(common, source=(logo()[0], 'Detective Club.png')))
+    assert first.status_code == 302, first.text
+    identity = first.location.rsplit('/', 1)[1]
+    item = studio.store.item(identity)
+    assert item['request']['title'] == 'Detective Club'
+    assert item['request']['caption'] == ''
+    assert item['request']['guided']['destination'] == 'franchise/Detective Club.jpg'
+    corrected = studio.author.get(f'/posters/new?revise={identity}', base_url=ORIGIN, follow_redirects=True)
+    assert b'<h1>Modify Detective Club</h1>' in corrected.data
+    assert field(corrected, 'poster_name') == 'Detective Club'
+    assert b'<option value="original" selected>Keep original colors</option>' in corrected.data
+    blocked = studio.author.post(add_url, base_url=ORIGIN,
+                                 data=dict(common, poster_name='Reacher', source=logo()))
+    assert blocked.status_code == 409
+    forged = studio.author.post(add_url, base_url=ORIGIN,
+                                data=dict(common, caption='DRAWN CAPTION', poster_name='Different', source=logo()))
+    assert forged.status_code == 409
+    edit = studio.author.post(corrected.request.path + '?' + corrected.request.query_string.decode(),
+                              base_url=ORIGIN, data=dict(common, poster_name='Different Name',
+                              expected_revision=field(corrected, 'expected_revision')))
+    assert edit.status_code == 302 and edit.location == first.location
+    assert studio.store.item(identity)['request']['guided']['destination'] == 'franchise/Different Name.jpg'
+
+
+@pytest.mark.parametrize(('category', 'path'), [
+    ('genre', ACTION), ('playlist', PLAYLIST), ('franchise', 'franchise/Reacher.jpg'),
+])
+@pytest.mark.parametrize('treatment', ['white', 'original'])
+def test_modify_logo_treatment_reaches_poster_and_companions(studio, category, path, treatment):
+    studio.remote.put(path, image_bytes('JPEG', 'green'))
+    selection = next(key for key, (_, destination) in guided.catalog_targets(category).items() if destination == path)
+    draft = studio.create('replace', category, selection, background='#26354A',
+                          logo_color=treatment, source=logo())
+    assert draft.status_code == 302, draft.text
+    identity = studio.submit(draft.location, render=True)
+    item = studio.store.item(identity)
+    assert item['request']['guided']['logo_color'] == treatment
+    for asset in ('logo', 'standard', 'bigger'):
+        asset_response = studio.author.get(draft.location + f'/1/{asset}', base_url=ORIGIN)
+        assert asset_response.status_code == 200
+        with Image.open(BytesIO(asset_response.data)) as image:
+            colors = {pixel[:3] for pixel in image.convert('RGBA').get_flattened_data() if pixel[3] >= 248}
+            if treatment == 'white':
+                assert colors == {(255, 255, 255)}
+            else:
+                assert any(r > 210 and 150 < g < 210 and b < 120 for r, g, b in colors)
+    preview = studio.author.get(draft.location + '/1/poster', base_url=ORIGIN)
+    with Image.open(BytesIO(preview.data)) as image:
+        sample = image.resize((200, 300))
+        assert any(r > 210 and 150 < g < 210 and b < 120 for r, g, b in sample.get_flattened_data()) == (treatment == 'original')
 
 
 def test_new_catalog_add_reuses_the_published_seasonal_logo(studio):

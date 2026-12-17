@@ -263,8 +263,9 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         session.clear()
         return redirect(url_for('login'))
 
-    from .guided import ACTION_LABELS, CATEGORIES
-    app.jinja_env.globals['action_labels'] = ACTION_LABELS
+    from .guided import ACTION_LABELS, CATEGORIES, LOGO_COLOR_CATEGORIES, LOGO_COLOR_LABELS
+    app.jinja_env.globals.update(action_labels=ACTION_LABELS, logo_color_categories=LOGO_COLOR_CATEGORIES,
+                                 logo_color_labels=LOGO_COLOR_LABELS)
     submission_actions = {'all': 'All actions', **ACTION_LABELS}
     submission_categories = {'all': 'All categories', **{key: policy['name'] for key, policy in CATEGORIES.items()}}
 
@@ -454,6 +455,7 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             return render_template('guided.html', actions=guided.ACTIONS, categories=guided.CATEGORIES,
                                    action=action, category=category, previous=previous, proposing=proposing,
                                    eligible=eligible, correcting=correcting, prior_request=prior_request,
+                                   logo_color=prior_intent.get('logo_color', 'white') if correcting else 'white',
                                    revision=prior_item['revision'] if prior_item else None,
                                    example_url=guided.published_url(guided.CATEGORIES[category]['example']) if category else None,
                                    definition_required=guided.DEFINITION_REQUIRED)
@@ -470,15 +472,23 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         elif proposing:
             fields.add('proposed_title')
         elif base is not None:
-            fields.update(('caption', 'background'))
+            fields.add('background')
+            fields.add('poster_name' if category == 'franchise' else 'caption')
             if category == 'playlist':
                 fields.add('playlist_name')
         if action != 'delete' and category == 'playlist':
             fields.add('background')
         if action == 'replace':
-            fields.update(('published_blob', 'background', 'caption', 'filename_action', 'new_filename'))
+            fields.update(('published_blob', 'background', 'filename_action', 'new_filename'))
+            if category != 'franchise':
+                fields.add('caption')
             if category == 'playlist':
                 fields.add('custom_caption')
+        if action != 'delete' and category in LOGO_COLOR_CATEGORIES:
+            fields.add('logo_color')
+        logo_color = request.form.get('logo_color')
+        if logo_color is not None and logo_color not in LOGO_COLOR_LABELS:
+            raise Invalid('Choose a logo color treatment.')
         same_template = (proposing and prior_intent.get('proposed') and not prior_intent.get('base_poster')
                          or prior_request.get('template') == selection)
         correcting = bool(previous and action != 'delete' and prior_intent.get('action', 'add') == action
@@ -503,17 +513,24 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                 selected = next((entry for entry in guided.published_inventory(category) if entry['path'] == base), None)
                 if selected is None or not selected['base'] or selection != selected['base']:
                     raise Invalid('Choose a published poster as the base from this category.')
-            caption = unicodedata.normalize('NFC', request.form.get('caption', '').strip().upper())
-            if not caption:
-                raise Invalid('Enter an English caption for the new poster.')
-            if category != 'playlist':
-                path = guided.caption_path(category, caption, base)
-                title = caption
+            if category == 'franchise':
+                path = guided.franchise_path(request.form.get('poster_name', ''), request.files.get('source'), base)
+                title = Path(path).stem
             else:
-                title = request.form.get('playlist_name', '').strip()
-                path = guided.new_playlist_path(caption, base, title)
+                caption = unicodedata.normalize('NFC', request.form.get('caption', '').strip().upper())
+                if not caption:
+                    raise Invalid('Enter an English caption for the new poster.')
+                if category == 'playlist':
+                    title = request.form.get('playlist_name', '').strip()
+                    path = guided.new_playlist_path(caption, base, title)
+                else:
+                    path = guided.caption_path(category, caption, base)
+                    title = caption
         elif proposing:
-            selection,title,path = guided.proposed_mapping(category,request.form.get('proposed_title',''))
+            proposed_title = request.form.get('proposed_title', '')
+            if category == 'franchise':
+                proposed_title = Path(guided.franchise_path(proposed_title, request.files.get('source'))).stem
+            selection, title, path = guided.proposed_mapping(category, proposed_title)
         else:
             target = guided.catalog_targets(category).get(selection)
             if target is None:
@@ -522,7 +539,7 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
 
         caption_choice = request.form.get('caption', '')
         caption = unicodedata.normalize('NFC', caption_choice.strip().upper())
-        if proposing and category not in {'genre', 'playlist'}:
+        if proposing and category not in {'genre', 'playlist', 'franchise'}:
             caption = unicodedata.normalize('NFC', title.upper())
         custom_playlist = category == 'playlist' and caption_choice == 'other'
         if action == 'replace' and category == 'playlist':
@@ -554,6 +571,8 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         details = dict(action=action,category=category,destination=path,previous=observed,proposed=proposed)
         if base is not None:
             details['base_poster'] = base
+        if logo_color is not None:
+            details['logo_color'] = logo_color
         if action == 'replace':
             if category == 'genre':
                 catalog_caption = guided.genre_caption(path)
@@ -650,7 +669,7 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                             if (category != 'playlist' and not catalog_add) or not reuse:
                                 raise Invalid('A logo or overlay already exists for this filename. Choose a different destination or replace the existing artwork.')
                         details['companions'] = companions
-                        details['reuse_companions'] = reuse
+                        details['reuse_companions'] = reuse and logo_color != 'white'
                         if logo_stem:
                             details['companion_logo_stem'] = logo_stem
                         details['artwork_identity'] = artwork_identity()
@@ -705,6 +724,8 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             return render_template('add_from_poster.html', category=category, selected=selected, previous=previous,
                                    query=query, page=requested_page, page_size=page_size, correcting=correcting,
                                    revision=revision, color=color, caption=prior_request['caption'] if correcting else caption,
+                                   logo_color=intent.get('logo_color', 'white') if correcting else 'white',
+                                   poster_name=Path(intent['destination']).stem if correcting and category == 'franchise' else '',
                                    playlist_name=prior_request['title'] if correcting and category == 'playlist' else '',
                                    captions=guided.PLAYLIST_CAPTIONS, definition_required=guided.DEFINITION_REQUIRED)
         inventory = guided.replacement_inventory(category) if action == 'replace' else guided.published_inventory(category)
@@ -719,6 +740,7 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             original_caption = unicodedata.normalize('NFC', caption.strip().upper())
             _, shared_logo = guided.mapped_logo(category, key)
             caption = original_caption
+            logo_color = guided.catalog_logo_color(category, key) if category in LOGO_COLOR_CATEGORIES else None
             filename_action, new_filename = '', ''
             correcting = (prior_request.get('template') == key
                           and prior_request.get('guided', {}).get('action') == 'replace')
@@ -726,12 +748,13 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             if correcting and not reset:
                 color = prior_request['guided']['background'] or color
                 caption = prior_request['caption'] or caption
+                logo_color = prior_request['guided'].get('logo_color', logo_color)
                 filename_action = prior_request['guided'].get('filename_action', '')
                 if filename_action == 'new':
                     new_filename = prior_request['guided']['destination'].rsplit('/', 1)[1]
             return render_template('replace.html', category=category, policy=guided.CATEGORIES[category],
                                    previous=previous, query=query, page=requested_page, page_size=page_size,
-                                   selected=selected, color=color,
+                                   selected=selected, color=color, logo_color=logo_color,
                                    caption=caption, captions=tuple(dict.fromkeys((*guided.PLAYLIST_CAPTIONS, original_caption))),
                                    original_caption=original_caption, filename_action=filename_action,
                                    new_filename=new_filename,
