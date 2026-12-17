@@ -1,9 +1,14 @@
 <fieldset class="poster-color" data-poster-color>
-  <legend>Background color</legend>
+  <legend>Background color{% if optional_background %} (optional){% endif %}</legend>
   <div class="poster-color-controls">
-    <label>HEX <input name="background" value="{{ color }}" pattern="#[0-9A-Fa-f]{6}" maxlength="7" required></label>
-    <label data-color-swatch hidden>Color picker <input type="color" value="{{ color }}"></label>
+    <label>HEX <input name="background" value="{{ color }}" pattern="#[0-9A-Fa-f]{6}" maxlength="7"{% if optional_background %} placeholder="#123456"{% else %} required{% endif %}></label>
+    <div class="poster-rgb-field" data-rgb-field hidden>
+      <label for="studio-background-rgb">RGB</label>
+      <output id="studio-background-rgb" data-rgb></output>
+    </div>
+    <label data-color-swatch hidden>Color picker <input type="color" value="{{ color or '#000000' }}"></label>
     <button type="button" class="quiet" data-eyedropper hidden>Eyedropper</button>
   </div>
-  <output data-rgb hidden></output>
+  {% if optional_background %}<small>Leave blank to use the catalog color.</small>{% endif %}
+  <small data-color-error role="status" hidden></small>
 </fieldset>

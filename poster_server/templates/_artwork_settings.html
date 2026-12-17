@@ -1,5 +1,5 @@
 {% from '_background_color.html' import color_value %}
-{% if settings and settings.background %}
+{% if settings and settings.background and show_background|default(true) %}
 <dt>{{ settings.background.label }}</dt>
 <dd>{{ color_value(settings.background) }}</dd>
 {% endif %}

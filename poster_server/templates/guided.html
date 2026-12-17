@@ -25,7 +25,7 @@
   <section class="panel">
     <h2>{{ policy.name }} criteria</h2>
     <p>{{ policy.criteria|default('Use a transparent PNG logo. Studio uses the catalog layout and typography.') }}</p>
-    {% if action == 'delete' %}<p>Check the exact JPEG and explain why it should be removed. An active DIC catalog or generator reference blocks publication.</p>{% endif %}
+    {% if action == 'delete' %}<p>Check the exact JPEG and explain why it should be deleted. An active DIC catalog or generator reference blocks publication.</p>{% endif %}
     <figure>
       <a href="{{ example_url }}">
         <img class="category-example" src="{{ url_for('example', category=category) }}" alt="Published {{ policy.name }} poster example">
@@ -81,9 +81,9 @@
       {% if proposing %}
       {% include '_poster_color.html' %}
       {% elif category == 'playlist' %}
-      <label>Background color (optional)<input name="background" placeholder="#123456" pattern="#[0-9a-fA-F]{6}" maxlength="7" value="{{ prior_request.guided.background|default('') if correcting and prior_request.guided is defined else '' }}">
-        <small>Leave blank to use the catalog color.</small>
-      </label>
+      {% with color=prior_request.guided.background|default('') if correcting and prior_request.guided is defined else '', optional_background=true %}
+      {% include '_poster_color.html' %}
+      {% endwith %}
       {% endif %}
       {% endif %}
       <button>{{ 'Preview deletion target' if action == 'delete' else ('Save corrected revision' if correcting else 'Save draft') }}</button>

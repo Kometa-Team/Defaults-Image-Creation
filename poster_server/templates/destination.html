@@ -25,7 +25,10 @@
       <img src="{{ poster_url }}" alt="Proposed collection poster">
     </a>
     <h2>Proposed artwork</h2>
-    <dl>{% include '_artwork_settings.html' %}</dl>
+    {{ preview_background(settings.background) }}
+    {% if settings.logo_color or settings.caption %}
+    <dl>{% with show_background=false %}{% include '_artwork_settings.html' %}{% endwith %}</dl>
+    {% endif %}
     <p>SHA-256 <code>{{ item.artifact_hash }}</code></p>
   </section>
   {% endif %}
@@ -48,7 +51,7 @@
   <input type="hidden" name="revision" value="{{ item.revision }}">
   <input type="hidden" name="binding" value="{{ item.binding }}">
   <input type="hidden" name="target" value="{{ target }}">
-  <button name="decision" value="approved">Approve {{ 'catalog retirement and artwork removal' if catalog else ('deletion' if intent.action == 'delete' else ('rename' if intent.rename else ('artwork changes' if previous else 'addition'))) }}</button>
+  <button name="decision" value="approved">Approve {{ 'catalog retirement and artwork deletion' if catalog else ('deletion' if intent.action == 'delete' else ('rename' if intent.rename else ('artwork changes' if previous else 'addition'))) }}</button>
   <p class="small muted studio-action-status" role="status" data-form-progress-status></p>
 </form>
 {% endblock %}

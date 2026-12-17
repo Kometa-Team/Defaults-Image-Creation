@@ -5,14 +5,14 @@
   <p>A Studio Maintainer can review this request. Publication can proceed once Studio can verify the catalog and generator references.</p>
   {% elif catalog %}
   <strong>Catalog retirement included</strong>
-  <p>After approval and publication authorization, Studio drafts the catalog removal first. Once that PR merges and Studio verifies it, Studio drafts the artwork removal.</p>
+  <p>After approval and publication authorization, Studio drafts the catalog retirement first. After verifying that merge, Studio drafts the artwork deletion.</p>
   <details>
     <summary>Catalog entry</summary>
     <p><code>{{ catalog.id }}</code></p>
   </details>
   {% else %}
   <strong>Catalog change needed before publication</strong>
-  <p>Retire or update the references below in a DIC pull request so the generator stops recreating this image. After that PR merges, update Poster Studio, then publish the approved removal from Publication.</p>
+  <p>Retire or update the references below in a DIC pull request so the generator stops recreating this image. After that PR merges, update Poster Studio, then publish the approved deletion from Publication.</p>
   <details>
     <summary>View catalog references</summary>
     <ul>{% for entry in retirement.references %}<li><a href="{{ entry.url }}">{{ entry.label }}</a></li>{% endfor %}</ul>

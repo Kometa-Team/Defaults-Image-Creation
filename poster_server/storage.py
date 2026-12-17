@@ -518,7 +518,7 @@ class Store:
                            (identity,revision,approval.lastrowid,json.dumps(replacement,sort_keys=True)))
             if retirement is not None:
                 if decision != 'approved' or not replacement or item['request'].get('guided', {}).get('action') != 'delete':
-                    raise Invalid('Catalog retirement requires approval of the exact artwork removal')
+                    raise Invalid('Catalog retirement requires approval of the exact artwork deletion')
                 db.execute('INSERT INTO poster_retirement_approvals VALUES(?,?)',
                            (approval.lastrowid, json.dumps(retirement, sort_keys=True)))
         return status

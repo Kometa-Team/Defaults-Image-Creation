@@ -196,7 +196,7 @@ rendered JPEG.
   changed current image requires a new revision and review.
 - Delete captures the exact published JPEG, destination and contributor
   reason. Studio checks the installed DIC catalog and expanded generator
-  outputs before queueing and publishing a removal. Resolve any displayed
+  outputs before queueing and publishing a deletion. Resolve any displayed
   dependency before publication.
 
 The Publication page is available to Logscan Maintainers. Preview selected
@@ -256,7 +256,7 @@ Keeping the original colors flags an exception in the maintainer queue and
 approval screen. Studio accepts either treatment. Previews display the
 background in HEX and RGB.
 
-To request several removals, select the posters across gallery pages, then
+To request several deletions, select the posters across gallery pages, then
 review the selection. Give each poster a reason or use a shared reason.
 Studio checks the exact files again and submits separate requests for Maintainer
 review. Each approved deletion still needs publication authorization and
