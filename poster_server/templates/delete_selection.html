@@ -30,7 +30,7 @@
         <img class="category-example" src="{{ url_for('replacement_thumbnail', category=category, blob=row.blob) }}" alt="{{ row.label }}">
         <figcaption><code>{{ row.path }}</code></figcaption>
       </figure>
-      {% with retirement = row.retirement %}{% include '_deletion_retirement.html' %}{% endwith %}
+      {% with retirement = row.retirement, catalog = row.catalog %}{% include '_deletion_retirement.html' %}{% endwith %}
       {% if rows | length > 1 %}
       <details{% if row.reason %} open{% endif %}>
         <summary>Individual reason</summary>

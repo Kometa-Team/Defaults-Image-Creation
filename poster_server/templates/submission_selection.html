@@ -1,0 +1,28 @@
+{% extends 'base.html' %}
+{% block content %}
+<a class="back" href="{{ url_for('index') }}">Back to submissions</a>
+<h1>{{ 'Review selected submissions' if operation == 'review' else 'Remove selected submissions from the queue?' }}</h1>
+{% if operation == 'withdraw' %}
+<p>Removing a submission withdraws its request from Studio. Published artwork is managed through the Delete workflow.</p>
+{% endif %}
+<form action="{{ url_for('submission_selection') }}" method="post">
+  <input type="hidden" name="csrf" value="{{ session.csrf }}">
+  <ul class="submission-list">
+  {% for item in items %}
+    <li>
+      <input type="hidden" name="submission" value="{{ item.id }}:{{ item.revision }}">
+      <div>
+        <a href="{{ url_for('detail', identity=item.id, revision=item.revision) }}">{{ item.request.title }}</a>
+        {% if operation == 'review' and config.POSTER_LOGSCAN_SIGN_IN and g.user.role == 'maintainer'
+              and item.owner != g.user.id and item.status == 'ready_for_review' %}
+        <p><a href="{{ url_for('destination_review', identity=item.id) }}">Review changes</a></p>
+        {% endif %}
+      </div>
+      <span class="badge">{{ submission_actions[item.action] }}</span>
+      <span class="badge {{ item.status }}">{{ item.status|replace('_',' ') }}</span>
+    </li>
+  {% endfor %}
+  </ul>
+  {% if operation == 'withdraw' %}<button class="danger" name="operation" value="confirm_withdraw">Remove from queue</button>{% endif %}
+</form>
+{% endblock %}

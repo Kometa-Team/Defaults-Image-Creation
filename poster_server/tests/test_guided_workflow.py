@@ -1044,8 +1044,39 @@ def test_deletion_requests_bypass_artwork_revision_quota(studio, count):
     assert len(studio.store.list(author)) == 3
 
 
-def test_single_removal_explains_catalog_retirement_then_allows_publication(studio, monkeypatch):
+class CatalogGitHubFixture(GitHubFixture):
+    def head(self, branch):
+        assert branch == 'main'
+        return super().head('master')
+
+    def ref(self, branch):
+        return super().ref('master' if branch == 'main' else branch)
+
+    def path_entry(self, tree, path):
+        blob = self.lookup(tree, path)
+        if blob:
+            return dict(type='blob', mode='100644', sha=blob, size=len(self.blobs[blob]))
+
+    def request(self, category, value=None, *, payload=None, params=None):
+        if category != 'create_pull':
+            return super().request(category, value, payload=payload, params=params)
+        from poster_server import catalog_retirement as catalog
+        assert payload['base'] == catalog.BRANCH
+        try:
+            return super().request(category, value, payload=dict(payload, base='master'), params=params)
+        finally:
+            self.pull['head']['repo']['full_name'] = catalog.REPOSITORY
+            self.pull['base'].update(ref=catalog.BRANCH, repo={'full_name': catalog.REPOSITORY})
+
+
+def test_catalog_retirement_and_artwork_remove_in_order_with_restart(studio, tmp_path):
+    from create_defaults.bulk.catalog import load_catalog
+    from create_defaults.bulk.retirement import LEDGER_PATH, parse_retirements
+    from poster_server import catalog_retirement as catalog
+
     path = 'genre/1001 Movies You Must See Before You Die.jpg'
+    filename = catalog.PREFIX + 'genre.yml'
+    binding = catalog.plan(path)
     studio.remote.put(path, image_bytes('JPEG', 'green'))
     gallery = studio.author.get('/posters/new?action=delete&category=genre', base_url=ORIGIN)
     url = '/posters/delete/genre/selection'
@@ -1053,29 +1084,111 @@ def test_single_removal_explains_catalog_retirement_then_allows_publication(stud
     payload = dict(csrf=field(gallery, 'csrf'), target=target)
     review = studio.author.post(url, base_url=ORIGIN, data=dict(payload, step='review'))
     assert b'Why should this poster be removed?' in review.data
-    assert b'name="reason_0"' not in review.data
-    assert b'Catalog change needed before publication' in review.data
-    assert b'create_defaults/bulk/catalog/genre.yml' in review.data
-    reason = 'Retire the entry and remove the published poster.'
-    outcome = studio.author.post(url, base_url=ORIGIN, data=dict(payload, step='submit', reason=reason))
+    assert b'Catalog retirement included' in review.data
+    outcome = studio.author.post(url, base_url=ORIGIN, data=dict(payload, step='submit', reason='Retire this poster.'))
     assert outcome.status_code == 201, outcome.text
     identity = studio.store.list(studio.store.logscan_user(MAINTAINER))[0]['id']
     detail_url = '/posters/submissions/' + identity
-    detail = studio.author.get(detail_url, base_url=ORIGIN)
-    assert b'Catalog change needed before publication' in detail.data
-    assert b'ca982ba3' in detail.data
-    assert studio.decision(detail_url).status_code == 302
-    blocked = studio.plan(identity)
-    assert b'0 planned GitHub pull requests' in blocked.data
-    assert b'Catalog change required' in blocked.data
-    assert studio.remote.pr_writes == 0
+    approval = studio.reviewer.get(detail_url + '/destination', base_url=ORIGIN)
+    assert b'Approve catalog retirement and artwork removal' in approval.data
+    assert studio.decision(detail_url, page=approval).status_code == 302
+    plan = studio.plan(identity)
+    assert b'1 planned GitHub pull requests' in plan.data and b'1 additional DIC' in plan.data
+    studio.confirm(plan)
 
-    monkeypatch.setattr(guided, 'artwork_references', lambda: {})
-    assert b'Catalog change needed' not in studio.author.get(detail_url, base_url=ORIGIN).data
-    studio.confirm(studio.plan(identity))
-    studio.draft_and_restart()
+    dic = CatalogGitHubFixture()
+    for source in guided.CATALOG.glob('*.yml'):
+        dic.put(catalog.PREFIX + source.name, source.read_bytes())
+    dic.put(catalog.LEDGER, LEDGER_PATH.read_bytes())
+    original = dic.default_files[filename]
+    assert run_once(studio.store, studio.remote, dic)
+    assert dic.pr_writes == 1 and studio.remote.pr_writes == 0
+    studio.due()
+    studio.store = Store(studio.store.root)
+    assert run_once(studio.store, studio.remote, dic)
+    receipt, = receipts(studio.store)
+    assert receipt['catalog_pr'] == 3 and receipt['pr'] is None and studio.remote.pr_writes == 0
+    assert set(dic.files) == {catalog.LEDGER}
+    changed = dic.blobs[dic.files[catalog.LEDGER]]
+    assert parse_retirements(changed) == {binding['id']: {'path': path, 'fingerprint': binding['fingerprint']}}
+    assert dic.default_files[filename] == original
+    ledger = tmp_path / 'retired-posters.json'
+    ledger.write_bytes(changed)
+    with patch('create_defaults.bulk.retirement.LEDGER_PATH', ledger):
+        assert binding['id'] not in {item.id for item in load_catalog(['Genre'])}
+        with pytest.raises(ValueError, match='has been retired'):
+            load_catalog(['Genre'], posters=[binding['id']])
+        historical = load_catalog(['Genre'], posters=[binding['id']], include_retired=True)
+        assert historical[0].id == binding['id']
+
+    dic.default = MERGE
+    dic.pull.update(state='closed', merged=True, merged_at='2026-12-16T12:00:00Z', merge_commit_sha=MERGE)
+    studio.due()
+    assert run_once(studio.store, studio.remote, dic)
+    assert studio.remote.pr_writes == 0
+    [blocked] = receipts(studio.store)
+    assert blocked['state'] == 'needs_attention'
+    assert 'still contains a reference' in blocked['error']
+    dic.default_files.update(dic.files)
+    # The fake server uses a fixed tree ID for its merged tree.
+    catalog.snapshot.cache_clear()
+    retry(studio.store, studio.store.logscan_user(MAINTAINER), blocked['batch'])
+    assert run_once(studio.store, studio.remote, dic)
+    studio.due()
+    assert run_once(studio.store, studio.remote, dic)
+    assert (dic.pr_writes, studio.remote.pr_writes) == (1, 1)
     del studio.remote.default_files[path]
-    assert studio.merge()['state'] == 'published'
+    studio.remote.default = MERGE
+    studio.remote.pull.update(state='closed', merged=True, merged_at='2026-12-16T12:00:00Z', merge_commit_sha=MERGE)
+    studio.due()
+    assert run_once(studio.store, studio.remote, dic)
+    receipt, = receipts(studio.store)
+    assert (receipt['state'], receipt['catalog_pr'], receipt['pr']) == ('published', 3, 3)
+
+
+def test_catalog_retirement_rejects_changed_definition(studio):
+    from poster_server import catalog_retirement as catalog
+
+    path = 'genre/1001 Movies You Must See Before You Die.jpg'
+    binding = catalog.plan(path)
+    assert binding
+    records = [dict(row, display_name='Changed') if row['id'] == binding['id'] else row
+               for row in catalog.installed_records()]
+    with pytest.raises(ValueError, match='catalog entry or its references changed'):
+        catalog.changes((records, guided.references_for(records), '1' * 40, {}),
+                        [{'destination': path, 'retirement': binding}])
+
+
+def test_submission_filters_and_bulk_withdraw_keep_revision_and_permissions(studio):
+    from uuid import uuid4
+
+    owner = studio.store.logscan_user({'id': '11', 'name': 'Contributor', 'maintainer': False})
+    reviewer = studio.store.logscan_user(MAINTAINER)
+    ids = {}
+    with studio.store.db() as db:
+        for action, actor in [('add', owner), ('replace', owner), ('delete', owner), ('private', reviewer)]:
+            identity = ids[action] = uuid4().hex
+            db.execute('INSERT INTO submissions VALUES(?,?,1)', (identity, actor['id']))
+            request = dict(kind='default', title=f'Test {action}', guided={'action': action})
+            db.execute("INSERT INTO revisions VALUES(?,1,?,'test',NULL,NULL,NULL,'ready_for_review',0)",
+                       (identity, json.dumps(request)))
+    filtered = studio.author.get('/posters/?action=delete', base_url=ORIGIN)
+    assert b'Test delete' in filtered.data and b'Test replace' not in filtered.data
+    listing = studio.author.get('/posters/', base_url=ORIGIN)
+    assert b'Test add' in listing.data and b'Test private' not in listing.data
+    url = '/posters/submissions/selection'
+    payload = dict(csrf=field(listing, 'csrf'), submission=[ids['add']+':1', ids['replace']+':1'])
+    review = studio.author.post(url, base_url=ORIGIN, data=dict(payload, operation='review'))
+    assert b'Test add' in review.data and b'Test replace' in review.data
+    stale = studio.author.post(url, base_url=ORIGIN, data=dict(payload, operation='confirm_withdraw',
+                               submission=[ids['add']+':1', ids['replace']+':2']))
+    assert stale.status_code == 409 and studio.store.item(ids['add'])['status'] == 'ready_for_review'
+    unauthorized = studio.author.post(url, base_url=ORIGIN, data=dict(payload, operation='confirm_withdraw',
+                                      submission=[ids['add']+':1', ids['private']+':1']))
+    assert unauthorized.status_code == 403 and studio.store.item(ids['add'])['status'] == 'ready_for_review'
+    assert studio.author.post(url, base_url=ORIGIN, data=dict(payload, operation='confirm_withdraw')).status_code == 302
+    assert [row['status'] for row in (studio.store.item(ids['add']), studio.store.item(ids['replace']))] == ['withdrawn', 'withdrawn']
+    assert studio.store.item(ids['delete'])['status'] == 'ready_for_review'
 
 
 def test_delete_disk_error_keeps_the_reason_on_the_review_form(studio, monkeypatch):

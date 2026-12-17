@@ -260,9 +260,55 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         session.clear()
         return redirect(url_for('login'))
 
+    submission_actions = {'all': 'All actions', 'add': 'Add', 'replace': 'Replace', 'delete': 'Delete'}
+
+    def submission_action(metadata):
+        intent = metadata.get('guided', {})
+        action = intent.get('action')
+        if action == 'replace' and intent.get('filename_action') == 'new':
+            return 'add'
+        return action if action in {'add', 'replace', 'delete'} else 'add'
+
     @app.get('/')
     def index():
-        return render_template('index.html',items=store.list(g.user, kind='default' if authority else None))
+        view = request.args.get('action', 'all')
+        if view not in submission_actions:
+            abort(400)
+        items = store.list(g.user, kind='default' if authority else None)
+        for item in items:
+            item['metadata'] = json.loads(item['request'])
+            item['action'] = submission_action(item['metadata'])
+        matching = [item for item in items if view == 'all' or item['action'] == view]
+        page_size = 25
+        pages = max(1, (len(matching) + page_size - 1) // page_size)
+        page = max(1, min(pages, request.args.get('page', 1, type=int)))
+        start = (page - 1) * page_size
+        return render_template('index.html', items=matching[start:start+page_size], page=page, pages=pages,
+                               view=view, submission_actions=submission_actions)
+
+    @app.post('/submissions/selection')
+    def submission_selection():
+        action = request.form.get('operation')
+        selected = request.form.getlist('submission')
+        if action not in {'review', 'withdraw', 'confirm_withdraw'} or not 1 <= len(selected) <= 100:
+            raise Invalid('Select between 1 and 100 submissions and choose an action.')
+        items = []
+        seen = set()
+        for token in selected:
+            identity, revision = token.split(':', 1) if ':' in token else ('', '')
+            if not re.fullmatch('[a-f0-9]{32}', identity) or not re.fullmatch('[1-9][0-9]{0,6}', revision) or identity in seen:
+                raise Invalid('Choose each current submission once.')
+            seen.add(identity)
+            item = accessible(identity, inspect=False)
+            if item['revision'] != int(revision):
+                raise Invalid('A selected submission changed. Refresh the queue and select it again.')
+            item['action'] = submission_action(item['request'])
+            items.append(item)
+        if action == 'confirm_withdraw':
+            store.withdraw_selected(g.user, [(item['id'], item['revision']) for item in items])
+            return redirect(url_for('index'))
+        return render_template('submission_selection.html', items=items, operation=action,
+                               submission_actions=submission_actions)
 
     @app.post('/submissions/<identity>/withdraw')
     def withdraw_submission(identity):
@@ -300,7 +346,9 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                 confirm(store, g.user, result['plan'], request.form['confirm'])
                 return redirect(url_for('publication'))
         items = [item for item in store.list(g.user, kind='default') if item['status'] == 'approved']
-        return render_template('publication.html', items=items, result=result,
+        catalog_drafts = sum(any(member.get('retirement') for member in batch['members'])
+                             for batch in result['plan']['batches']) if result else 0
+        return render_template('publication.html', items=items, result=result, catalog_drafts=catalog_drafts,
                                receipts=receipts(store), publish_enabled=publish_enabled)
 
     @app.route('/new',methods=['GET','POST'])
@@ -658,13 +706,14 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             selection[path] = blob
 
         def review_page(error=None, shared='', individual=()):
+            from .catalog_retirement import plan as catalog_plan
             inventory = {item['path']: item for item in guided.published_inventory(category)}
             rows = []
             for index, (path, blob) in enumerate(selection.items()):
                 item = inventory.get(path)
                 if not item or item['blob'] != blob:
                     raise Invalid('The gallery has changed. Go back and select the current artwork again.')
-                rows.append(dict(item, retirement=guided.deletion_blocker(path),
+                rows.append(dict(item, retirement=guided.deletion_blocker(path), catalog=catalog_plan(path),
                                  reason=individual[index] if individual else ''))
             return render_template('delete_selection.html', category=category, rows=rows, back_url=back_url,
                                    error=error, shared=shared,
@@ -733,13 +782,15 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         receipt = store.publication_receipt(identity,item['revision'])
         retirement = (deletion_blocker(intent['destination']) if intent.get('action') == 'delete'
                       and (not receipt or receipt['state'] != 'published') else None)
+        from .catalog_retirement import plan as catalog_plan
+        catalog = catalog_plan(intent['destination']) if retirement else None
         dependency = DEFINITION_REQUIRED if intent.get('proposed') else None
         issue = caption_issue(item['request']) if not receipt or receipt['state'] != 'published' else None
         from .artwork import companion_rows, poster_change
         companions = companion_rows(item) if item['status'] != 'stale' else {}
         return render_template('detail.html',item=item,history=store.history(identity), intent=intent,
                                companions=companions, poster_change=poster_change(item),
-                               dependency=dependency, retirement=retirement, receipt=receipt, translation_issue=issue, weblate=WEBLATE)
+                               dependency=dependency, retirement=retirement, catalog=catalog, receipt=receipt, translation_issue=issue, weblate=WEBLATE)
 
     def caption_issue(submission):
         try:
@@ -773,28 +824,33 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             raise Invalid('Review the current destination again') from None
         if (value['id'],value['revision'],value['binding']) != (item['id'],item['revision'],item['binding']):
             raise Invalid('The revision changed after destination review')
-        return value['previous']
+        return value
 
     @app.get('/submissions/<identity>/destination')
     def destination_review(identity):
         if not authority or g.user['role'] != 'maintainer':
             abort(403)
         item = accessible(identity)
-        if item['status'] != 'ready_for_review' or item['owner'] == g.user['id']:
-            raise Invalid('A separate Maintainer must review a submitted revision')
+        from .catalog_retirement import plan as catalog_plan
         from .publication_plan import destination_for
         path = destination_for(item)
+        intent = item['request'].get('guided', {})
+        catalog = catalog_plan(path) if intent.get('action') == 'delete' else None
+        eligible = item['status'] == 'ready_for_review' or (
+            item['status'] == 'approved' and catalog and not store.publication_receipt(item['id'], item['revision']))
+        if not eligible or item['owner'] == g.user['id']:
+            raise Invalid('A separate Maintainer must review a submitted revision')
         previous = target_for_review(item,path)
         signer = URLSafeTimedSerializer(store.secret, salt='poster-studio-destination')
-        target = signer.dumps(dict(id=identity,revision=item['revision'],binding=item['binding'],previous=previous))
-        intent = item['request'].get('guided', {})
+        target = signer.dumps(dict(id=identity,revision=item['revision'],binding=item['binding'],
+                                   previous=previous,catalog=catalog))
         from .guided import DEFINITION_REQUIRED, deletion_blocker
         dependency = DEFINITION_REQUIRED if intent.get('proposed') else None
         retirement = deletion_blocker(path) if intent.get('action') == 'delete' else None
         from .artwork import companion_rows, poster_change
         return render_template('destination.html',item=item,path=path,previous=previous,target=target,
                                companions=companion_rows(item), poster_change=poster_change(item),
-                               intent=intent,dependency=dependency,retirement=retirement)
+                               intent=intent,dependency=dependency,retirement=retirement,catalog=catalog)
 
     def target_for_review(item, path):
         from .replacement import current, same_image
@@ -818,7 +874,7 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         if not authority or g.user['role'] != 'maintainer':
             abort(403)
         item = accessible(identity)
-        previous = reviewed_destination(item,request.args.get('target',''))
+        previous = reviewed_destination(item,request.args.get('target',''))['previous']
         if previous is None:
             abort(404)
         from .replacement import image_from
@@ -835,18 +891,25 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         if len(decisions) != 1:
             raise Invalid('Choose exactly one review decision')
         decision, = decisions
-        replacement = None
+        replacement = catalog = None
         if authority and decision == 'approved':
             if g.user['role'] != 'maintainer' or item['owner'] == g.user['id']:
                 abort(403)
             from .publication_plan import destination_for
             from .replacement import same_image
-            replacement = reviewed_destination(item,request.form.get('target',''))
-            observed = target_for_review(item,destination_for(item))
+            from .catalog_retirement import plan as catalog_plan
+            target = reviewed_destination(item,request.form.get('target',''))
+            replacement = target['previous']
+            path = destination_for(item)
+            observed = target_for_review(item,path)
+            if item['request'].get('guided', {}).get('action') == 'delete':
+                catalog = catalog_plan(path)
+                if catalog != target.get('catalog'):
+                    raise Invalid('The catalog scope changed. Review the deletion again.')
             if (replacement is None and observed is not None) or (replacement and not same_image(replacement,observed)):
                 raise Invalid('The canonical destination changed. Review it again.')
         store.decide(identity,g.user,decision,revision,request.form.get('binding',''),
-                     request.form.get('reason',''),replacement=replacement)
+                     request.form.get('reason',''),replacement=replacement,retirement=catalog)
         return redirect(url_for('detail',identity=identity))
 
     @app.get('/submissions/<identity>/<int:revision>/<asset>')

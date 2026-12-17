@@ -17,7 +17,7 @@ def historical_records():
 
 
 def export_index():
-    definitions = load_catalog(["All"])
+    definitions = load_catalog(["All"], include_retired=True)
     catalog, families, _ = Planner(generators=GENERATORS).expand(definitions)
     historical = historical_records()
     parents = {child: parent for parent, children in families.items() for child in children}

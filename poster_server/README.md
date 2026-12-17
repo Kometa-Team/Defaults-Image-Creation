@@ -211,6 +211,10 @@ worker with a GitHub App installation token or a fine-grained token scoped to
 `Kometa-Team/Default-Images` with Contents and Pull requests read/write.
 Set `POSTER_GITHUB_TOKEN_FILE` to the absolute path to the token file on the
 Docker host. It must be readable by UID 10001. Only the publisher mounts it.
+For automatic catalog retirements, the same credential also needs Contents and
+Pull requests read/write on `Kometa-Team/Defaults-Image-Creation`. The worker
+uses that repository only for the approved catalog step. Both repositories
+retain their normal review and merge controls.
 Start both services in the same Compose project:
 
 ```sh
@@ -231,6 +235,10 @@ If a GitHub owner closed a draft without merging, create a new revision and
 obtain fresh approval before publishing it again. The same volume stores
 approvals, leases, and receipts. Stopping the worker preserves them.
 
+Submissions shows the requested action and offers Add, Replace, and Delete
+filters. Select rows to open a review list or confirm withdrawing those
+requests from the Studio queue.
+
 The Add, Replace, and Delete galleries share search and page-size controls.
 For an addition, choose a published starting point and set its logo, color,
 and English caption. Playlist additions also take the playlist name. The New
@@ -241,13 +249,16 @@ To request several removals, select the posters across gallery pages, then
 review the selection. Give each poster a reason or use a shared reason.
 Studio checks the exact files again and submits separate requests for Maintainer
 review. Each approved deletion still needs publication authorization and
-GitHub review. An existing catalog or generator reference is shown as a catalog
-change needed, with a link to the DIC source. The contributor can submit the
-request and a Maintainer can approve it while that change is in review. After
-the catalog PR merges, update Poster Studio so it can verify the reference is
-gone, then publish the approved removal. GitHub merge removes the approved
-JPEG. Deletion requests can be saved even when artwork upload revision limits
-are reached. Review snapshots still count toward the disk budget.
+GitHub review. For a directly mapped English-only catalog entry that has no
+other dependencies, the Maintainer reviews the exact catalog retirement and
+JPEG as one request. After publication authorization, the publisher opens a
+DIC retirement-ledger draft against `main`, verifies its merge and that the
+entry is inactive in the catalog, then opens the artwork draft against Default-Images `master`.
+The two PRs are linked from Studio. Generator, shared and referenced catalog
+entries require a catalog maintainer to resolve their dependencies before
+artwork publication can proceed. The contributor workflow is the same.
+Deletion requests can be saved even when artwork upload revision limits are
+reached. Review snapshots still count toward the disk budget.
 
 ## Reused capabilities and deliberate limits
 

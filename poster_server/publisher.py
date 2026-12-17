@@ -19,6 +19,7 @@ from create_defaults.regular_files import regular
 from create_people_posters.github_inventory_core import GitHubError, blob_sha
 
 from .adapters import fingerprint
+from . import catalog_retirement as catalog
 from .publication_plan import (
     BRANCH, MAX_ARTIFACT_BYTES, REPOSITORY, collision_key, destinations, limits, matches_destination, member_cost, member_files,
 )
@@ -27,7 +28,6 @@ from .storage import Invalid, Store
 
 LOGGER = logging.getLogger(__name__)
 COMMIT = re.compile(r'[0-9a-f]{40}')
-API = f'https://api.github.com/repos/{REPOSITORY}'
 ROUTES = {
     'repository': ('GET', ''),
     'ref': ('GET', '/git/ref/heads/{}'),
@@ -60,7 +60,10 @@ def oid(value):
 
 
 class GitHub:
-    def __init__(self, token, session):
+    def __init__(self, token, session, *, catalog_repository=False):
+        self.repository = catalog.REPOSITORY if catalog_repository else REPOSITORY
+        self.branch = catalog.BRANCH if catalog_repository else BRANCH
+        self.api = 'https://api.github.com/repos/' + self.repository
         self.session = session
         self.session.trust_env = False
         self.session.headers.update({'Authorization': 'Bearer ' + token,
@@ -70,7 +73,7 @@ class GitHub:
         verb, route = ROUTES[category]
         path = route.format(quote(str(value),safe='/')) if value is not None else route
         try:
-            with self.session.request(verb,API+path,params=params,json=payload,timeout=(5,25),
+            with self.session.request(verb,self.api+path,params=params,json=payload,timeout=(5,25),
                                       allow_redirects=False,stream=True) as response:
                 status = response.status_code
                 if not 200 <= status < 300:
@@ -102,8 +105,8 @@ class GitHub:
 
     def head(self, branch):
         meta = self.request('repository')
-        if (meta['full_name'] != REPOSITORY or meta['default_branch'] != BRANCH
-                or meta.get('archived') or meta.get('disabled') or branch != BRANCH):
+        if (meta['full_name'] != self.repository or meta['default_branch'] != self.branch
+                or meta.get('archived') or meta.get('disabled') or branch != self.branch):
             raise Failure('Repository identity or default branch changed')
         head = self.ref(branch)
         return head, self.commit(head)['tree']['sha']
@@ -229,7 +232,7 @@ def verify_branch(github, head, expected):
             raise Failure('Publication branch tree differs from approved changes')
 
 
-def stage(github, lease, branch, expected):
+def stage(github, lease, branch, expected, *, prerequisite=None):
     from .caption_policy import MissingTranslation, TranslationUnavailable, validate_caption
     from .guided import validate_filename_choice
 
@@ -282,6 +285,8 @@ def stage(github, lease, branch, expected):
         branch_head = oid(commit['sha'])
         verify_branch(github,branch_head,expected)
         lease.validate()
+        if prerequisite:
+            prerequisite()
         if github.ref(BRANCH) != head:
             raise Failure('Default branch advanced before publishing branch',retry=True)
         try:
@@ -292,6 +297,8 @@ def stage(github, lease, branch, expected):
         branch_head = github.ref(branch)
     verify_branch(github,branch_head,expected)
     lease.validate()
+    if prerequisite:
+        prerequisite()
     if github.ref(BRANCH) != head or github.ref(branch) != branch_head:
         raise Failure('GitHub branch changed before opening the draft',retry=True)
     try:
@@ -363,7 +370,132 @@ def reconcile(github, lease, pr, branch, expected):
                  verified=verified,error=None if complete else 'Some merged paths differ from the approved changes')
 
 
-def run_once(store, github):
+def catalog_edits(github, tree, members):
+    try:
+        return catalog.changes(catalog.snapshot(github, tree), members)
+    except Invalid as error:
+        raise Failure(str(error)) from None
+    except (OSError, BulkError, ValueError, KeyError, TypeError, catalog.yaml.YAMLError, RecursionError):
+        raise Failure('Could not verify the live catalog for retirement') from None
+
+
+def catalog_expected(edits):
+    return {path: ({'previous': {'blob': previous}}, data, blob_sha(data))
+            for path, (previous, data) in edits.items()}
+
+
+def verify_catalog_branch(github, branch_head, members):
+    commit = github.commit(branch_head)
+    parents = commit['parents']
+    if len(parents) != 1:
+        raise Failure('Catalog retirement branch contains unexpected commits')
+    parent = github.commit(oid(parents[0]['sha']))
+    edits = catalog_edits(github, parent['tree']['sha'], members)
+    if not edits:
+        raise Failure('Catalog retirement draft contains no approved removals')
+    expected = catalog_expected(edits)
+    verify_branch(github, branch_head, expected)
+    return expected
+
+
+def stage_catalog(github, lease, branch, head, tree, edits, members):
+    expected = catalog_expected(edits)
+    try:
+        branch_head = github.ref(branch)
+    except Failure as error:
+        if error.status != 404:
+            raise
+        branch_head = None
+    if branch_head is None:
+        changes = []
+        for path, (_, data, sha) in expected.items():
+            lease.validate()
+            blob = github.request('create_blob', payload={
+                'encoding': 'base64', 'content': base64.b64encode(data).decode('ascii')})
+            if blob['sha'] != sha:
+                raise Failure('Retired catalog blob differs from the approved edit')
+            changes.append({'path': path, 'mode': '100644', 'type': 'blob', 'sha': sha})
+        lease.guard()
+        created = github.request('create_tree', payload={'base_tree': tree, 'tree': changes})
+        lease.guard()
+        commit = github.request('create_commit', payload={'message': 'Retire approved poster catalog entries',
+                                'tree': oid(created['sha']), 'parents': [head]})
+        branch_head = oid(commit['sha'])
+        verify_catalog_branch(github, branch_head, members)
+        lease.validate()
+        if github.ref(catalog.BRANCH) != head:
+            raise Failure('DIC main advanced before creating the retirement branch', retry=True)
+        try:
+            github.request('create_ref', payload={'ref': 'refs/heads/' + branch, 'sha': branch_head})
+        except Failure as error:
+            if error.status not in {409, 422}:
+                raise
+        branch_head = github.ref(branch)
+    verify_catalog_branch(github, branch_head, members)
+    lease.validate()
+    if github.ref(catalog.BRANCH) != head or github.ref(branch) != branch_head:
+        raise Failure('DIC branch changed before opening the retirement draft', retry=True)
+    try:
+        github.request('create_pull', payload={'head': branch, 'base': catalog.BRANCH, 'draft': True,
+                       'title': 'Retire approved poster catalog entries',
+                       'body': f'Poster Studio publication batch {lease.id}. Artwork removal follows verification of this merge.'})
+    except Failure as error:
+        if error.status != 422:
+            raise
+    pull = github.find_pull(branch, None)
+    if not pull:
+        raise Failure('Catalog draft is not visible yet', retry=True)
+    if pull['head']['sha'] != branch_head or pull['draft'] is not True:
+        raise Failure('Catalog draft has an unexpected head or draft state')
+    return pull
+
+
+def retire_catalog(github, lease, members):
+    branch = 'poster-studio/retire-' + lease.id
+    receipt = lease.catalog_receipt()
+    pull = github.find_pull(branch, receipt['pr'] if receipt else None)
+    head, tree = github.head(catalog.BRANCH)
+    if pull is None:
+        if receipt:
+            raise Failure('The recorded catalog pull request is unavailable')
+        edits = catalog_edits(github, tree, members)
+        if not edits:
+            return head
+        pull = stage_catalog(github, lease, branch, head, tree, edits, members)
+
+    number, branch_head = pull['number'], oid(pull['head']['sha'])
+    if (type(number) is not int or number < 1
+            or (receipt and (receipt['pr'], receipt['head']) != (number, branch_head))
+            or pull['head']['ref'] != branch or pull['head']['repo']['full_name'] != catalog.REPOSITORY
+            or pull['base']['ref'] != catalog.BRANCH or pull['base']['repo']['full_name'] != catalog.REPOSITORY):
+        raise Failure('Catalog pull request identity differs from the authorized retirement')
+    expected = verify_catalog_branch(github, branch_head, members)
+    if pull['changed_files'] != len(expected):
+        raise Failure('Catalog pull request contains unexpected changes')
+    check_diff(github.request('files', number, params={'per_page': 100}), expected)
+    lease.record_catalog(number, branch_head)
+    if pull['state'] == 'open' and pull['merged'] is False:
+        if github.ref(branch) != branch_head:
+            raise Failure('Catalog draft branch changed')
+        # Validate the current definitions even while the reviewed changes await merge.
+        catalog_edits(github, tree, members)
+        return False
+    if pull['state'] == 'closed' and pull['merged'] is False:
+        raise Failure('Catalog retirement draft closed without a merge')
+    if pull['state'] != 'closed' or pull['merged'] is not True or not pull['merged_at']:
+        raise Failure('Catalog retirement merge has not been confirmed', retry=True)
+    merge = oid(pull['merge_commit_sha'])
+    history = github.request('compare', merge + '...' + head, params={'per_page': 1})
+    if history['status'] not in {'ahead', 'identical'} or history['merge_base_commit']['sha'] != merge:
+        raise Failure('Catalog retirement merge is not reachable from DIC main', retry=True)
+    if catalog_edits(github, tree, members):
+        raise Failure('DIC main still contains a reference to the approved removal')
+    if github.ref(catalog.BRANCH) != head:
+        raise Failure('DIC main changed during retirement verification', retry=True)
+    return head
+
+
+def run_once(store, github, catalog_github=None):
     lease = work(store)
     if lease is None:
         return False
@@ -372,8 +504,31 @@ def run_once(store, github):
         expected = files_for(lease)
         branch = 'poster-studio/' + lease.id
         pr = github.find_pull(branch,lease.pr)
+        prerequisite = None
+        retiring = [member for member in lease.batch['members'] if member.get('retirement')]
+        if retiring:
+            if catalog_github is None:
+                raise Failure('The publisher needs write access to the DIC repository for catalog retirement')
+            if pr is None:
+                _, occupied = destinations(github, [member['destination'] for member in retiring])
+                if not all(matches_destination(member, occupied) for member in retiring):
+                    raise Failure('An approved JPEG changed before catalog retirement')
+            try:
+                catalog_head = retire_catalog(catalog_github, lease, retiring)
+            except Failure as error:
+                if error.status in {401, 403, 404} and not error.retry:
+                    raise Failure('Verify that the publisher token has DIC Contents and Pull requests access') from None
+                raise
+            if not catalog_head:
+                lease.finish('publishing')
+                return True
+
+            def prerequisite():
+                if catalog_github.ref(catalog.BRANCH) != catalog_head:
+                    raise Failure('DIC main advanced before opening the artwork draft', retry=True)
+
         if pr is None:
-            pr = stage(github,lease,branch,expected)
+            pr = stage(github,lease,branch,expected,prerequisite=prerequisite)
         reconcile(github,lease,pr,branch,expected)
     except (Failure, Invalid, OSError, BulkError, GitHubError, KeyError, TypeError, ValueError) as error:
         message = str(error) if isinstance(error,Failure) else 'Publication evidence is unavailable or changed'
@@ -393,10 +548,11 @@ def main():
     if not 20 <= len(token) <= 4096 or not re.fullmatch(r'[A-Za-z0-9_.-]+',token):
         raise SystemExit('GitHub credential is invalid')
     store = Store(os.environ['POSTER_STORAGE'])
-    with requests.Session() as session:
+    with requests.Session() as session, requests.Session() as catalog_session:
         github = GitHub(token,session)
+        dic = GitHub(token, catalog_session, catalog_repository=True)
         while True:
-            if not run_once(store,github):
+            if not run_once(store,github,dic):
                 time.sleep(10)
 
 

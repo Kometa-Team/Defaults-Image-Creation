@@ -147,3 +147,18 @@ main figcaption { margin-top: 8px; text-align: center; overflow-wrap: anywhere; 
 .delete-card:has(input:checked) { border-color: var(--accent); }
 .delete-card input[type="checkbox"] { width: 1.35rem; height: 1.35rem; margin: auto; }
 .poster-gallery:has(.delete-review-card) { grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr)); }
+
+.submission-filters { margin-bottom: 1rem; }
+.submission-filters [aria-current="page"] { outline: 2px solid var(--accent); }
+.submission-list { list-style: none; padding: 0; }
+.submission-list li { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: .75rem; padding: .75rem 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.submission-list li p { margin: .15rem 0 0; }
+.submission-check { display: flex; align-items: center; gap: .4rem; margin: 0; }
+.submission-check[hidden] { display: none; }
+.submission-check input { width: 1.25rem; height: 1.25rem; margin: 0; }
+.submission-controls { align-items: center; }
+.submission-status { display: flex; gap: .35rem; flex-wrap: wrap; }
+@media(max-width: 600px) {
+  .submission-list li { grid-template-columns: auto minmax(0, 1fr); }
+  .submission-status { grid-column: 2; }
+}
