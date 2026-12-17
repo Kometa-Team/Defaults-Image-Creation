@@ -10,7 +10,7 @@
 </div>
 <nav class="actions submission-filters" aria-label="Filter submissions by action">
   {% for value, label in submission_actions.items() %}
-  <a class="button quiet" href="{{ url_for('index', action=value, category=category) }}"{% if view == value %} aria-current="page"{% endif %}>{{ label }}</a>
+  <a class="button quiet" href="{{ url_for('index', action=value, category=category) }}" {% if value != 'all' %}data-submission-action="{{ value }}"{% endif %}{% if view == value %} aria-current="page"{% endif %}>{{ label }}</a>
   {% endfor %}
 </nav>
 <nav class="actions submission-filters" aria-label="Filter submissions by category">
@@ -39,7 +39,7 @@
           <p class="small muted">{{ item.contributor }} · Revision {{ item.revision }}</p>
         </div>
         <div class="submission-status">
-          <span class="badge">{{ submission_actions[item.action] }}{% if item.category %} · {{ submission_categories[item.category] }}{% endif %}</span>
+          <span class="badge" data-submission-action="{{ item.action }}">{{ submission_actions[item.action] }}{% if item.category %} · {{ submission_categories[item.category] }}{% endif %}</span>
           <span class="badge {{ item.status }}">{{ item.status|replace('_',' ') }}</span>
         </div>
       </li>

@@ -19,7 +19,7 @@ from werkzeug.security import generate_password_hash
 
 from create_defaults.bulk.common import atomic_bytes, reject_links, sha256
 from create_defaults.regular_files import regular
-from .adapters import ROOT, fingerprint, template, template_matches
+from .adapters import NAME_ONLY_CATEGORIES, ROOT, fingerprint, template, template_matches
 
 MAX_UPLOAD = 8 * 1024**2
 MAX_PIXELS = 24_000_000
@@ -196,8 +196,9 @@ class Store:
                 request = item['request']
                 from .artwork import check_companions
                 check_companions(request, item['report'], folder)
-                deleting = request.get('guided', {}).get('action') == 'delete'
-                matching = (fingerprint(request['template_snapshot']) == request['template_hash'] if deleting
+                intent = request.get('guided', {})
+                exact = intent.get('action') == 'delete' or 'rename' in intent
+                matching = (fingerprint(request['template_snapshot']) == request['template_hash'] if exact
                             else template_matches(request, template(request['kind'],request['template'])))
                 if (json.loads(regular(folder,'request.json').read_bytes()) != item['request']
                         or sha256(regular(folder,'source')) != item['source_hash']
@@ -216,6 +217,8 @@ class Store:
         title, caption = metadata.get('title','').strip(), metadata.get('caption','').strip()
         if kind == 'default':
             caption = caption.upper()
+            if caption and isinstance(selection, str) and selection.partition('.')[0] in NAME_ONLY_CATEGORIES:
+                raise Invalid('This category uses a poster name and logo.')
         if not 1 <= len(title) <= 120 or len(caption) > 200 or any(ord(c)<32 for c in title+caption):
             raise Invalid('Enter a title up to 120 characters and a caption up to 200 characters')
         selected = template(kind, selection)
@@ -252,6 +255,16 @@ class Store:
 
     def create_deletion(self, user, guided, raw, identity=None):
         return self._save_revision(user, self._deletion_request(guided, raw), raw, identity, deletion=True)
+
+    def create_rename(self, user, selection, guided, raw, identity=None, *, expected_revision=None):
+        original = guided['rename']['original']
+        digest = hashlib.sha256(raw).hexdigest()
+        if digest != original['sha256'] or len(raw) != original['size']:
+            raise Invalid('Published artwork changed while saving the rename.')
+        selected = dict(kind='default', target=original['path'], action='rename')
+        request = dict(kind='default', template=selection, title=Path(guided['destination']).stem, caption='',
+                       template_hash=fingerprint(selected), template_snapshot=selected, source_hash=digest, guided=guided)
+        return self._save_revision(user, request, raw, identity, expected_revision=expected_revision)
 
     def _deletion_request(self, guided, raw):
         previous = guided['previous']
@@ -324,11 +337,11 @@ class Store:
                 raise Invalid('Studio has reached its 2 GiB artwork storage limit and cannot save the review image. Ask a Studio Maintainer to free storage and retry.')
             raise Invalid('Studio has reached its 2 GiB artwork storage limit. Ask a Studio Maintainer to free storage and retry.')
 
-    def _record_revision(self, db, folder, identity, revision, request, raw, deletion, status, now):
+    def _record_revision(self, db, folder, identity, revision, request, raw, use_source, status, now):
         atomic_bytes(folder/'source',raw)
         atomic_bytes(folder/'request.json',json.dumps(request).encode())
-        artifact = 'source' if deletion else None
-        artifact_hash = request['source_hash'] if deletion else None
+        artifact = 'source' if use_source else None
+        artifact_hash = request['source_hash'] if use_source else None
         db.execute('INSERT INTO revisions VALUES(?,?,?,?,?,?,NULL,?,?)',
                    (identity,revision,json.dumps(request),request['source_hash'],artifact,artifact_hash,status,now))
 
@@ -347,6 +360,22 @@ class Store:
         with self.db() as db:
             self._check_capacity(len(raw), deletion=deletion)
             intent = request.get('guided', {})
+            if intent.get('category') in NAME_ONLY_CATEGORIES and (intent.get('action') == 'add' or 'rename' in intent):
+                from .publication_plan import collision_key
+
+                destination = intent['destination']
+                pending = db.execute("""SELECT json_extract(r.request,'$.guided.destination') AS destination
+                    FROM submissions s JOIN revisions r ON r.id=s.id AND r.revision=s.revision
+                    WHERE s.id<>? AND r.status NOT IN ('withdrawn','rejected','superseded')
+                    AND (json_extract(r.request,'$.guided.action')='add'
+                        OR json_type(r.request,'$.guided.rename') IS NOT NULL)
+                    AND json_extract(r.request,'$.guided.category')=?
+                    AND NOT EXISTS (SELECT 1 FROM poster_batch_members m
+                        WHERE m.submission=s.id AND m.revision=r.revision AND m.state='published')
+                    """, (identity or '', intent['category']))
+                key = collision_key(destination)
+                if any(collision_key(row['destination']) == key for row in pending):
+                    raise Invalid(f'{destination} is already in another Studio submission. Choose a different poster name.')
             if intent.get('action') == 'add' and intent.get('base_poster'):
                 from .guided import catalog_backgrounds, nearby_background
                 color = intent['background']
@@ -381,8 +410,9 @@ class Store:
                 db.execute('INSERT INTO submissions VALUES(?,?,?)',(identity,user['id'],revision))
             folder = self.directory(identity,revision)
             folder.mkdir(parents=True,exist_ok=False,mode=0o700)
+            exact = deletion or 'rename' in intent
             self._record_revision(db, folder, identity, revision, request, raw,
-                                  deletion, 'preview' if deletion else 'draft', time.time())
+                                  exact, 'preview' if exact else 'draft', time.time())
         return identity
 
     def withdraw(self, identity, user, revision):

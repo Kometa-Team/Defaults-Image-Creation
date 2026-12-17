@@ -171,8 +171,8 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         return response
 
     def wants_replace_json():
-        return (request.endpoint == 'new' and request.method == 'POST'
-                and request.args.get('action') == 'replace'
+        editing = request.endpoint == 'new' and request.args.get('action') == 'replace'
+        return (request.method == 'POST' and (editing or request.endpoint == 'rename_poster')
                 and request.accept_mimetypes.best == 'application/json')
 
     from .replacement import ArtworkUnavailable
@@ -263,8 +263,9 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         session.clear()
         return redirect(url_for('login'))
 
-    from .guided import ACTION_LABELS, CATEGORIES
-    app.jinja_env.globals['action_labels'] = ACTION_LABELS
+    from .guided import ACTION_LABELS, CATEGORIES, LOGO_COLOR_CATEGORIES, LOGO_COLOR_LABELS, NAME_ONLY_CATEGORIES
+    app.jinja_env.globals.update(action_labels=ACTION_LABELS, logo_color_categories=LOGO_COLOR_CATEGORIES,
+                                 logo_color_labels=LOGO_COLOR_LABELS, name_only_categories=NAME_ONLY_CATEGORIES)
     submission_actions = {'all': 'All actions', **ACTION_LABELS}
     submission_categories = {'all': 'All categories', **{key: policy['name'] for key, policy in CATEGORIES.items()}}
 
@@ -371,7 +372,7 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                 confirm(store, g.user, result['plan'], request.form['confirm'])
                 return redirect(url_for('publication'))
         items = [item for item in store.list(g.user, kind='default') if item['status'] == 'approved']
-        catalog_drafts = sum(any(member.get('retirement') for member in batch['members'])
+        catalog_drafts = sum(any(member.get('retirement') or member.get('rename') for member in batch['members'])
                              for batch in result['plan']['batches']) if result else 0
         return render_template('publication.html', items=items, result=result, catalog_drafts=catalog_drafts,
                                receipts=receipts(store), publish_enabled=publish_enabled)
@@ -454,6 +455,7 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             return render_template('guided.html', actions=guided.ACTIONS, categories=guided.CATEGORIES,
                                    action=action, category=category, previous=previous, proposing=proposing,
                                    eligible=eligible, correcting=correcting, prior_request=prior_request,
+                                   logo_color=prior_intent.get('logo_color', 'white') if correcting else 'white',
                                    revision=prior_item['revision'] if prior_item else None,
                                    example_url=guided.published_url(guided.CATEGORIES[category]['example']) if category else None,
                                    definition_required=guided.DEFINITION_REQUIRED)
@@ -470,15 +472,23 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         elif proposing:
             fields.add('proposed_title')
         elif base is not None:
-            fields.update(('caption', 'background'))
+            fields.add('background')
+            fields.add('poster_name' if category in NAME_ONLY_CATEGORIES else 'caption')
             if category == 'playlist':
                 fields.add('playlist_name')
         if action != 'delete' and category == 'playlist':
             fields.add('background')
         if action == 'replace':
-            fields.update(('published_blob', 'background', 'caption', 'filename_action', 'new_filename'))
+            fields.update(('published_blob', 'background', 'filename_action', 'new_filename'))
+            if category not in NAME_ONLY_CATEGORIES:
+                fields.add('caption')
             if category == 'playlist':
                 fields.add('custom_caption')
+        if action != 'delete' and category in LOGO_COLOR_CATEGORIES:
+            fields.add('logo_color')
+        logo_color = request.form.get('logo_color')
+        if logo_color is not None and logo_color not in LOGO_COLOR_LABELS:
+            raise Invalid('Choose a logo color treatment.')
         same_template = (proposing and prior_intent.get('proposed') and not prior_intent.get('base_poster')
                          or prior_request.get('template') == selection)
         correcting = bool(previous and action != 'delete' and prior_intent.get('action', 'add') == action
@@ -493,6 +503,11 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             raise Invalid('The submission changed. Reopen the current revision to make corrections.')
         if set(request.form) - fields or any(len(request.form.getlist(k)) != 1 for k in request.form):
             raise Invalid('One or more inputs are unavailable for this action or category')
+        source = request.files.get('source')
+        caption_choice = request.form.get('caption', '')
+        if base is not None and category not in NAME_ONLY_CATEGORIES:
+            caption_choice = caption_choice.strip() or guided.logo_filename_stem(source, 200)
+        caption = unicodedata.normalize('NFC', caption_choice.strip().upper())
         if action == 'delete':
             if request.files or not 1 <= len(reason) <= 1000:
                 raise Invalid('Enter a reason for deleting the selected published poster')
@@ -503,26 +518,30 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                 selected = next((entry for entry in guided.published_inventory(category) if entry['path'] == base), None)
                 if selected is None or not selected['base'] or selection != selected['base']:
                     raise Invalid('Choose a published poster as the base from this category.')
-            caption = unicodedata.normalize('NFC', request.form.get('caption', '').strip().upper())
-            if not caption:
-                raise Invalid('Enter an English caption for the new poster.')
-            if category != 'playlist':
-                path = guided.caption_path(category, caption, base)
-                title = caption
+            if category in NAME_ONLY_CATEGORIES:
+                path = guided.named_poster_path(category, request.form.get('poster_name', ''), source, base)
+                title = Path(path).stem
             else:
-                title = request.form.get('playlist_name', '').strip()
-                path = guided.new_playlist_path(caption, base, title)
+                if not caption:
+                    raise Invalid('Enter an English caption for the new poster.')
+                if category == 'playlist':
+                    title = request.form.get('playlist_name', '').strip()
+                    path = guided.new_playlist_path(caption, base, title)
+                else:
+                    path = guided.caption_path(category, caption, base)
+                    title = caption
         elif proposing:
-            selection,title,path = guided.proposed_mapping(category,request.form.get('proposed_title',''))
+            proposed_title = request.form.get('proposed_title', '').strip() or guided.logo_filename_stem(source, 100)
+            if category in NAME_ONLY_CATEGORIES:
+                proposed_title = Path(guided.named_poster_path(category, proposed_title, None)).stem
+            selection, title, path = guided.proposed_mapping(category, proposed_title)
         else:
             target = guided.catalog_targets(category).get(selection)
             if target is None:
                 raise Invalid('Choose an eligible collection or playlist from this category')
             title,path = target
 
-        caption_choice = request.form.get('caption', '')
-        caption = unicodedata.normalize('NFC', caption_choice.strip().upper())
-        if proposing and category not in {'genre', 'playlist'}:
+        if proposing and category not in (NAME_ONLY_CATEGORIES | {'genre', 'playlist'}):
             caption = unicodedata.normalize('NFC', title.upper())
         custom_playlist = category == 'playlist' and caption_choice == 'other'
         if action == 'replace' and category == 'playlist':
@@ -552,8 +571,12 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         if action == 'delete' and observed is None:
             raise Invalid('The selected poster is no longer published. Review the current inventory.')
         details = dict(action=action,category=category,destination=path,previous=observed,proposed=proposed)
+        if proposed and category in NAME_ONLY_CATEGORIES:
+            details['poster_name_only'] = True
         if base is not None:
             details['base_poster'] = base
+        if logo_color is not None:
+            details['logo_color'] = logo_color
         if action == 'replace':
             if category == 'genre':
                 catalog_caption = guided.genre_caption(path)
@@ -650,7 +673,7 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                             if (category != 'playlist' and not catalog_add) or not reuse:
                                 raise Invalid('A logo or overlay already exists for this filename. Choose a different destination or replace the existing artwork.')
                         details['companions'] = companions
-                        details['reuse_companions'] = reuse
+                        details['reuse_companions'] = reuse and logo_color != 'white'
                         if logo_stem:
                             details['companion_logo_stem'] = logo_stem
                         details['artwork_identity'] = artwork_identity()
@@ -669,6 +692,78 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         if wants_replace_json():
             return jsonify(location=location), 201
         return redirect(location)
+
+    @app.post('/rename/<category>')
+    def rename_poster(category):
+        if not authority or category not in NAME_ONLY_CATEGORIES:
+            abort(404)
+        from . import guided
+        from .artwork import paths
+        from .catalog_rename import installed_records, plan
+        from .replacement import companion_image, current_artwork
+
+        selection = request.form.get('selection', '')
+        target = guided.catalog_targets(category).get(selection)
+        if not target or request.files:
+            raise Invalid('Choose a published poster and enter its new name.')
+        _, source = target
+        name = request.form.get('poster_name', '')
+        destination = guided.named_poster_path(category, name, None, source)
+        previous = request.form.get('revise')
+        expected_revision = request.form.get('expected_revision', type=int)
+        if previous:
+            item = accessible(previous)
+            if item['owner'] != g.user['id']:
+                abort(403)
+            if item['request']['template'] != selection or item['revision'] != expected_revision:
+                raise Invalid('The submission changed. Reopen the current revision to rename the poster.')
+        require_unmapped_destination(guided, category, destination)
+        catalog = plan(source, destination)
+        records = installed_records()
+        record = next(row for row in records if row['id'] == catalog['id'])
+        current = current_artwork([source, destination])
+        if current[destination] is not None:
+            raise Invalid('The new filename already exists. Choose a different poster name.')
+        if not current[source] or current[source][0]['blob'] != request.form.get('published_blob'):
+            raise Invalid('The published artwork changed. Reopen it in Modify.')
+        original, raw = current[source]
+        logo_stem, shared = guided.mapped_logo(category, selection)
+        old_paths, new_paths = paths(source, logo_stem=logo_stem), paths(destination)
+        companions = {}
+        for kind, old in old_paths.items():
+            after = new_paths[kind]
+            if old != after:
+                companions[kind] = dict(source=old, destination=after, shared=shared)
+
+        observed = rename_companions(companions)
+        for kind, row in companions.items():
+            blob = observed.get(kind)
+            row['blob'] = blob
+            if blob:
+                data = companion_image(blob, row['source'])
+                row.update(size=len(data), sha256=hashlib.sha256(data).hexdigest())
+        intent = dict(action='replace', category=category, destination=destination, previous=None, proposed=False,
+                      background='',
+                      rename=dict(original=original, catalog=catalog, catalog_logo=record['composer']['logo'],
+                                  companions=companions))
+        identity = store.create_rename(g.user, selection, intent, raw, previous, expected_revision=expected_revision)
+        location = url_for('detail', identity=identity)
+        if wants_replace_json():
+            return jsonify(location=location), 201
+        return redirect(location)
+
+    def rename_companions(companions):
+        from .replacement import companion_blobs
+
+        old = {kind: row['source'] for kind, row in companions.items()}
+        new = {'new-' + kind: row['destination'] for kind, row in companions.items()}
+        if not old:
+            return {}
+        observed = companion_blobs(old | new)
+        for kind, path in new.items():
+            if observed.pop(kind):
+                raise Invalid(f'{path} already exists. Choose a different poster name.')
+        return observed
 
     def require_unmapped_destination(guided, category, destination):
         from .publication_plan import collision_key
@@ -695,16 +790,16 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                 selected = next((item for item in guided.published_inventory(category) if item['path'] == base), None)
                 if selected is None or not selected['base']:
                     abort(404)
-            color, caption, _ = guided.replacement_defaults(category, selected['base'])
+            color, _, _ = guided.replacement_defaults(category, selected['base'])
             occupied = guided.catalog_backgrounds() | store.draft_backgrounds(previous)
             saved_color = intent.get('background') if correcting else None
             color = (saved_color if saved_color and saved_color not in occupied
                      else guided.nearby_background(saved_color or color, occupied | {color}))
-            if category == 'genre' or (category != 'playlist' and not caption):
-                caption = guided.genre_caption(base)
             return render_template('add_from_poster.html', category=category, selected=selected, previous=previous,
                                    query=query, page=requested_page, page_size=page_size, correcting=correcting,
-                                   revision=revision, color=color, caption=prior_request['caption'] if correcting else caption,
+                                   revision=revision, color=color, caption=prior_request['caption'] if correcting else '',
+                                   logo_color=intent.get('logo_color', 'white') if correcting else 'white',
+                                   poster_name=Path(intent['destination']).stem if correcting and category in NAME_ONLY_CATEGORIES else '',
                                    playlist_name=prior_request['title'] if correcting and category == 'playlist' else '',
                                    captions=guided.PLAYLIST_CAPTIONS, definition_required=guided.DEFINITION_REQUIRED)
         inventory = guided.replacement_inventory(category) if action == 'replace' else guided.published_inventory(category)
@@ -719,6 +814,7 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             original_caption = unicodedata.normalize('NFC', caption.strip().upper())
             _, shared_logo = guided.mapped_logo(category, key)
             caption = original_caption
+            logo_color = guided.catalog_logo_color(category, key) if category in LOGO_COLOR_CATEGORIES else None
             filename_action, new_filename = '', ''
             correcting = (prior_request.get('template') == key
                           and prior_request.get('guided', {}).get('action') == 'replace')
@@ -726,12 +822,15 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             if correcting and not reset:
                 color = prior_request['guided']['background'] or color
                 caption = prior_request['caption'] or caption
+                logo_color = prior_request['guided'].get('logo_color', logo_color)
                 filename_action = prior_request['guided'].get('filename_action', '')
                 if filename_action == 'new':
                     new_filename = prior_request['guided']['destination'].rsplit('/', 1)[1]
+            rename = prior_request['guided'].get('rename') if correcting and not reset else None
             return render_template('replace.html', category=category, policy=guided.CATEGORIES[category],
+                                   rename_name=Path(prior_request['guided']['destination']).stem if rename else '',
                                    previous=previous, query=query, page=requested_page, page_size=page_size,
-                                   selected=selected, color=color,
+                                   selected=selected, color=color, logo_color=logo_color,
                                    caption=caption, captions=tuple(dict.fromkeys((*guided.PLAYLIST_CAPTIONS, original_caption))),
                                    original_caption=original_caption, filename_action=filename_action,
                                    new_filename=new_filename,
@@ -949,6 +1048,15 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         if not intent:
             return observed
         previous = intent['previous']
+        if rename := intent.get('rename'):
+            from .catalog_rename import plan
+
+            original = rename['original']
+            if (plan(original['path'], path) != rename['catalog']
+                    or not same_image(original, current(original['path']))
+                    or rename_companions(rename['companions']) != {
+                        kind: row['blob'] for kind, row in rename['companions'].items()}):
+                raise Invalid('The catalog or published artwork changed. Create a fresh rename request.')
         if (previous is None and observed is not None) or (previous and not same_image(previous,observed)):
             raise Invalid('The canonical destination changed. Create and submit a fresh revision.')
         if 'companions' in intent:

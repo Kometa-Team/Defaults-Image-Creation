@@ -160,6 +160,15 @@ main figcaption { margin-top: 8px; text-align: center; overflow-wrap: anywhere; 
 .poster-gallery:has(.delete-review-card) { grid-template-columns: repeat(auto-fill, minmax(min(100%, 280px), 1fr)); }
 
 .submission-filters { margin-bottom: 1rem; }
+[data-submission-action="add"] { --submission-color: #a4d8b8; --submission-border: #4d7963; --submission-fill: #274c3b35; }
+[data-submission-action="replace"] { --submission-color: #ead59e; --submission-border: #8d7748; --submission-fill: #614b2135; }
+[data-submission-action="delete"] { --submission-color: #e9b0b5; --submission-border: #88575d; --submission-fill: #612a3235; }
+.submission-filters .button[data-submission-action],
+.submission-status .badge[data-submission-action] {
+  color: var(--submission-color);
+  border-color: var(--submission-border);
+  background: var(--submission-fill);
+}
 .submission-filters [aria-current="page"] { outline: 2px solid var(--accent); }
 .submission-list { list-style: none; padding: 0; }
 .submission-list li { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: .75rem; padding: .75rem 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }

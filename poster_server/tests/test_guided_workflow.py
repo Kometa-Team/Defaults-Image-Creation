@@ -514,6 +514,23 @@ def test_custom_caption_requires_synced_translation(studio, monkeypatch):
     assert merged['state'] == 'published' and merged['verified_head'] == MERGE
 
 
+def test_previous_framed_genre_revision_keeps_its_rendering_identity():
+    from poster_server.adapters import template
+    from poster_server.genre_frame import frame_identity
+
+    selection = next(key for key, (_, path) in guided.catalog_targets('genre').items() if path == ACTION)
+    selected = template('default', selection)
+    previous = dict(selected, application={
+        **selected['application'],
+        'adapters.py': 'bcc5730cf0ff235bb34d7da0bc7f5b27e9e0dc3c28eb2694d24a544f63fd9b1c',
+    })
+    frame = dict(frame_identity(), recipe='78d1f10c94d78baaeea30df9299ffc80b7708a3604c04456f6c107d16ee77b13')
+    request = dict(template_snapshot=previous, template_hash=fingerprint(previous), guided={'genre_frame': frame})
+    assert template_matches(request, selected)
+    request['guided']['logo_color'] = 'original'
+    assert not template_matches(request, selected)
+
+
 def test_framed_genre_preview_detects_changed_frame(studio):
     from poster_server.genre_frame import frame_identity
 
@@ -1068,6 +1085,31 @@ def test_add_from_published_gallery_creates_new_draft(studio, category, base, ca
     assert revised['request']['caption'] == (caption + ' Revised').upper()
 
 
+@pytest.mark.parametrize(('category', 'base', 'extra', 'destination'), [
+    ('genre', ACTION, {}, 'genre/Logo Caption.jpg'),
+    ('seasonal', 'seasonal/aapi.jpg', {}, 'seasonal/Logo Caption.jpg'),
+    ('playlist', PLAYLIST, {'playlist_name': 'My Playlist'}, 'playlist/My Playlist (Logo Caption).jpg'),
+])
+def test_captioned_add_suggests_caption_from_upload(studio, category, base, extra, destination):
+    studio.remote.put(base, image_bytes('JPEG', 'green'))
+    url = '/posters/new?' + urlencode(dict(action='add', category=category, base=base))
+    form = studio.author.get(url, base_url=ORIGIN)
+    assert re.search(rb'<input name="caption" value=""[^>]*data-logo-filename', form.data)
+    added = studio.author.post(url, base_url=ORIGIN, data=dict(
+        csrf=field(form, 'csrf'), selection=field(form, 'selection'),
+        background=field(form, 'background'), source=(logo()[0], 'Logo Caption.PNG'), **extra))
+    assert added.status_code == 302, added.text
+    saved = studio.store.item(added.location.rsplit('/', 1)[1])['request']
+    assert saved['caption'] == 'LOGO CAPTION'
+    assert saved['guided']['destination'] == destination
+
+    proposal = studio.create('add', category, 'unmapped', source=(logo()[0], 'Proposed Collection.png'))
+    assert proposal.status_code == 302, proposal.text
+    saved_proposal = studio.store.item(proposal.location.rsplit('/', 1)[1])['request']
+    suffix = ' (Timeline Order)' if category == 'playlist' else ''
+    assert saved_proposal['guided']['destination'] == f'{category}/Proposed Collection{suffix}.jpg'
+
+
 @pytest.mark.parametrize('proposed', [False, True])
 def test_corrected_add_reopens_catalog_and_legacy_proposal_forms(studio, proposed, monkeypatch):
     from poster_server import caption_policy
@@ -1145,9 +1187,11 @@ def test_extended_category_supports_add_modify_and_delete(studio, category, base
     add_page = studio.author.get(add_url, base_url=ORIGIN)
     color = field(add_page, 'background')
     assert color not in guided.catalog_backgrounds()
+    name_field = 'poster_name' if category in guided.NAME_ONLY_CATEGORIES else 'caption'
+    wording = {name_field: 'Studio Category Trial'}
     draft = studio.author.post(add_url, base_url=ORIGIN, data=dict(
         csrf=field(add_page, 'csrf'), selection=field(add_page, 'selection'),
-        caption='Studio Category Trial', background=color, source=logo()))
+        background=color, source=logo(), **wording))
     assert draft.status_code == 302, draft.text
     added = studio.store.item(draft.location.rsplit('/', 1)[1])
     assert added['request']['guided']['destination'] == f'{category}/Studio Category Trial.jpg'
@@ -1189,6 +1233,121 @@ def test_extended_category_supports_add_modify_and_delete(studio, category, base
     queue = studio.reviewer.get(f'/posters/?category={category}', base_url=ORIGIN)
     for action in ('Add', 'Modify', 'Delete'):
         assert f'{action} · {label}'.encode() in queue.data
+
+
+@pytest.mark.parametrize(('category', 'base'), [
+    ('franchise', 'franchise/Reacher.jpg'),
+    ('universe', 'universe/avp.jpg'),
+    ('studio', 'studio/101 Studios.jpg'),
+])
+def test_name_only_add_suggests_the_logo_filename_and_allows_edits(studio, category, base):
+    studio.remote.put(base, image_bytes('JPEG', 'green'))
+    add_url = '/posters/new?' + urlencode(dict(action='add', category=category, base=base))
+    form = studio.author.get(add_url, base_url=ORIGIN)
+    assert b'name="poster_name"' in form.data and b'name="caption"' not in form.data
+    common = dict(csrf=field(form, 'csrf'), selection=field(form, 'selection'),
+                  background=field(form, 'background'))
+    if category == 'franchise':
+        assert b'<option value="white" selected>Make logo white</option>' in form.data
+        common['logo_color'] = 'original'
+
+    first = studio.author.post(add_url, base_url=ORIGIN, data=dict(common, source=(logo()[0], 'Detective Club.png')))
+    assert first.status_code == 302, first.text
+    identity = first.location.rsplit('/', 1)[1]
+    item = studio.store.item(identity)
+    assert item['request']['title'] == 'Detective Club'
+    assert item['request']['caption'] == ''
+    assert item['request']['guided']['destination'] == f'{category}/Detective Club.jpg'
+    assert item['request']['guided']['poster_name_only'] is True
+
+    duplicate = studio.create('add', category, 'unmapped', proposed_title='dEtEcTiVe ClUb', source=logo())
+    assert duplicate.status_code == 409 and b'already in another Studio submission' in duplicate.data
+    studio.remote.put(f'{category}/Already Used.JPG', image_bytes('JPEG', 'green'))
+    published = studio.create('add', category, 'unmapped', source=(logo()[0], 'already used.png'))
+    assert published.status_code == 409 and b'collision' in published.data
+
+    corrected = studio.author.get(f'/posters/new?revise={identity}', base_url=ORIGIN, follow_redirects=True)
+    assert b'<h1>Modify Detective Club</h1>' in corrected.data
+    assert field(corrected, 'poster_name') == 'Detective Club'
+    if category == 'franchise':
+        assert b'<option value="original" selected>Keep original colors</option>' in corrected.data
+    blocked = studio.author.post(add_url, base_url=ORIGIN, data=dict(
+        common, poster_name=base.rsplit('/', 1)[1], source=logo()))
+    assert blocked.status_code == 409
+    forged = studio.author.post(add_url, base_url=ORIGIN,
+                                data=dict(common, caption='DRAWN CAPTION', poster_name='Different', source=logo()))
+    assert forged.status_code == 409
+    edit = studio.author.post(corrected.request.full_path, base_url=ORIGIN, data=dict(
+        common, poster_name='Different Name', expected_revision=field(corrected, 'expected_revision')))
+    assert edit.status_code == 302 and edit.location == first.location
+    assert studio.store.item(identity)['request']['guided']['destination'] == f'{category}/Different Name.jpg'
+
+    key = next(key for key, (_, destination) in guided.catalog_targets(category).items() if destination == base)
+    modify = studio.author.get('/posters/new?' + urlencode(dict(action='replace', category=category, poster=key)),
+                               base_url=ORIGIN)
+    assert modify.status_code == 200
+    assert b'name="caption"' not in modify.data
+    assert base.encode() in modify.data
+
+    proposal = studio.create('add', category, 'unmapped', source=(logo()[0], 'Proposed Collection.png'))
+    assert proposal.status_code == 302, proposal.text
+    proposed = studio.store.item(proposal.location.rsplit('/', 1)[1])['request']
+    assert proposed['guided']['destination'] == f'{category}/Proposed Collection.jpg'
+    assert proposed['caption'] == ''
+
+
+def test_studio_add_does_not_inherit_the_starting_poster_caption(studio, tmp_path):
+    from create_defaults import create_poster
+    from poster_server.adapters import render
+
+    base = 'studio/other.jpg'
+    studio.remote.put(base, image_bytes('JPEG', 'green'))
+    add_url = '/posters/new?' + urlencode(dict(action='add', category='studio', base=base))
+    form = studio.author.get(add_url, base_url=ORIGIN)
+    added = studio.author.post(add_url, base_url=ORIGIN, data=dict(
+        csrf=field(form, 'csrf'), selection=field(form, 'selection'),
+        background=field(form, 'background'), poster_name='New Studio', source=logo()))
+    assert added.status_code == 302, added.text
+
+    key = next(key for key, (_, destination) in guided.catalog_targets('studio').items() if destination == base)
+    modified = studio.create('replace', 'studio', key, source=logo())
+    assert modified.status_code == 302, modified.text
+    for response, expected in ((added, ''), (modified, 'OTHER STUDIOS')):
+        identity = response.location.rsplit('/', 1)[1]
+        item = studio.store.item(identity)
+        output = tmp_path / identity
+        output.mkdir()
+        with patch.object(create_poster, 'create_poster', wraps=create_poster.create_poster) as compose:
+            render(item['request'], studio.store.directory(identity, item['revision']) / 'source', output)
+        assert compose.call_args.args[0].text == expected
+
+
+@pytest.mark.parametrize(('category', 'path'), [
+    ('genre', ACTION), ('playlist', PLAYLIST), ('franchise', 'franchise/Reacher.jpg'),
+])
+@pytest.mark.parametrize('treatment', ['white', 'original'])
+def test_modify_logo_treatment_reaches_poster_and_companions(studio, category, path, treatment):
+    studio.remote.put(path, image_bytes('JPEG', 'green'))
+    selection = next(key for key, (_, destination) in guided.catalog_targets(category).items() if destination == path)
+    draft = studio.create('replace', category, selection, background='#26354A',
+                          logo_color=treatment, source=logo())
+    assert draft.status_code == 302, draft.text
+    identity = studio.submit(draft.location, render=True)
+    item = studio.store.item(identity)
+    assert item['request']['guided']['logo_color'] == treatment
+    for asset in ('logo', 'standard', 'bigger'):
+        asset_response = studio.author.get(draft.location + f'/1/{asset}', base_url=ORIGIN)
+        assert asset_response.status_code == 200
+        with Image.open(BytesIO(asset_response.data)) as image:
+            colors = {pixel[:3] for pixel in image.convert('RGBA').get_flattened_data() if pixel[3] >= 248}
+            if treatment == 'white':
+                assert colors == {(255, 255, 255)}
+            else:
+                assert any(r > 210 and 150 < g < 210 and b < 120 for r, g, b in colors)
+    preview = studio.author.get(draft.location + '/1/poster', base_url=ORIGIN)
+    with Image.open(BytesIO(preview.data)) as image:
+        sample = image.resize((200, 300))
+        assert any(r > 210 and 150 < g < 210 and b < 120 for r, g, b in sample.get_flattened_data()) == (treatment == 'original')
 
 
 def test_new_catalog_add_reuses_the_published_seasonal_logo(studio):
@@ -1364,6 +1523,131 @@ class CatalogGitHubFixture(GitHubFixture):
         finally:
             self.pull['head']['repo']['full_name'] = catalog.REPOSITORY
             self.pull['base'].update(ref=catalog.BRANCH, repo={'full_name': catalog.REPOSITORY})
+
+
+@pytest.mark.parametrize(('category', 'source'), [
+    ('franchise', 'franchise/Reacher.jpg'),
+    ('universe', 'universe/avp.jpg'),
+    ('studio', 'studio/101 Studios.jpg'),
+])
+def test_modify_can_save_and_correct_a_rename_without_upload(studio, category, source):
+    poster = image_bytes('JPEG', 'green')
+    studio.remote.put(source, poster)
+    selection = next(key for key, (_, path) in guided.catalog_targets(category).items() if path == source)
+    page_url = '/posters/new?' + urlencode(dict(action='replace', category=category, poster=selection))
+    page = studio.author.get(page_url, base_url=ORIGIN)
+    assert b'Rename published poster' in page.data
+    payload = dict(csrf=field(page, 'csrf'), selection=selection, published_blob=field(page, 'published_blob'),
+                   poster_name='Renamed Poster')
+    url = f'/posters/rename/{category}'
+    occupied = f'{category}/Renamed Poster.jpg'
+    studio.remote.put(occupied, poster)
+    blocked = studio.author.post(url, base_url=ORIGIN, data=payload, headers={'Accept': 'application/json'})
+    assert blocked.status_code == 409 and 'already exists' in blocked.json['error']
+    del studio.remote.default_files[occupied]
+
+    saved = studio.author.post(url, base_url=ORIGIN, data=payload)
+    assert saved.status_code == 302, saved.text
+    identity = saved.location.rsplit('/', 1)[1]
+    item = studio.store.inspect(identity)
+    assert item['status'] == 'preview'
+    assert studio.author.get(saved.location + '/1/poster', base_url=ORIGIN).data == poster
+    assert item['request']['guided']['destination'] == occupied
+
+    corrected = studio.author.get('/posters/new?' + urlencode(dict(revise=identity)),
+                                  base_url=ORIGIN, follow_redirects=True)
+    assert field(corrected, 'poster_name') == 'Renamed Poster'
+    edit = studio.author.post(url, base_url=ORIGIN, data=dict(
+        payload, revise=identity, expected_revision=field(corrected, 'expected_revision'), poster_name='Corrected Name'))
+    assert edit.status_code == 302 and edit.location == saved.location
+    revised = studio.store.item(identity)
+    assert revised['request']['guided']['destination'] == f'{category}/Corrected Name.jpg'
+    assert revised['source_hash'] == item['source_hash']
+
+
+def test_rename_merges_catalog_then_reuses_exact_published_blobs(studio, monkeypatch):
+    from create_defaults.bulk.retirement import LEDGER_PATH
+    from poster_server import catalog_retirement as catalog
+    from test_publisher import BASE, HEAD
+
+    source, destination = 'franchise/Reacher.jpg', 'franchise/New Reacher.jpg'
+    old = companion_paths(source)
+    new = companion_paths(destination)
+    studio.remote.put(source, image_bytes('JPEG', 'green'))
+    for kind, path in old.items():
+        studio.remote.put(path, logo(padding=len(kind))[0].getvalue())
+    original = dict(studio.remote.default_files)
+
+    selection = next(key for key, (_, path) in guided.catalog_targets('franchise').items() if path == source)
+    page_url = '/posters/new?' + urlencode(dict(action='replace', category='franchise', poster=selection))
+    page = studio.author.get(page_url, base_url=ORIGIN)
+    saved = studio.author.post('/posters/rename/franchise', base_url=ORIGIN, data=dict(
+        csrf=field(page, 'csrf'), selection=selection, published_blob=field(page, 'published_blob'), poster_name='New Reacher'))
+    assert saved.status_code == 302, saved.text
+    identity = studio.submit(saved.location)
+    studio.remote.put(old['logo'], logo(padding=100)[0].getvalue())
+    stale = studio.reviewer.get(saved.location + '/destination', base_url=ORIGIN)
+    assert stale.status_code == 409 and b'published artwork changed' in stale.data
+    studio.remote.default_files[old['logo']] = original[old['logo']]
+    approval = studio.reviewer.get(saved.location + '/destination', base_url=ORIGIN)
+    assert b'Approve rename' in approval.data
+    assert studio.decision(saved.location, page=approval).status_code == 302
+    studio.confirm(studio.plan(identity))
+
+    dic = CatalogGitHubFixture()
+    for file in guided.CATALOG.glob('*.yml'):
+        dic.put(catalog.PREFIX + file.name, file.read_bytes())
+    dic.put(catalog.LEDGER, LEDGER_PATH.read_bytes())
+    path = 'logos_franchise/Reacher.png'
+    dic.put('create_defaults/' + path, (guided.CATALOG.parents[1] / path).read_bytes())
+
+    assert run_once(studio.store, studio.remote, dic)
+    assert (dic.pr_writes, studio.remote.pr_writes) == (1, 0)
+    studio.due()
+    studio.store = Store(studio.store.root)
+    assert run_once(studio.store, studio.remote, dic)
+    assert receipts(studio.store)[0]['catalog_pr'] == 3
+    changed = catalog.PREFIX + 'franchise.yml'
+    assert b'en: "franchise/New Reacher.jpg"' in dic.blobs[dic.files[changed]]
+    assert dic.files['create_defaults/logos_franchise/New Reacher.png'] == dic.default_files['create_defaults/' + path]
+    dic.default_files.update(dic.files)
+    original_definition = next(row for row in catalog.installed_records() if row['id'] == selection)
+    records = guided.catalog_records(lambda name: dic.blobs[dic.default_files[catalog.PREFIX + name]])
+    renamed_definition = next(row for row in records if row['id'] == selection)
+    assert renamed_definition['composer']['base_color'] == original_definition['composer']['base_color']
+    assert renamed_definition['output']['remote_paths'] == {'en': destination}
+    guided.Definition.create(renamed_definition)
+
+    dic.default = MERGE
+    dic.pull.update(state='closed', merged=True, merged_at='2026-12-16T12:00:00Z', merge_commit_sha=MERGE)
+
+    moves = {destination: source, **{new[kind]: old[kind] for kind in old}}
+    original_request = studio.remote.request
+
+    def report_git_renames(action, value=None, **options):
+        result = original_request(action, value, **options)
+        if action not in ('files', 'compare') or (action == 'compare' and value != BASE + '...' + HEAD):
+            return result
+        entries = result['files'] if action == 'compare' else result
+        by_path = {row['filename']: row for row in entries}
+        renamed = [dict(by_path[after], status='renamed', previous_filename=before)
+                   for after, before in moves.items()]
+        return dict(result, files=renamed) if action == 'compare' else renamed
+
+    monkeypatch.setattr(studio.remote, 'request', report_git_renames)
+    studio.due()
+    assert run_once(studio.store, studio.remote, dic)
+    assert studio.remote.pr_writes == 1
+    assert studio.remote.files == ({after: original[before] for after, before in moves.items()}
+                                   | {before: None for before in moves.values()})
+
+    studio.remote.default_files = {after: original[before] for after, before in moves.items()}
+    studio.remote.default = MERGE
+    studio.remote.pull.update(state='closed', merged=True, merged_at='2026-12-16T12:00:00Z', merge_commit_sha=MERGE)
+    studio.due()
+    assert run_once(studio.store, studio.remote, dic)
+    receipt, = receipts(studio.store)
+    assert (receipt['state'], receipt['catalog_pr'], receipt['pr']) == ('published', 3, 3)
 
 
 def test_catalog_retirement_and_artwork_remove_in_order_with_restart(studio, tmp_path):

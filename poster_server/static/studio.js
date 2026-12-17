@@ -44,6 +44,20 @@ window.addEventListener('popstate', () => window.location.reload());
 
 function initializeStudioPage() {
     const {signal} = studioPage;
+    for (const name of document.querySelectorAll('[data-logo-filename]')) {
+        const upload = name.form.elements.source;
+        let suggestion = '';
+        upload.addEventListener('change', () => {
+            const file = upload.files[0];
+            if (file && (!name.value.trim() || name.value === suggestion)) {
+                const stem = file.name.replace(/[.]png$/i, '').trim();
+                suggestion = (name.hasAttribute('data-uppercase-caption') ? stem.toUpperCase() : stem)
+                    .slice(0, name.maxLength);
+                name.value = suggestion;
+            }
+        }, {signal});
+    }
+
     for (const control of document.querySelectorAll('[data-poster-color]')) {
         const hex = control.querySelector('[name="background"]');
         const swatch = control.querySelector('input[type="color"]');
@@ -377,7 +391,7 @@ function initializeStudioPage() {
         const status = form.querySelector('[data-replace-status]');
         const error = form.querySelector('[data-replace-error]');
         let suggestion = '';
-        let lastCaption = caption.value.trim().toUpperCase();
+        let lastCaption = caption?.value.trim().toUpperCase() ?? '';
 
         function titleCaseStem(stem) {
             return stem.replace(/(^|[\s(-])[\p{L}\p{Nl}\p{No}]/gu, match => match.toUpperCase()).normalize('NFC');
@@ -392,6 +406,7 @@ function initializeStudioPage() {
         }
 
         function updateFilename() {
+            if (!caption) return;
             const text = caption.value.trim();
             if (genreDestination) {
                 const {originalCaption, originalPath} = genreDestination.dataset;
@@ -439,7 +454,8 @@ function initializeStudioPage() {
 
         function clearBusy() {
             form.removeAttribute('aria-busy');
-            for (const control of [save, reset]) control.querySelector('.preview-spinner').hidden = true;
+            save.querySelector('.preview-spinner').hidden = true;
+            if (reset) reset.querySelector('.preview-spinner').hidden = true;
             save.disabled = false;
             status.textContent = '';
         }
@@ -453,8 +469,8 @@ function initializeStudioPage() {
             updateFilename();
         }
 
-        caption.addEventListener('input', updateCaptionChoice);
-        caption.addEventListener('change', updateCaptionChoice);
+        caption?.addEventListener('input', updateCaptionChoice);
+        caption?.addEventListener('change', updateCaptionChoice);
         customCaption?.addEventListener('input', updateFilename);
         action?.addEventListener('change', updateFilename);
         form.addEventListener('submit', async event => {
@@ -494,7 +510,7 @@ function initializeStudioPage() {
             clearBusy();
             error.hidden = false;
         });
-        reset.addEventListener('click', async event => {
+        reset?.addEventListener('click', async event => {
             if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
             event.preventDefault();
             if (loadingStudioPage || form.hasAttribute('aria-busy')) return;

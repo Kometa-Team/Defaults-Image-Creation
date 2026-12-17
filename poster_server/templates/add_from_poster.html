@@ -5,7 +5,7 @@
 {% else %}
 <a class="back" href="{{ url_for('new', revise=previous, action='add', category=category, q=query, page=page, per_page=page_size) }}">Back to posters</a>
 {% endif %}
-<h1>{{ 'Revise' if correcting else 'Add a poster based on' }} {{ selected.label }}</h1>
+<h1>{{ 'Modify' if correcting else 'Add a poster based on' }} {{ selected.label }}</h1>
 <div class="split">
   {% if not correcting %}
   <section class="panel">
@@ -28,16 +28,24 @@
         {% if correcting %}<small>Leave blank to keep the logo in this revision.</small>{% endif %}
         {% if category == 'genre' %}<small>Upload the icon alone. Studio fits it inside the standard TV frame.</small>{% endif %}
       </label>
+      {% include '_logo_color.html' %}
+      {% if category in name_only_categories %}
+      <label>Poster name
+        <input name="poster_name" value="{{ poster_name }}" maxlength="120" data-logo-filename>
+        <small>Studio suggests a name from the uploaded PNG. You can edit it before saving.</small>
+      </label>
+      {% else %}
       {% if category == 'playlist' %}
       <label>Playlist name<input name="playlist_name" value="{{ playlist_name }}" maxlength="120" required></label>
       {% endif %}
       <label>English caption
-        <input name="caption" value="{{ caption }}" maxlength="200" data-uppercase-caption autocapitalize="characters"
+        <input name="caption" value="{{ caption }}" maxlength="200" data-logo-filename data-uppercase-caption autocapitalize="characters"
                {% if category == 'playlist' %}list="playlist-captions"{% endif %} required>
-        <small>Studio uses this caption to determine the filename and check the English translation.</small>
+        <small>Studio suggests a caption from the uploaded PNG. The caption determines the filename{% if category == 'playlist' %} along with the playlist name{% endif %}.</small>
       </label>
       {% if category == 'playlist' %}
       <datalist id="playlist-captions">{% for option in captions %}<option value="{{ option }}"></option>{% endfor %}</datalist>
+      {% endif %}
       {% endif %}
       {% include '_poster_color.html' %}
       <p class="small muted">Choose a HEX color that is free in the catalog and Studio submissions.</p>

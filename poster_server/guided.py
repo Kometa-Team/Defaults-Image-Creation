@@ -21,6 +21,7 @@ from create_defaults.bulk.planner import Planner
 from create_defaults.bulk.remote import GitHubError, ReadOnlyGitHub
 from create_defaults.bulk.retirement import RETIREMENT_DIRECTORIES, is_retired, read_retirements
 
+from .adapters import NAME_ONLY_CATEGORIES
 from .publication_plan import BRANCH, REPOSITORY, collision_key, destinations
 from .replacement import ArtworkUnavailable
 from .storage import Invalid
@@ -28,6 +29,8 @@ from .storage import Invalid
 ACTION_LABELS = {'add': 'Add', 'replace': 'Modify', 'delete': 'Delete'}
 ACTIONS = {action: f'{label} a poster' for action, label in ACTION_LABELS.items()}
 PLAYLIST_CAPTIONS = ('TIMELINE ORDER', 'PROPER VIEWING ORDER')
+LOGO_COLOR_CATEGORIES = frozenset({'genre', 'playlist', 'franchise'})
+LOGO_COLOR_LABELS = {'white': 'Make logo white', 'original': 'Keep original colors'}
 DELETE_SELECTION_LIMIT = 25
 CATEGORIES = {
     'genre': {
@@ -73,9 +76,25 @@ def new_poster_path(category, filename, original):
         raise Invalid('Enter a poster filename such as Monster.jpg (no folders or other file extensions)')
     stem = re.sub(r'(^|[\s(-])([^\W\d_])', lambda part: part[1] + part[2].upper(), stem)
     path = canonical_path(f'{category}/{stem}.jpg', category)
-    if collision_key(path) == collision_key(original):
+    if original is not None and collision_key(path) == collision_key(original):
         raise Invalid('Choose a different filename or explicitly keep the original filename')
     return path
+
+
+def logo_filename_stem(upload, limit):
+    filename = upload.filename if upload else ''
+    if not filename or not filename.lower().endswith('.png'):
+        return ''
+    return filename[:-4].strip()[:limit]
+
+
+def named_poster_path(category, name, upload, original=None):
+    name = name.strip() or logo_filename_stem(upload, 120)
+    if name.lower().endswith('.jpg'):
+        name = name[:-4]
+    if not name:
+        raise Invalid('Enter a poster name or select a transparent PNG logo.')
+    return new_poster_path(category, name + '.jpg', original)
 
 
 def genre_caption(path):
@@ -247,6 +266,11 @@ def replacement_defaults(category, selection):
     return composer['base_color'], caption, composer['logo']
 
 
+def catalog_logo_color(category, selection):
+    definition = next(row for row in category_catalog(category) if row.id == selection)
+    return 'white' if definition.data['composer']['white_wash'] else 'original'
+
+
 def mapped_logo(category, selection):
     if category in {'genre', 'playlist'}:
         return None, False
@@ -293,10 +317,14 @@ def proposed_mapping(category, title):
     title = unicodedata.normalize('NFC', title.strip())
     if not title or len(title) > 100 or '/' in title or title.casefold().endswith(('.jpg', '.jpeg', '.png')):
         raise Invalid('Enter a collection or playlist name without a filename extension')
-    stem = title
-    if category == 'playlist' and not stem.endswith(' (Timeline Order)'):
-        stem += ' (Timeline Order)'
-    path = canonical_path(f'{category}/{stem}.jpg', category)
+    if category in NAME_ONLY_CATEGORIES:
+        path = named_poster_path(category, title, None)
+        title = PurePosixPath(path).stem
+    else:
+        stem = title
+        if category == 'playlist' and not stem.endswith(' (Timeline Order)'):
+            stem += ' (Timeline Order)'
+        path = canonical_path(f'{category}/{stem}.jpg', category)
     catalog = catalog_targets(category)
     if any(collision_key(existing) == collision_key(path) for _, existing in catalog.values()):
         raise Invalid('Choose the existing catalog mapping for this name')

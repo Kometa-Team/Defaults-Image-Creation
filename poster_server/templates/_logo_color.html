@@ -1,0 +1,9 @@
+{% if category in logo_color_categories %}
+<label>Logo color
+  <select name="logo_color">
+    {% for value, label in logo_color_labels.items() %}
+    <option value="{{ value }}"{% if value == logo_color %} selected{% endif %}>{{ label }}</option>
+    {% endfor %}
+  </select>
+</label>
+{% endif %}

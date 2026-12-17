@@ -1,7 +1,7 @@
 {% extends 'base.html' %}
 {% block content %}
 <a class="back" href="{{ url_for('new', revise=previous, action='replace', category=category, q=query, page=page, per_page=page_size) }}">Back to {{ policy.name }} posters</a>
-<h1>{{ 'Revise' if correcting else 'Modify' }} {{ selected.label }}</h1>
+<h1>Modify {{ selected.label }}</h1>
 <div class="split">
   <section class="panel">
     <h2>Published artwork</h2>
@@ -11,6 +11,27 @@
     </figure>
   </section>
   <section class="panel">
+    {% if category in name_only_categories %}
+    <details class="panel" {% if rename_name %}open{% endif %}>
+      <summary>Rename published poster</summary>
+      <form method="post" action="{{ url_for('rename_poster', category=category) }}" data-replace-form>
+        <input type="hidden" name="csrf" value="{{ session.csrf }}">
+        <input type="hidden" name="selection" value="{{ selected.key }}">
+        <input type="hidden" name="published_blob" value="{{ selected.blob }}">
+        {% if previous %}
+        <input type="hidden" name="revise" value="{{ previous }}">
+        <input type="hidden" name="expected_revision" value="{{ revision }}">
+        {% endif %}
+        <label>New poster name
+          <input name="poster_name" value="{{ rename_name }}" maxlength="120" required>
+        </label>
+        <p class="small muted">Studio keeps the published image and moves it and its existing logo and overlays to the new name after approval.</p>
+        <button type="submit">Save rename request<span class="preview-spinner" aria-hidden="true" hidden></span></button>
+        <p class="small muted" data-replace-status role="status"></p>
+        <p class="notice" data-replace-error role="alert" hidden></p>
+      </form>
+    </details>
+    {% endif %}
     <h2>Updated artwork</h2>
     <form method="post" enctype="multipart/form-data" data-replace-form>
       <input type="hidden" name="csrf" value="{{ session.csrf }}">
@@ -26,10 +47,12 @@
       {% set keep_logo = correcting and not reset %}
       <label>{{ 'Transparent PNG icon' if category == 'genre' else 'Transparent PNG logo' }}{% if catalog_logo or keep_logo %} (optional){% endif %}
         <input type="file" name="source" accept="image/png"{% if not catalog_logo and not keep_logo %} required{% endif %}>
-        {% if category == 'genre' %}<small>Upload the icon alone. Studio makes it white and fits it inside the standard TV frame. An icon with a frame already in it will show two frames.</small>{% endif %}
+        {% if category == 'genre' %}<small>Upload the icon alone. Studio fits it inside the standard TV frame. An icon with a frame already in it will show two frames.</small>{% endif %}
         {% if keep_logo %}<small>Leave blank to use the logo from the current revision.</small>{% endif %}
       </label>
+      {% include '_logo_color.html' %}
       {% include '_poster_color.html' %}
+      {% if category not in name_only_categories %}
       <label>Caption
         {% if category == 'playlist' %}
         <select name="caption" required>
@@ -43,6 +66,7 @@
         <small>{% if category != 'genre' %}Leave blank to use the catalog caption. {% endif %}Use an English caption from Kometa’s Defaults translations.</small>
         {% endif %}
       </label>
+      {% endif %}
       {% if category == 'genre' %}
       <p>Repository filename <output data-genre-destination data-original-caption="{{ original_caption }}" data-original-path="{{ selected.path }}">{{ selected.path }}</output></p>
       <p class="small muted">The filename follows the caption. Changing the caption creates a separate poster and keeps <code>{{ selected.path }}</code> published.</p>

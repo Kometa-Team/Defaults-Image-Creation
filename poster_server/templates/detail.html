@@ -1,7 +1,7 @@
 {% extends 'base.html' %}{% block content %}{% set intent = intent|default({}) %}<a class="back" href="{{ url_for('index') }}">← All submissions</a><div class="heading"><div><p class="eyebrow">{{ action_label }}{% if category_label %} · {{ category_label }}{% endif %} / REVISION {{ item.revision }}</p><h1>{{ item.request.title }}</h1><p class="muted">By {{ item.contributor }} · {{ item.request.template }}</p></div><span class="badge {{ item.status }}">{{ item.status|replace('_',' ') }}</span></div>{% if receipt %}
 <p class="notice">
   {% if receipt.state == 'publishing' and receipt.catalog_pr and not receipt.pr %}
-  {% if reviewing %}Waiting for the catalog merge before drafting artwork removal{% else %}Preparing artwork removal{% endif %}
+  {% if intent.rename %}Preparing artwork rename{% elif reviewing %}Waiting for the catalog merge before drafting artwork removal{% else %}Preparing artwork removal{% endif %}
   {% else %}
   {{ {'queued':'Queued for publication','publishing':'Creating or recovering a draft PR',
        'pr_open':'Awaiting GitHub review and merge','published':'Verified on Default-Images master',
@@ -21,7 +21,9 @@
 {% if reviewing and catalog and not receipt and item.status == 'approved' %}
 <p><a href="{{ url_for('destination_review', identity=item.id) }}">Review catalog retirement</a></p>
 {% endif %}
-{% if intent.reference %}
+{% if intent.rename %}
+<p class="notice">Rename <code>{{ intent.rename.original.path }}</code> to <code>{{ intent.destination }}</code> with the existing artwork.</p>
+{% elif intent.reference %}
 <p class="notice">Separate poster at <code>{{ intent.destination }}</code>. The published <code>{{ intent.reference.path }}</code> stays in place.</p>
 {% elif intent.filename_action == 'keep' %}
 <p class="notice">This caption change uses the original filename <code>{{ intent.destination }}</code>.</p>
@@ -73,7 +75,7 @@
 </div>
 </section>
 <section class="panel"><h2>Revision details</h2><dl><dt>Source</dt><dd>
-{% set source_title = {'catalog': 'Catalog logo', 'published': 'Published logo'}.get(intent.logo_source, 'Original upload') %}
+{% set source_title = {'catalog': 'Catalog logo', 'published': 'Published logo'}.get(intent.logo_source, 'Published poster' if intent.rename else 'Original upload') %}
 <a href="{{ url_for('image',identity=item.id,revision=item.revision,asset='source') }}" data-source-dialog="source-preview" data-preview-title="{{ source_title }}">Inspect {{ source_title|lower }}</a>
 {% include '_artwork_dialog.html' %}
 </dd><dt>Source SHA-256</dt><dd><code>{{ item.source_hash }}</code></dd><dt>Artifact SHA-256</dt><dd><code>{{ item.artifact_hash or 'Not generated' }}</code></dd>{% if intent.destination %}<dt>Repository path</dt><dd><code>{{ intent.destination }}</code></dd>{% if intent.reason %}<dt>Deletion reason</dt><dd>{{ intent.reason }}</dd>{% endif %}

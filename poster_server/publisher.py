@@ -185,6 +185,14 @@ def files_for(lease):
         if not 0 < member['size'] <= MAX_ARTIFACT_BYTES:
             raise Failure('Approved artifact exceeds the allowed size')
         deleting = member.get('action') == 'delete'
+        if copy := member.get('copy_from'):
+            if (copy['size'], copy['sha256']) != (member['size'], member['sha256']):
+                raise Failure('Approved rename proof changed')
+            expected[member['destination']] = (member, None, oid(copy['blob']))
+            continue
+        if member.get('rename_target'):
+            expected[member['destination']] = (member, None, None)
+            continue
         path = regular(folder,member['asset'])
         if member['asset'] == 'poster.jpg':
             _check_image(path)
@@ -200,14 +208,36 @@ def files_for(lease):
 
 
 def check_diff(files, expected):
-    result = {file['filename']: (file['status'],None if file['status'] == 'removed' else file['sha'])
-              for file in files if 'previous_filename' not in file}
+    result = {}
+    for file in files:
+        path, status = file['filename'], file['status']
+        if status == 'renamed':
+            old = file['previous_filename']
+            copied = expected.get(path, ({}, None, None))[0].get('copy_from', {})
+            removed = expected.get(old, ({}, None, None))[0]
+            if (not copied or not removed.get('rename_target') or old in result
+                    or removed['previous']['blob'] != copied['blob']):
+                raise Failure('GitHub rename differs from the approved source')
+            result[old] = ('removed', None)
+            status = 'added'
+        elif 'previous_filename' in file:
+            raise Failure('GitHub diff contains an unexpected file move')
+        if path in result:
+            raise Failure('GitHub diff repeats a publication path')
+        result[path] = (status, None if status == 'removed' else file['sha'])
     required = {
         path: ('removed' if member.get('action') == 'delete' else 'modified' if member['previous'] else 'added',sha)
         for path,(member,_,sha) in expected.items()
     }
-    if len(files) != len(result) or result != required:
+    if result != required:
         raise Failure('GitHub diff differs from the approved batch')
+
+
+def check_pull_diff(github, pull, expected):
+    files = github.request('files', pull['number'], params={'per_page': 100})
+    if pull['changed_files'] not in {len(files), len(expected)}:
+        raise Failure('GitHub pull request contains unexpected changes')
+    check_diff(files, expected)
 
 
 def verify_branch(github, head, expected):
@@ -254,8 +284,8 @@ def stage(github, lease, branch, expected, *, prerequisite=None):
     head,occupied = destinations(github,[file['destination'] for file in files])
     if not all(matches_destination(file,occupied) for file in files):
         raise Failure('Destination collision or approved replacement preimage changed')
-    for member,_,_ in expected.values():
-        previous = member['previous']
+    for file in files:
+        previous = file['previous']
         if previous and 'size' in previous:
             data = github.contents(previous['blob'],previous['size'])
             if hashlib.sha256(data).hexdigest() != previous['sha256']:
@@ -322,9 +352,9 @@ def reconcile(github, lease, pr, branch, expected):
     if (type(number) is not int or number < 1 or lease.pr not in (None,number)
             or lease.pr_head not in (None,head) or pr['head']['ref'] != branch
             or pr['head']['repo']['full_name'] != REPOSITORY or pr['base']['ref'] != BRANCH
-            or pr['base']['repo']['full_name'] != REPOSITORY or pr['changed_files'] != len(expected)):
+            or pr['base']['repo']['full_name'] != REPOSITORY):
         raise Failure('GitHub pull request identity differs from the approved batch')
-    check_diff(github.request('files',number,params={'per_page':100}),expected)
+    check_pull_diff(github, pr, expected)
     verify_branch(github,head,expected)
     base,tree = github.head(BRANCH)
     files = [file for member in lease.batch['members'] for file in member_files(member)]
@@ -372,7 +402,12 @@ def reconcile(github, lease, pr, branch, expected):
 
 def catalog_edits(github, tree, members):
     try:
-        return catalog.changes(catalog.snapshot(github, tree), members)
+        snapshot = catalog.snapshot(github, tree)
+        if members[0].get('rename'):
+            from . import catalog_rename
+
+            return catalog_rename.changes(github, tree, snapshot, members)
+        return catalog.changes(snapshot, members)
     except Invalid as error:
         raise Failure(str(error)) from None
     except (OSError, BulkError, ValueError, KeyError, TypeError, catalog.yaml.YAMLError, RecursionError):
@@ -380,7 +415,7 @@ def catalog_edits(github, tree, members):
 
 
 def catalog_expected(edits):
-    return {path: ({'previous': {'blob': previous}}, data, blob_sha(data))
+    return {path: ({'previous': {'blob': previous} if previous else None}, data, blob_sha(data))
             for path, (previous, data) in edits.items()}
 
 
@@ -392,7 +427,7 @@ def verify_catalog_branch(github, branch_head, members):
     parent = github.commit(oid(parents[0]['sha']))
     edits = catalog_edits(github, parent['tree']['sha'], members)
     if not edits:
-        raise Failure('Catalog retirement draft contains no approved removals')
+        raise Failure('Catalog draft contains no approved edits')
     expected = catalog_expected(edits)
     verify_branch(github, branch_head, expected)
     return expected
@@ -400,6 +435,8 @@ def verify_catalog_branch(github, branch_head, members):
 
 def stage_catalog(github, lease, branch, head, tree, edits, members):
     expected = catalog_expected(edits)
+    renaming = bool(members[0].get('rename'))
+    title = 'Rename approved poster catalog entries' if renaming else 'Retire approved poster catalog entries'
     try:
         branch_head = github.ref(branch)
     except Failure as error:
@@ -418,7 +455,7 @@ def stage_catalog(github, lease, branch, head, tree, edits, members):
         lease.guard()
         created = github.request('create_tree', payload={'base_tree': tree, 'tree': changes})
         lease.guard()
-        commit = github.request('create_commit', payload={'message': 'Retire approved poster catalog entries',
+        commit = github.request('create_commit', payload={'message': title,
                                 'tree': oid(created['sha']), 'parents': [head]})
         branch_head = oid(commit['sha'])
         verify_catalog_branch(github, branch_head, members)
@@ -437,8 +474,8 @@ def stage_catalog(github, lease, branch, head, tree, edits, members):
         raise Failure('DIC branch changed before opening the retirement draft', retry=True)
     try:
         github.request('create_pull', payload={'head': branch, 'base': catalog.BRANCH, 'draft': True,
-                       'title': 'Retire approved poster catalog entries',
-                       'body': f'Poster Studio publication batch {lease.id}. Artwork removal follows verification of this merge.'})
+                       'title': title,
+                       'body': f'Poster Studio publication batch {lease.id}. The artwork draft follows verification of this merge.'})
     except Failure as error:
         if error.status != 422:
             raise
@@ -451,7 +488,8 @@ def stage_catalog(github, lease, branch, head, tree, edits, members):
 
 
 def retire_catalog(github, lease, members):
-    branch = 'poster-studio/retire-' + lease.id
+    prefix = 'rename' if members[0].get('rename') else 'retire'
+    branch = f'poster-studio/{prefix}-' + lease.id
     receipt = lease.catalog_receipt()
     pull = github.find_pull(branch, receipt['pr'] if receipt else None)
     head, tree = github.head(catalog.BRANCH)
@@ -470,9 +508,7 @@ def retire_catalog(github, lease, members):
             or pull['base']['ref'] != catalog.BRANCH or pull['base']['repo']['full_name'] != catalog.REPOSITORY):
         raise Failure('Catalog pull request identity differs from the authorized retirement')
     expected = verify_catalog_branch(github, branch_head, members)
-    if pull['changed_files'] != len(expected):
-        raise Failure('Catalog pull request contains unexpected changes')
-    check_diff(github.request('files', number, params={'per_page': 100}), expected)
+    check_pull_diff(github, pull, expected)
     lease.record_catalog(number, branch_head)
     if pull['state'] == 'open' and pull['merged'] is False:
         if github.ref(branch) != branch_head:
@@ -489,6 +525,8 @@ def retire_catalog(github, lease, members):
     if history['status'] not in {'ahead', 'identical'} or history['merge_base_commit']['sha'] != merge:
         raise Failure('Catalog retirement merge is not reachable from DIC main', retry=True)
     if catalog_edits(github, tree, members):
+        if prefix == 'rename':
+            raise Failure('DIC main does not contain the approved rename')
         raise Failure('DIC main still contains a reference to the approved removal')
     if github.ref(catalog.BRANCH) != head:
         raise Failure('DIC main changed during retirement verification', retry=True)
@@ -505,16 +543,17 @@ def run_once(store, github, catalog_github=None):
         branch = 'poster-studio/' + lease.id
         pr = github.find_pull(branch,lease.pr)
         prerequisite = None
-        retiring = [member for member in lease.batch['members'] if member.get('retirement')]
-        if retiring:
+        catalog_members = [member for member in lease.batch['members'] if member.get('retirement') or member.get('rename')]
+        if catalog_members:
             if catalog_github is None:
-                raise Failure('The publisher needs write access to the DIC repository for catalog retirement')
+                raise Failure('The publisher needs write access to the DIC repository for catalog changes')
             if pr is None:
-                _, occupied = destinations(github, [member['destination'] for member in retiring])
-                if not all(matches_destination(member, occupied) for member in retiring):
-                    raise Failure('An approved JPEG changed before catalog retirement')
+                files = [file for member in catalog_members for file in member_files(member)]
+                _, occupied = destinations(github, [file['destination'] for file in files])
+                if not all(matches_destination(file, occupied) for file in files):
+                    raise Failure('An approved artwork path changed before the catalog update')
             try:
-                catalog_head = retire_catalog(catalog_github, lease, retiring)
+                catalog_head = retire_catalog(catalog_github, lease, catalog_members)
             except Failure as error:
                 if error.status in {401, 403, 404} and not error.retry:
                     raise Failure('Verify that the publisher token has DIC Contents and Pull requests access') from None
