@@ -241,7 +241,13 @@ To request several removals, select the posters across gallery pages, then
 review the selection. Give each poster a reason or use a shared reason.
 Studio checks the exact files again and submits separate requests for Maintainer
 review. Each approved deletion still needs publication authorization and
-GitHub review. Existing catalog and generator dependencies block publication.
+GitHub review. An existing catalog or generator reference is shown as a catalog
+change needed, with a link to the DIC source. The contributor can submit the
+request and a Maintainer can approve it while that change is in review. After
+the catalog PR merges, update Poster Studio so it can verify the reference is
+gone, then publish the approved removal. GitHub merge removes the approved
+JPEG. Deletion requests can be saved even when artwork upload revision limits
+are reached. Review snapshots still count toward the disk budget.
 
 ## Reused capabilities and deliberate limits
 
@@ -284,8 +290,8 @@ set. Approval remains a local review decision, never publication authorization.
 There is no GitHub write API, proposed-publication endpoint or cleanup endpoint.
 
 Initial resource limits: 8 MiB upload, one PNG/JPEG frame, 24 million decoded
-pixels, 120-character title, 200-character caption, 25 revisions per contributor,
-200 revisions total and 2 GiB private artifact storage with reserved generation
+pixels, 120-character title, 200-character caption, 25 artwork revisions per contributor,
+200 artwork revisions total and 2 GiB private artifact storage with reserved generation
 headroom. No automatic deletion is implemented. One image processes at a time;
 another draft can be retried when the slot is free. A stale processing lease is
 marked failed after 150 seconds on the next access, safely exceeding the child

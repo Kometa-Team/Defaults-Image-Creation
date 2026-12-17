@@ -275,7 +275,7 @@ class Store:
                         existing[intent['destination']] = match['id']
                 pending = [(request, raw) for request, raw in requests if request['guided']['destination'] not in existing]
                 if pending:
-                    self._check_capacity(db, user, sum(len(raw) for _, raw in pending), len(pending))
+                    self._check_capacity(db, user, sum(len(raw) for _, raw in pending), deletion=True)
                 now = time.time()
                 for request, raw in requests:
                     prior = existing.get(request['guided']['destination'])
@@ -305,13 +305,25 @@ class Store:
             raise
         return created
 
-    def _check_capacity(self, db, user, size, count=1):
-        total = db.execute('SELECT COUNT(*) FROM revisions').fetchone()[0]
-        owned = db.execute('SELECT COUNT(*) FROM revisions r JOIN submissions s ON s.id=r.id WHERE s.owner=?',(user['id'],)).fetchone()[0]
+    def _check_capacity(self, db, user, size, *, deletion=False):
+        if not deletion:
+            artwork = "COALESCE(json_extract(r.request,'$.guided.action'),'')<>'delete'"
+            total = db.execute(f'SELECT COUNT(*) FROM revisions r WHERE {artwork}').fetchone()[0]
+            owned = db.execute(f'SELECT COUNT(*) FROM revisions r JOIN submissions s ON s.id=r.id WHERE s.owner=? AND {artwork}',
+                               (user['id'],)).fetchone()[0]
+            if owned >= 25:
+                raise Invalid('Your artwork account has 25 saved revisions. Ask a Studio Maintainer to review the upload limit.')
+            if total >= 200:
+                raise Invalid('Studio has reached its 200 artwork revision limit. Ask a Studio Maintainer to review the upload limit.')
+        if shutil.disk_usage(self.root).free - size < 256*1024**2:
+            raise Invalid('The Studio host is low on free disk space. Ask the server operator to free space and retry.')
         files = self.root/'files'
         used = sum(p.stat().st_size for p in files.rglob('*') if p.is_file()) if files.exists() else 0
-        if total+count > 200 or owned+count > 25 or used+size+32*1024**2 > 2*1024**3 or shutil.disk_usage(self.root).free < 256*1024**2:
-            raise Invalid('Submission storage limit reached; contact the maintainer')
+        reserve = 0 if deletion else 32*1024**2
+        if used + size + reserve > 2*1024**3:
+            if deletion:
+                raise Invalid('Studio has reached its 2 GiB artwork storage limit and cannot save the review image. Ask a Studio Maintainer to free storage and retry.')
+            raise Invalid('Studio has reached its 2 GiB artwork storage limit. Ask a Studio Maintainer to free storage and retry.')
 
     def _record_revision(self, db, folder, identity, revision, request, raw, deletion, status, now):
         atomic_bytes(folder/'source',raw)
@@ -323,7 +335,7 @@ class Store:
 
     def _save_revision(self, user, request, raw, identity, *, deletion=False, expected_revision=None):
         with self.db() as db:
-            self._check_capacity(db, user, len(raw))
+            self._check_capacity(db, user, len(raw), deletion=deletion)
             if identity:
                 old = db.execute('SELECT * FROM submissions WHERE id=?',(identity,)).fetchone()
                 if old is None or old['owner'] != user['id']:

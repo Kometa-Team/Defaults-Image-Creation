@@ -2,8 +2,8 @@
 {% block content %}
 {% if submitted %}
 <div data-clear-delete-selection="studio-delete-{{ g.user.id }}-{{ category }}">
-  <h1>Deletion requests submitted</h1>
-  <p>{{ submitted | length }} {{ 'poster is' if submitted | length == 1 else 'posters are' }} awaiting Maintainer review.</p>
+  <h1>{{ 'Removal request submitted' if submitted | length == 1 else 'Removal requests submitted' }}</h1>
+  <p>{{ submitted | length }} {{ 'poster is' if submitted | length == 1 else 'posters are' }} awaiting Studio Maintainer review. Each image stays published until its removal is merged on GitHub.</p>
   <ul>{% for identity, path in submitted %}
     <li><a href="{{ url_for('detail', identity=identity) }}">{{ path }}</a></li>
   {% endfor %}</ul>
@@ -12,14 +12,15 @@
 </div>
 {% else %}
 <a class="back" href="{{ back_url }}">Back to the gallery</a>
-<h1>Review selected deletions</h1>
-<p>A separate Studio Maintainer reviews each request. Publication creates a draft GitHub PR for a repository maintainer to review and merge.</p>
+<h1>{{ 'Request poster removal' if rows | length == 1 else 'Request removal of ' ~ rows | length ~ ' posters' }}</h1>
+<p>Tell the Studio Maintainer why the {{ 'poster should' if rows | length == 1 else 'posters should' }} be removed. After approval and publication, a GitHub Maintainer merges the artwork removal.</p>
+{% if error %}<p class="notice" role="alert">{{ error }}</p>{% endif %}
 <form method="post" action="{{ submit_url }}">
   <input type="hidden" name="csrf" value="{{ session.csrf }}">
   <input type="hidden" name="step" value="submit">
-  <label>Shared deletion reason
-    <textarea name="reason" rows="3" maxlength="1000"></textarea>
-    <small>Applies to each poster without an individual reason.</small>
+  <label>{{ 'Why should this poster be removed?' if rows | length == 1 else 'Shared deletion reason' }}
+    <textarea name="reason" rows="3" maxlength="1000"{% if rows | length == 1 %} required{% endif %}>{{ shared }}</textarea>
+    {% if rows | length > 1 %}<small>Use one reason for all posters, or enter individual reasons below.</small>{% endif %}
   </label>
   <div class="poster-gallery">
     {% for row in rows %}
@@ -29,12 +30,17 @@
         <img class="category-example" src="{{ url_for('replacement_thumbnail', category=category, blob=row.blob) }}" alt="{{ row.label }}">
         <figcaption><code>{{ row.path }}</code></figcaption>
       </figure>
-      {% if row.dependency %}<p class="notice">{{ row.dependency }}</p>{% endif %}
-      <label>Reason for {{ row.label }}<textarea name="reason_{{ loop.index0 }}" rows="3" maxlength="1000"></textarea></label>
+      {% with retirement = row.retirement %}{% include '_deletion_retirement.html' %}{% endwith %}
+      {% if rows | length > 1 %}
+      <details{% if row.reason %} open{% endif %}>
+        <summary>Individual reason</summary>
+        <label>Reason for {{ row.label }}<textarea name="reason_{{ loop.index0 }}" rows="3" maxlength="1000">{{ row.reason }}</textarea></label>
+      </details>
+      {% endif %}
     </section>
     {% endfor %}
   </div>
-  <p><button>Submit {{ rows | length }} deletion {{ 'request' if rows | length == 1 else 'requests' }} for review</button></p>
+  <p><button>{{ 'Submit removal request' if rows | length == 1 else 'Submit removal requests' }}</button></p>
 </form>
 {% endif %}
 {% endblock %}

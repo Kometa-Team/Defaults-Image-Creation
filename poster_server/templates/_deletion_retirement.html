@@ -1,0 +1,19 @@
+{% if retirement %}
+<section class="notice" aria-label="Catalog status">
+  {% if retirement.unavailable %}
+  <strong>Catalog check unavailable</strong>
+  <p>A Studio Maintainer can review this request. Publication can proceed once Studio can verify the catalog and generator references.</p>
+  {% else %}
+  <strong>Catalog change needed before publication</strong>
+  {% if g.user.role == 'maintainer' %}
+  <p>Retire or update the references below in a DIC pull request so the generator stops recreating this image. After that PR merges, update Poster Studio, then publish the approved removal from Publication.</p>
+  {% else %}
+  <p>You can request removal now. A Maintainer will need to update the catalog first so the generator stops recreating this image.</p>
+  {% endif %}
+  <details>
+    <summary>View catalog references</summary>
+    <ul>{% for entry in retirement.references %}<li><a href="{{ entry.url }}">{{ entry.label }}</a></li>{% endfor %}</ul>
+  </details>
+  {% endif %}
+</section>
+{% endif %}

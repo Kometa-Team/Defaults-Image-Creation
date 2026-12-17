@@ -1015,3 +1015,80 @@ def test_add_and_delete_use_search_and_replace_page_sizes(studio, action):
     assert b'q=studio+archive&amp;page=3&amp;per_page=5' in gallery.data
     expected = b'name="target"' if action == 'delete' else b'base=genre/'
     assert expected in gallery.data
+
+
+@pytest.mark.parametrize("count", [25, 200])
+def test_deletion_requests_bypass_artwork_revision_quota(studio, count):
+    author = studio.store.logscan_user({'id': '11', 'name': 'Contributor', 'maintainer': False})
+    with studio.store.db() as db:
+        for number in range(count):
+            identity = f'{number:032x}'
+            db.execute('INSERT INTO submissions VALUES(?,?,1)', (identity, author['id']))
+            db.execute("INSERT INTO revisions VALUES(?,1,?,'fixture',NULL,NULL,NULL,'withdrawn',0)",
+                       (identity, '{"kind":"default"}'))
+    studio.remote.put(RETIRED, image_bytes('JPEG', 'green'))
+    single = studio.create('delete', 'genre', RETIRED, reason='Retired from the catalog.')
+    assert single.status_code == 302, single.text
+
+    paths = ['genre/Retired Alpha.jpg', 'genre/Retired Beta.jpg']
+    for path in paths:
+        studio.remote.put(path, image_bytes('JPEG', 'blue'))
+    guided.invalidate_replacement_inventory()
+    gallery = studio.author.get('/posters/new?action=delete&category=genre', base_url=ORIGIN)
+    targets = [studio.remote.default_files[path] + ':' + path for path in paths]
+    result = studio.author.post('/posters/delete/genre/selection', base_url=ORIGIN,
+                                data=dict(csrf=field(gallery, 'csrf'), step='submit', target=targets,
+                                          reason='Retired from the catalog.'))
+    assert result.status_code == 201, result.text
+    assert b'Removal requests submitted' in result.data
+    assert len(studio.store.list(author)) == 3
+
+
+def test_single_removal_explains_catalog_retirement_then_allows_publication(studio, monkeypatch):
+    path = 'genre/1001 Movies You Must See Before You Die.jpg'
+    studio.remote.put(path, image_bytes('JPEG', 'green'))
+    gallery = studio.author.get('/posters/new?action=delete&category=genre', base_url=ORIGIN)
+    url = '/posters/delete/genre/selection'
+    target = studio.remote.default_files[path] + ':' + path
+    payload = dict(csrf=field(gallery, 'csrf'), target=target)
+    review = studio.author.post(url, base_url=ORIGIN, data=dict(payload, step='review'))
+    assert b'Why should this poster be removed?' in review.data
+    assert b'name="reason_0"' not in review.data
+    assert b'Catalog change needed before publication' in review.data
+    assert b'create_defaults/bulk/catalog/genre.yml' in review.data
+    reason = 'Retire the entry and remove the published poster.'
+    outcome = studio.author.post(url, base_url=ORIGIN, data=dict(payload, step='submit', reason=reason))
+    assert outcome.status_code == 201, outcome.text
+    identity = studio.store.list(studio.store.logscan_user(MAINTAINER))[0]['id']
+    detail_url = '/posters/submissions/' + identity
+    detail = studio.author.get(detail_url, base_url=ORIGIN)
+    assert b'Catalog change needed before publication' in detail.data
+    assert b'ca982ba3' in detail.data
+    assert studio.decision(detail_url).status_code == 302
+    blocked = studio.plan(identity)
+    assert b'0 planned GitHub pull requests' in blocked.data
+    assert b'Catalog change required' in blocked.data
+    assert studio.remote.pr_writes == 0
+
+    monkeypatch.setattr(guided, 'artwork_references', lambda: {})
+    assert b'Catalog change needed' not in studio.author.get(detail_url, base_url=ORIGIN).data
+    studio.confirm(studio.plan(identity))
+    studio.draft_and_restart()
+    del studio.remote.default_files[path]
+    assert studio.merge()['state'] == 'published'
+
+
+def test_delete_disk_error_keeps_the_reason_on_the_review_form(studio, monkeypatch):
+    studio.remote.put(RETIRED, image_bytes('JPEG', 'green'))
+    gallery = studio.author.get('/posters/new?action=delete&category=genre', base_url=ORIGIN)
+    target = studio.remote.default_files[RETIRED] + ':' + RETIRED
+    monkeypatch.setattr('poster_server.storage.shutil.disk_usage', lambda path: SimpleNamespace(free=0))
+    reason = 'Retire this artwork.'
+    response = studio.author.post('/posters/delete/genre/selection', base_url=ORIGIN,
+                                  data=dict(csrf=field(gallery, 'csrf'), step='submit',
+                                            target=target, reason=reason))
+    assert response.status_code == 409
+    assert b'Studio host is low on free disk space' in response.data
+    assert reason.encode() in response.data
+    assert b'Submit removal request' in response.data
+    assert not studio.store.list(studio.store.logscan_user(MAINTAINER))
