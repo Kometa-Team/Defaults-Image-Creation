@@ -12,11 +12,7 @@
   </details>
   {% else %}
   <strong>Catalog change needed before publication</strong>
-  {% if g.user.role == 'maintainer' %}
   <p>Retire or update the references below in a DIC pull request so the generator stops recreating this image. After that PR merges, update Poster Studio, then publish the approved removal from Publication.</p>
-  {% else %}
-  <p>You can request removal now. This entry has catalog dependencies that the Studio Maintainer will handle before publication.</p>
-  {% endif %}
   <details>
     <summary>View catalog references</summary>
     <ul>{% for entry in retirement.references %}<li><a href="{{ entry.url }}">{{ entry.label }}</a></li>{% endfor %}</ul>

@@ -8,8 +8,8 @@
   <link rel="icon" href="/static/favicon.png">
   <link rel="stylesheet" href="/static/styles.css">
   {% endif %}
-  <link rel="stylesheet" href="{{ url_for('static', filename='studio.css', v='submission-review-retirement') }}">
-  <script src="{{ url_for('static', filename='studio.js', v='submission-review-retirement') }}" defer></script>
+  <link rel="stylesheet" href="{{ url_for('static', filename='studio.css', v='studio-action-feedback') }}">
+  <script src="{{ url_for('static', filename='studio.js', v='studio-action-feedback') }}" defer></script>
 </head>
 <body>
   {% if config.POSTER_LOGSCAN_SIGN_IN %}
@@ -29,7 +29,7 @@
     {% endif %}
   </header>
   {% endif %}
-  <main>
+  <main data-studio-page>
     {% if config.POSTER_LOGSCAN_SIGN_IN and g.user %}
     <p class="eyebrow studio-workspace-title">Poster Studio</p>
     <nav class="studio-nav studio-workspace-nav" aria-label="Poster Studio workspace">

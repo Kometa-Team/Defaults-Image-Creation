@@ -2,17 +2,24 @@ let loadingStudioPage = false;
 let studioPage = new AbortController();
 
 // Fetch while the current page stays active so Safari can keep animating.
-async function loadStudioPage(url, options = {}) {
+async function loadStudioPage(url, options = {}, {formResponse = false} = {}) {
     loadingStudioPage = true;
     try {
         const response = await fetch(url, {...options, headers: {Accept: 'text/html'}});
-        if (!response.ok) throw new Error('Studio page unavailable');
+        if (!response.ok && !formResponse) throw new Error('Studio page unavailable');
         const target = new URL(response.url);
         if (target.origin !== window.location.origin) throw new Error('Unexpected Studio destination');
         const next = new DOMParser().parseFromString(await response.text(), 'text/html');
-        const main = next.querySelector('main');
+        const main = next.querySelector('main[data-studio-page]');
+        if (!main && formResponse && response.redirected) {
+            window.location.assign(target.href);
+            return;
+        }
         if (!main) throw new Error('Studio page unavailable');
-        const changedPage = target.href !== window.location.href;
+        // Replies from POST-only endpoints need a reloadable gallery or queue URL.
+        const pageUrl = formResponse && !response.redirected ? window.location.href : target.href;
+        const pushHistory = pageUrl !== window.location.href || (formResponse && response.ok);
+        const scrollToTop = pushHistory || formResponse;
         const header = document.querySelector('body > header');
         const nextHeader = next.querySelector('body > header');
         if (header && nextHeader && !header.isEqualNode(nextHeader)) header.replaceWith(nextHeader);
@@ -20,13 +27,13 @@ async function loadStudioPage(url, options = {}) {
         studioPage = new AbortController();
         document.querySelector('main').replaceWith(main);
         document.title = next.title;
-        if (changedPage) window.history.pushState(null, '', target.href);
+        if (pushHistory) window.history.pushState(null, '', pageUrl);
         initializeStudioPage();
-        if (changedPage) window.scrollTo(0, 0);
+        if (scrollToTop) window.scrollTo(0, 0);
         const heading = main.querySelector('h1');
         if (heading) {
             heading.tabIndex = -1;
-            heading.focus({preventScroll: !changedPage});
+            heading.focus({preventScroll: true});
         }
     } finally {
         loadingStudioPage = false;
@@ -188,7 +195,7 @@ function initializeStudioPage() {
         form.addEventListener('submit', async event => {
             event.preventDefault();
             if (loadingStudioPage) return;
-            const url = new URL(form.action);
+            const url = new URL(form.getAttribute('action') || window.location.href, window.location.href);
             url.search = new URLSearchParams(new FormData(form)).toString();
             button.disabled = true;
             pageSize.disabled = true;
@@ -318,6 +325,33 @@ function initializeStudioPage() {
             }
         });
         update();
+    }
+
+    for (const form of document.querySelectorAll('[data-form-progress]')) {
+        const status = form.querySelector('[data-form-progress-status]');
+        form.addEventListener('submit', async event => {
+            if (event.defaultPrevented) return;
+            const button = event.submitter;
+            if (!button) return;
+            event.preventDefault();
+            if (loadingStudioPage) return;
+
+            const body = new URLSearchParams(new FormData(form, button));
+            const spinner = document.createElement('span');
+            spinner.className = 'preview-spinner';
+            spinner.setAttribute('aria-hidden', 'true');
+            button.append(spinner);
+            button.disabled = true;
+            status.textContent = form.dataset.formProgress;
+            try {
+                await loadStudioPage(form.action, {method: 'POST', body}, {formResponse: true});
+            } catch {
+                status.textContent = 'Studio could not confirm the request. Check Submissions before retrying.';
+            } finally {
+                button.disabled = false;
+                spinner.remove();
+            }
+        });
     }
 
     for (const form of document.querySelectorAll('[data-replace-form]')) {

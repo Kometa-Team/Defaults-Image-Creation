@@ -1018,7 +1018,7 @@ def test_add_and_delete_use_search_and_replace_page_sizes(studio, action):
 
 
 @pytest.mark.parametrize("count", [25, 200])
-def test_deletion_requests_bypass_artwork_revision_quota(studio, count):
+def test_saved_revision_history_does_not_block_replacements_or_deletions(studio, count):
     author = studio.store.logscan_user({'id': '11', 'name': 'Contributor', 'maintainer': False})
     with studio.store.db() as db:
         for number in range(count):
@@ -1026,6 +1026,11 @@ def test_deletion_requests_bypass_artwork_revision_quota(studio, count):
             db.execute('INSERT INTO submissions VALUES(?,?,1)', (identity, author['id']))
             db.execute("INSERT INTO revisions VALUES(?,1,?,'fixture',NULL,NULL,NULL,'withdrawn',0)",
                        (identity, '{"kind":"default"}'))
+    studio.remote.put(ACTION, image_bytes('JPEG', 'green'))
+    key = next(key for key, (_, path) in guided.catalog_targets('genre').items() if path == ACTION)
+    replacement = studio.create('replace', 'genre', key, source=logo())
+    assert replacement.status_code == 302, replacement.text
+
     studio.remote.put(RETIRED, image_bytes('JPEG', 'green'))
     single = studio.create('delete', 'genre', RETIRED, reason='Retired from the catalog.')
     assert single.status_code == 302, single.text
@@ -1041,7 +1046,7 @@ def test_deletion_requests_bypass_artwork_revision_quota(studio, count):
                                           reason='Retired from the catalog.'))
     assert result.status_code == 201, result.text
     assert b'Removal requests submitted' in result.data
-    assert len(studio.store.list(author)) == 3
+    assert len(studio.store.list(author)) == 4
 
 
 class CatalogGitHubFixture(GitHubFixture):
@@ -1084,12 +1089,16 @@ def test_catalog_retirement_and_artwork_remove_in_order_with_restart(studio, tmp
     payload = dict(csrf=field(gallery, 'csrf'), target=target)
     review = studio.author.post(url, base_url=ORIGIN, data=dict(payload, step='review'))
     assert b'Why should this poster be removed?' in review.data
-    assert b'Catalog retirement included' in review.data
+    assert b'Catalog retirement included' not in review.data
     outcome = studio.author.post(url, base_url=ORIGIN, data=dict(payload, step='submit', reason='Retire this poster.'))
     assert outcome.status_code == 201, outcome.text
     identity = studio.store.list(studio.store.logscan_user(MAINTAINER))[0]['id']
     detail_url = '/posters/submissions/' + identity
+    contributor = studio.author.get(detail_url, base_url=ORIGIN)
+    assert contributor.status_code == 200
+    assert b'Catalog retirement included' not in contributor.data
     approval = studio.reviewer.get(detail_url + '/destination', base_url=ORIGIN)
+    assert b'Catalog retirement included' in approval.data
     assert b'Approve catalog retirement and artwork removal' in approval.data
     assert studio.decision(detail_url, page=approval).status_code == 302
     plan = studio.plan(identity)
@@ -1108,6 +1117,11 @@ def test_catalog_retirement_and_artwork_remove_in_order_with_restart(studio, tmp
     assert run_once(studio.store, studio.remote, dic)
     receipt, = receipts(studio.store)
     assert receipt['catalog_pr'] == 3 and receipt['pr'] is None and studio.remote.pr_writes == 0
+    contributor = studio.author.get(detail_url, base_url=ORIGIN)
+    assert b'Preparing artwork removal' in contributor.data
+    assert b'Catalog PR' not in contributor.data
+    reviewer = studio.reviewer.get(detail_url, base_url=ORIGIN)
+    assert b'Catalog PR #3' in reviewer.data
     assert set(dic.files) == {catalog.LEDGER}
     changed = dic.blobs[dic.files[catalog.LEDGER]]
     assert parse_retirements(changed) == {binding['id']: {'path': path, 'fingerprint': binding['fingerprint']}}

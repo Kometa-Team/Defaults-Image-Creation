@@ -254,11 +254,10 @@ other dependencies, the Maintainer reviews the exact catalog retirement and
 JPEG as one request. After publication authorization, the publisher opens a
 DIC retirement-ledger draft against `main`, verifies its merge and that the
 entry is inactive in the catalog, then opens the artwork draft against Default-Images `master`.
-The two PRs are linked from Studio. Generator, shared and referenced catalog
-entries require a catalog maintainer to resolve their dependencies before
+Studio shows both PRs in Maintainer review and publication. A catalog maintainer
+resolves generator, shared and referenced catalog dependencies before
 artwork publication can proceed. The contributor workflow is the same.
-Deletion requests can be saved even when artwork upload revision limits are
-reached. Review snapshots still count toward the disk budget.
+Deletion review snapshots count toward the disk budget.
 
 ## Reused capabilities and deliberate limits
 
@@ -300,10 +299,9 @@ changes make approval stale. Maintainer decisions bind an exact revision and has
 set. Approval remains a local review decision, never publication authorization.
 There is no GitHub write API, proposed-publication endpoint or cleanup endpoint.
 
-Initial resource limits: 8 MiB upload, one PNG/JPEG frame, 24 million decoded
-pixels, 120-character title, 200-character caption, 25 artwork revisions per contributor,
-200 artwork revisions total and 2 GiB private artifact storage with reserved generation
-headroom. No automatic deletion is implemented. One image processes at a time;
+Resource limits include 8 MiB per upload, one PNG/JPEG frame, 24 million decoded
+pixels, a 120-character title, a 200-character caption and 2 GiB of private artifact
+storage with reserved generation headroom. No automatic deletion is implemented. One image processes at a time;
 another draft can be retried when the slot is free. A stale processing lease is
 marked failed after 150 seconds on the next access, safely exceeding the child
 timeout; restart never infers approval or silently restarts work.

@@ -5,9 +5,9 @@
 {% if operation == 'withdraw' %}
 <p>Removing a submission withdraws its request from Studio. Published artwork is managed through the Delete workflow.</p>
 {% endif %}
-<form action="{{ url_for('submission_selection') }}" method="post">
+<form action="{{ url_for('submission_selection') }}" method="post"{% if operation == 'withdraw' %} data-form-progress="Removing selected submissions…"{% endif %}>
   <input type="hidden" name="csrf" value="{{ session.csrf }}">
-  <ul class="submission-list">
+  <ul class="submission-list submission-list--selection">
   {% for item in items %}
     <li>
       <input type="hidden" name="submission" value="{{ item.id }}:{{ item.revision }}">
@@ -18,11 +18,16 @@
         <p><a href="{{ url_for('destination_review', identity=item.id) }}">Review changes</a></p>
         {% endif %}
       </div>
-      <span class="badge">{{ submission_actions[item.action] }}</span>
-      <span class="badge {{ item.status }}">{{ item.status|replace('_',' ') }}</span>
+      <div class="submission-status">
+        <span class="badge">{{ submission_actions[item.action] }}</span>
+        <span class="badge {{ item.status }}">{{ item.status|replace('_',' ') }}</span>
+      </div>
     </li>
   {% endfor %}
   </ul>
-  {% if operation == 'withdraw' %}<button class="danger" name="operation" value="confirm_withdraw">Remove from queue</button>{% endif %}
+  {% if operation == 'withdraw' %}
+  <button class="danger" name="operation" value="confirm_withdraw">Remove from queue</button>
+  <p class="small muted studio-action-status" role="status" data-form-progress-status></p>
+  {% endif %}
 </form>
 {% endblock %}

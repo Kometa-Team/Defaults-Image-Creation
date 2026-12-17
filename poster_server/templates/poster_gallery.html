@@ -24,7 +24,7 @@
 <p class="small muted" role="status" data-gallery-status></p>
 {% if action == 'delete' %}
 <form action="{{ url_for('deletion_selection', category=category, q=query, page=page, per_page=page_size) }}" method="post"
-      data-delete-gallery data-selection-key="studio-delete-{{ g.user.id }}-{{ category }}" data-selection-limit="{{ delete_limit }}">
+      data-delete-gallery data-form-progress="Opening removal review…" data-selection-key="studio-delete-{{ g.user.id }}-{{ category }}" data-selection-limit="{{ delete_limit }}">
   <input type="hidden" name="csrf" value="{{ session.csrf }}">
   <input type="hidden" name="step" value="review">
   <div class="actions delete-gallery-actions">
@@ -32,6 +32,7 @@
     <button type="button" class="quiet" data-delete-clear hidden>Clear selection</button>
     <output data-delete-count aria-live="polite"></output>
   </div>
+  <p class="small muted studio-action-status" role="status" data-form-progress-status></p>
 {% endif %}
 {% if matches %}
 <p class="muted">{{ count }} {{ 'poster' if count == 1 else 'posters' }}</p>
