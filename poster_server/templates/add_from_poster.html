@@ -39,9 +39,9 @@
       <label>Playlist name<input name="playlist_name" value="{{ playlist_name }}" maxlength="120" required></label>
       {% endif %}
       <label>English caption
-        <input name="caption" value="{{ caption }}" maxlength="200" data-uppercase-caption autocapitalize="characters"
+        <input name="caption" value="{{ caption }}" maxlength="200" data-logo-filename data-uppercase-caption autocapitalize="characters"
                {% if category == 'playlist' %}list="playlist-captions"{% endif %} required>
-        <small>Studio uses this caption to determine the filename and check the English translation.</small>
+        <small>Studio suggests a caption from the uploaded PNG. The caption determines the filename{% if category == 'playlist' %} along with the playlist name{% endif %}.</small>
       </label>
       {% if category == 'playlist' %}
       <datalist id="playlist-captions">{% for option in captions %}<option value="{{ option }}"></option>{% endfor %}</datalist>

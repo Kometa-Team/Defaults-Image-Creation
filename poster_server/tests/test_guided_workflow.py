@@ -1085,6 +1085,31 @@ def test_add_from_published_gallery_creates_new_draft(studio, category, base, ca
     assert revised['request']['caption'] == (caption + ' Revised').upper()
 
 
+@pytest.mark.parametrize(('category', 'base', 'extra', 'destination'), [
+    ('genre', ACTION, {}, 'genre/Logo Caption.jpg'),
+    ('seasonal', 'seasonal/aapi.jpg', {}, 'seasonal/Logo Caption.jpg'),
+    ('playlist', PLAYLIST, {'playlist_name': 'My Playlist'}, 'playlist/My Playlist (Logo Caption).jpg'),
+])
+def test_captioned_add_suggests_caption_from_upload(studio, category, base, extra, destination):
+    studio.remote.put(base, image_bytes('JPEG', 'green'))
+    url = '/posters/new?' + urlencode(dict(action='add', category=category, base=base))
+    form = studio.author.get(url, base_url=ORIGIN)
+    assert re.search(rb'<input name="caption" value=""[^>]*data-logo-filename', form.data)
+    added = studio.author.post(url, base_url=ORIGIN, data=dict(
+        csrf=field(form, 'csrf'), selection=field(form, 'selection'),
+        background=field(form, 'background'), source=(logo()[0], 'Logo Caption.PNG'), **extra))
+    assert added.status_code == 302, added.text
+    saved = studio.store.item(added.location.rsplit('/', 1)[1])['request']
+    assert saved['caption'] == 'LOGO CAPTION'
+    assert saved['guided']['destination'] == destination
+
+    proposal = studio.create('add', category, 'unmapped', source=(logo()[0], 'Proposed Collection.png'))
+    assert proposal.status_code == 302, proposal.text
+    saved_proposal = studio.store.item(proposal.location.rsplit('/', 1)[1])['request']
+    suffix = ' (Timeline Order)' if category == 'playlist' else ''
+    assert saved_proposal['guided']['destination'] == f'{category}/Proposed Collection{suffix}.jpg'
+
+
 @pytest.mark.parametrize('proposed', [False, True])
 def test_corrected_add_reopens_catalog_and_legacy_proposal_forms(studio, proposed, monkeypatch):
     from poster_server import caption_policy
@@ -1234,6 +1259,12 @@ def test_name_only_add_suggests_the_logo_filename_and_allows_edits(studio, categ
     assert item['request']['caption'] == ''
     assert item['request']['guided']['destination'] == f'{category}/Detective Club.jpg'
     assert item['request']['guided']['poster_name_only'] is True
+
+    duplicate = studio.create('add', category, 'unmapped', proposed_title='dEtEcTiVe ClUb', source=logo())
+    assert duplicate.status_code == 409 and b'already in another Studio submission' in duplicate.data
+    studio.remote.put(f'{category}/Already Used.JPG', image_bytes('JPEG', 'green'))
+    published = studio.create('add', category, 'unmapped', source=(logo()[0], 'already used.png'))
+    assert published.status_code == 409 and b'collision' in published.data
 
     corrected = studio.author.get(f'/posters/new?revise={identity}', base_url=ORIGIN, follow_redirects=True)
     assert b'<h1>Modify Detective Club</h1>' in corrected.data

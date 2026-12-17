@@ -349,6 +349,20 @@ class Store:
         with self.db() as db:
             self._check_capacity(len(raw), deletion=deletion)
             intent = request.get('guided', {})
+            if intent.get('action') == 'add' and intent.get('category') in NAME_ONLY_CATEGORIES:
+                from .publication_plan import collision_key
+
+                destination = intent['destination']
+                pending = db.execute("""SELECT json_extract(r.request,'$.guided.destination') AS destination
+                    FROM submissions s JOIN revisions r ON r.id=s.id AND r.revision=s.revision
+                    WHERE s.id<>? AND r.status NOT IN ('withdrawn','rejected','superseded')
+                    AND json_extract(r.request,'$.guided.action')='add'
+                    AND json_extract(r.request,'$.guided.category')=?
+                    AND NOT EXISTS (SELECT 1 FROM poster_batch_members m
+                        WHERE m.submission=s.id AND m.revision=r.revision AND m.state='published')
+                    """, (identity or '', intent['category']))
+                if any(collision_key(row['destination']) == collision_key(destination) for row in pending):
+                    raise Invalid(f'{destination} is already in another Studio submission. Choose a different poster name.')
             if intent.get('action') == 'add' and intent.get('base_poster'):
                 from .guided import catalog_backgrounds, nearby_background
                 color = intent['background']

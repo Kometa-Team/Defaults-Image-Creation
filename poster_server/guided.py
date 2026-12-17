@@ -81,10 +81,15 @@ def new_poster_path(category, filename, original):
     return path
 
 
+def logo_filename_stem(upload, limit):
+    filename = upload.filename if upload else ''
+    if not filename or not filename.lower().endswith('.png'):
+        return ''
+    return filename[:-4].strip()[:limit]
+
+
 def named_poster_path(category, name, upload, original=None):
-    name = name.strip()
-    if not name and upload and upload.filename.lower().endswith('.png'):
-        name = upload.filename[:-4]
+    name = name.strip() or logo_filename_stem(upload, 120)
     if name.lower().endswith('.jpg'):
         name = name[:-4]
     if not name:

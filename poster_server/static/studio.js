@@ -50,10 +50,12 @@ function initializeStudioPage() {
         upload.addEventListener('change', () => {
             const file = upload.files[0];
             if (file && (!name.value.trim() || name.value === suggestion)) {
-                suggestion = file.name.replace(/[.]png$/i, '').slice(0, name.maxLength);
+                const stem = file.name.replace(/[.]png$/i, '').trim();
+                suggestion = (name.hasAttribute('data-uppercase-caption') ? stem.toUpperCase() : stem)
+                    .slice(0, name.maxLength);
                 name.value = suggestion;
             }
-        });
+        }, {signal});
     }
 
     for (const control of document.querySelectorAll('[data-poster-color]')) {

@@ -503,6 +503,11 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             raise Invalid('The submission changed. Reopen the current revision to make corrections.')
         if set(request.form) - fields or any(len(request.form.getlist(k)) != 1 for k in request.form):
             raise Invalid('One or more inputs are unavailable for this action or category')
+        source = request.files.get('source')
+        caption_choice = request.form.get('caption', '')
+        if base is not None and category not in NAME_ONLY_CATEGORIES:
+            caption_choice = caption_choice.strip() or guided.logo_filename_stem(source, 200)
+        caption = unicodedata.normalize('NFC', caption_choice.strip().upper())
         if action == 'delete':
             if request.files or not 1 <= len(reason) <= 1000:
                 raise Invalid('Enter a reason for deleting the selected published poster')
@@ -514,10 +519,9 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                 if selected is None or not selected['base'] or selection != selected['base']:
                     raise Invalid('Choose a published poster as the base from this category.')
             if category in NAME_ONLY_CATEGORIES:
-                path = guided.named_poster_path(category, request.form.get('poster_name', ''), request.files.get('source'), base)
+                path = guided.named_poster_path(category, request.form.get('poster_name', ''), source, base)
                 title = Path(path).stem
             else:
-                caption = unicodedata.normalize('NFC', request.form.get('caption', '').strip().upper())
                 if not caption:
                     raise Invalid('Enter an English caption for the new poster.')
                 if category == 'playlist':
@@ -527,9 +531,9 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                     path = guided.caption_path(category, caption, base)
                     title = caption
         elif proposing:
-            proposed_title = request.form.get('proposed_title', '')
+            proposed_title = request.form.get('proposed_title', '').strip() or guided.logo_filename_stem(source, 100)
             if category in NAME_ONLY_CATEGORIES:
-                proposed_title = Path(guided.named_poster_path(category, proposed_title, request.files.get('source'))).stem
+                proposed_title = Path(guided.named_poster_path(category, proposed_title, None)).stem
             selection, title, path = guided.proposed_mapping(category, proposed_title)
         else:
             target = guided.catalog_targets(category).get(selection)
@@ -537,8 +541,6 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                 raise Invalid('Choose an eligible collection or playlist from this category')
             title,path = target
 
-        caption_choice = request.form.get('caption', '')
-        caption = unicodedata.normalize('NFC', caption_choice.strip().upper())
         if proposing and category not in (NAME_ONLY_CATEGORIES | {'genre', 'playlist'}):
             caption = unicodedata.normalize('NFC', title.upper())
         custom_playlist = category == 'playlist' and caption_choice == 'other'
@@ -716,16 +718,14 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                 selected = next((item for item in guided.published_inventory(category) if item['path'] == base), None)
                 if selected is None or not selected['base']:
                     abort(404)
-            color, caption, _ = guided.replacement_defaults(category, selected['base'])
+            color, _, _ = guided.replacement_defaults(category, selected['base'])
             occupied = guided.catalog_backgrounds() | store.draft_backgrounds(previous)
             saved_color = intent.get('background') if correcting else None
             color = (saved_color if saved_color and saved_color not in occupied
                      else guided.nearby_background(saved_color or color, occupied | {color}))
-            if category == 'genre' or (category != 'playlist' and not caption):
-                caption = guided.genre_caption(base)
             return render_template('add_from_poster.html', category=category, selected=selected, previous=previous,
                                    query=query, page=requested_page, page_size=page_size, correcting=correcting,
-                                   revision=revision, color=color, caption=prior_request['caption'] if correcting else caption,
+                                   revision=revision, color=color, caption=prior_request['caption'] if correcting else '',
                                    logo_color=intent.get('logo_color', 'white') if correcting else 'white',
                                    poster_name=Path(intent['destination']).stem if correcting and category in NAME_ONLY_CATEGORIES else '',
                                    playlist_name=prior_request['title'] if correcting and category == 'playlist' else '',

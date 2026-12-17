@@ -49,10 +49,11 @@
       </label>
       {% else %}
       <input type="hidden" name="selection" value="unmapped">
-      <label>{{ 'Poster name' if category in name_only_categories else 'New collection or playlist name' }}
+      {% set captioned_title = category in ('genre', 'seasonal') %}
+      <label>{{ 'English caption' if captioned_title else ('Playlist name' if category == 'playlist' else 'Poster name') }}
         <input name="proposed_title" value="{{ prior_request.title if correcting else '' }}" maxlength="100"
-               {% if category in name_only_categories %}data-logo-filename{% else %}required{% endif %}>
-        {% if category in name_only_categories %}<small>Studio suggests a name from the uploaded PNG. You can edit it before saving.</small>{% endif %}
+               data-logo-filename {% if captioned_title %}data-uppercase-caption autocapitalize="characters"{% endif %}>
+        <small>Studio suggests a {{ 'caption' if captioned_title else 'name' }} from the uploaded PNG. You can edit it before saving.</small>
         <small>{{ definition_required }}</small>
       </label>
       {% endif %}
