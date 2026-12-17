@@ -29,7 +29,7 @@ from .storage import Invalid
 ACTION_LABELS = {'add': 'Add', 'replace': 'Modify', 'delete': 'Delete'}
 ACTIONS = {action: f'{label} a poster' for action, label in ACTION_LABELS.items()}
 PLAYLIST_CAPTIONS = ('TIMELINE ORDER', 'PROPER VIEWING ORDER')
-LOGO_COLOR_CATEGORIES = frozenset({'genre', 'playlist', 'franchise'})
+WHITE_LOGO_CATEGORIES = frozenset({'genre', 'playlist', 'franchise', 'universe', 'seasonal'})
 LOGO_COLOR_LABELS = {'white': 'Make logo white', 'original': 'Keep original colors'}
 DELETE_SELECTION_LIMIT = 25
 CATEGORIES = {
@@ -48,7 +48,7 @@ CATEGORIES = {
     'seasonal': {'name': 'Seasonal', 'example': 'seasonal/aapi.jpg'},
     'studio': {'name': 'Studio', 'example': 'studio/101 Studios.jpg'},
 }
-DEFINITION_REQUIRED = 'Add the Kometa collection or playlist definition and its DIC catalog mapping, then create a revision using that mapping before publishing.'
+DEFINITION_REQUIRED = 'This separate poster needs a catalog entry before publication.'
 
 
 def published_url(path):
@@ -174,6 +174,13 @@ def catalog_targets(category):
             if not row.data['dependencies'] and not row.data['generator']
             for path in [row.data['output']['remote_paths'].get('en')]
             if isinstance(path, str) and re.fullmatch(re.escape(category) + r'/[^/]+[.]jpg', path)}
+
+
+@lru_cache(maxsize=len(CATEGORIES))
+def catalog_backgrounds_by_path(category):
+    targets = catalog_targets(category)
+    return {targets[row.id][1]: row.data['composer']['base_color']
+            for row in category_catalog(category) if row.id in targets}
 
 
 def live_entries(category):
@@ -313,13 +320,17 @@ def template_example(category):
     return next((key for key, (_, path) in targets.items() if path == example), next(iter(targets), None))
 
 
-def proposed_mapping(category, title):
+def proposed_mapping(category, title, *, caption=''):
     title = unicodedata.normalize('NFC', title.strip())
     if not title or len(title) > 100 or '/' in title or title.casefold().endswith(('.jpg', '.jpeg', '.png')):
         raise Invalid('Enter a collection or playlist name without a filename extension')
     if category in NAME_ONLY_CATEGORIES:
         path = named_poster_path(category, title, None)
         title = PurePosixPath(path).stem
+    elif category in {'genre', 'seasonal'}:
+        path = caption_path(category, unicodedata.normalize('NFC', title.upper()), None)
+    elif category == 'playlist' and caption:
+        path = new_playlist_path(caption, None, title)
     else:
         stem = title
         if category == 'playlist' and not stem.endswith(' (Timeline Order)'):
@@ -327,7 +338,7 @@ def proposed_mapping(category, title):
         path = canonical_path(f'{category}/{stem}.jpg', category)
     catalog = catalog_targets(category)
     if any(collision_key(existing) == collision_key(path) for _, existing in catalog.values()):
-        raise Invalid('Choose the existing catalog mapping for this name')
+        raise Invalid('This name is already reserved in the catalog. Choose a different name.')
     preset = template_example(category)
     if preset is None:
         raise Invalid('The catalog example for this category is unavailable')

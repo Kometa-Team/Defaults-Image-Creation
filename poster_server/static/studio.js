@@ -46,7 +46,7 @@ function initializeStudioPage() {
     const {signal} = studioPage;
     for (const name of document.querySelectorAll('[data-logo-filename]')) {
         const upload = name.form.elements.source;
-        let suggestion = '';
+        let suggestion = name.value;
         upload.addEventListener('change', () => {
             const file = upload.files[0];
             if (file && (!name.value.trim() || name.value === suggestion)) {
@@ -56,6 +56,13 @@ function initializeStudioPage() {
                 name.value = suggestion;
             }
         }, {signal});
+    }
+
+    for (const select of document.querySelectorAll('[data-logo-color-exception]')) {
+        const warning = select.form.querySelector('[data-logo-color-warning]');
+        const showWarning = () => { warning.hidden = select.value !== 'original'; };
+        select.addEventListener('change', showWarning, {signal});
+        showWarning();
     }
 
     for (const control of document.querySelectorAll('[data-poster-color]')) {
@@ -146,21 +153,27 @@ function initializeStudioPage() {
         const button = form.querySelector('button');
         const status = form.querySelector('[data-preview-status]');
         const error = form.querySelector('[data-preview-error]');
-        form.addEventListener('submit', async event => {
-            event.preventDefault();
-            if (loadingStudioPage) return;
+        async function generatePreview() {
+            if (loadingStudioPage || !form.isConnected) return;
             const body = new FormData(form);
             error.hidden = true;
             status.hidden = false;
-            button.disabled = true;
+            button.hidden = true;
             try {
                 await loadStudioPage(form.action, {method: 'POST', body});
             } catch {
-                button.disabled = false;
+                button.hidden = false;
+                button.textContent = 'Retry preview';
                 status.hidden = true;
                 error.hidden = false;
             }
+        }
+
+        form.addEventListener('submit', event => {
+            event.preventDefault();
+            void generatePreview();
         });
+        if (form.hasAttribute('data-auto-preview')) queueMicrotask(() => void generatePreview());
     }
     for (const input of document.querySelectorAll('[data-uppercase-caption]')) {
         function uppercaseCaption() {

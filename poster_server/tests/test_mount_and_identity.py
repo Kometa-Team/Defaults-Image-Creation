@@ -67,7 +67,7 @@ class MountAndIdentityTests(unittest.TestCase):
                     step = client.get(f'/posters/new?action={action}', base_url=base)
                     self.assertEqual(step.status_code, 200)
                     self.assertIn(href + b' aria-current="page"', step.data)
-                    self.assertIn(b'Choose an English category', step.data)
+                    self.assertIn(b'Choose a category', step.data)
                 self.assertIn(b'href="/posters/" aria-current="page">Poster Studio', page.data)
                 self.assertIn(b'href="/support/logs?view=all">Support Console', page.data)
                 self.assertIn(b'action="/support/logout"', page.data)

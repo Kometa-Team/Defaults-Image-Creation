@@ -376,7 +376,7 @@ class Store:
                 key = collision_key(destination)
                 if any(collision_key(row['destination']) == key for row in pending):
                     raise Invalid(f'{destination} is already in another Studio submission. Choose a different poster name.')
-            if intent.get('action') == 'add' and intent.get('base_poster'):
+            if intent.get('action') == 'add' and intent.get('proposed'):
                 from .guided import catalog_backgrounds, nearby_background
                 color = intent['background']
                 if not color:

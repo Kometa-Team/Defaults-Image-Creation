@@ -1,5 +1,5 @@
 {% extends 'base.html' %}
-{% block content %}
+{% from '_background_color.html' import preview_background %}{% block content %}
 <div class="heading"><h1>{{ 'Review deletion' if intent.action == 'delete' else ('Review rename' if intent.rename else ('Review artwork changes' if previous else 'Review addition')) }}</h1></div>
 <p><code>{{ path }}</code></p>
 {% if intent.reason %}<p>Deletion reason: {{ intent.reason }}</p>{% endif %}
@@ -14,6 +14,7 @@
       <img src="{{ current_url }}" alt="Current artwork on Default-Images">
     </a>
     <h2>Current artwork</h2>
+    {{ preview_background(original_background) }}
     <p>SHA-256 <code>{{ previous.sha256 }}</code></p>
   </section>
 {% endif %}
@@ -24,6 +25,7 @@
       <img src="{{ poster_url }}" alt="Proposed collection poster">
     </a>
     <h2>Proposed artwork</h2>
+    <dl>{% include '_artwork_settings.html' %}</dl>
     <p>SHA-256 <code>{{ item.artifact_hash }}</code></p>
   </section>
   {% endif %}
@@ -38,6 +40,9 @@
   {% endif %}
 {% include '_artwork_dialog.html' %}
 {% include '_companion_artwork.html' %}
+ {% if settings.color_exception %}
+<p class="notice"><strong>Logo color exception.</strong> Approval accepts the original logo colors for this poster. This category normally uses white logos.</p>
+{% endif %}
 <form method="post" action="{{ url_for('decide',identity=item.id) }}" data-form-progress="Saving approval…">
   <input type="hidden" name="csrf" value="{{ session.csrf }}">
   <input type="hidden" name="revision" value="{{ item.revision }}">

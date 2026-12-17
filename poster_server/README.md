@@ -36,7 +36,7 @@ Passwords are prompted twice; there are no default credentials or public account
 registration. Accounts and roles can only be created by the local operator.
 Use separate contributor/maintainer accounts: self-review is rejected even for a
 maintainer. Open **http://localhost:8000**. Sign in as contributor, save a draft,
-generate its preview, inspect validation and submit. Sign in as maintainer in a
+review the automatically generated preview and submit. Sign in as maintainer in a
 separate browser/session to approve, reject or request changes. Correction creates
 a new revision; old decisions remain in history and the old revision is superseded.
 
@@ -188,9 +188,10 @@ categories use transparent PNG logos and retain catalog typography. Playlist can
 color. Studio retains the logo, settings and catalog snapshot with the
 rendered JPEG.
 
-- Add uses a vacant catalog destination. A proposed mapping can be previewed,
-  but publication requires the matching Kometa definition and DIC catalog
-  mapping and a new review against that mapping.
+- Add starts fresh with the category layout or uses a published poster as a
+  starting point. For a new destination, Studio prepares the DIC artwork
+  catalog entry and logo after approval and publication confirmation. It
+  verifies the catalog merge before opening the artwork draft.
 - Modify binds the exact current JPEG and the proposed artwork. A
   changed current image requires a new revision and review.
 - Delete captures the exact published JPEG, destination and contributor
@@ -240,8 +241,8 @@ filters. Select rows to open a review list or confirm withdrawing those
 requests from the Studio queue.
 
 The Add, Modify, and Delete galleries share search and page-size controls.
-For an addition, choose a published starting point and set its logo and
-background. The uploaded PNG suggests an editable caption for Genre, Seasonal,
+Choose **Start fresh** or **Start from an existing poster**, then upload a
+logo and choose a background. The uploaded PNG suggests an editable caption for Genre, Seasonal,
 and Playlist posters. Genre and Seasonal filenames follow the caption, and
 Playlist filenames use the playlist name and caption. For Franchise, Universe,
 and Studio, the PNG suggests an editable poster name that determines the
@@ -250,10 +251,10 @@ In Modify, **Rename published poster** uses the published JPEG, logo, and
 overlays with the new name. This request needs no upload or rendering. Studio
 preserves shared artwork and verifies the DIC catalog merge before preparing
 the Default-Images rename for GitHub review.
-For Genre, Playlist, and Franchise, choose whether to make the logo white or
-keep its original colors. The Add gallery links to existing eligible catalog
-destinations. An unmapped addition requires the Kometa definition and DIC
-mapping before publication.
+Genre, Playlist, Franchise, Universe, and Seasonal default to white logos.
+Keeping the original colors flags an exception in the maintainer queue and
+approval screen. Studio accepts either treatment. Previews display the
+background in HEX and RGB.
 
 To request several removals, select the posters across gallery pages, then
 review the selection. Give each poster a reason or use a shared reason.

@@ -1,0 +1,131 @@
+"""Prepare the DIC artwork definition for an approved Studio addition."""
+
+from copy import deepcopy
+import hashlib
+import json
+from pathlib import PurePosixPath
+
+import yaml
+
+from create_defaults.bulk.common import BulkError, canonical, fingerprint
+from create_defaults.bulk.definitions import Definition
+from create_defaults.regular_files import regular
+from create_people_posters.github_inventory_core import blob_sha
+
+from .catalog_retirement import PREFIX
+from .publication_plan import MAX_ARTIFACT_BYTES, collision_key
+from .storage import Invalid
+
+INDEX = PREFIX + 'index-v1.json'
+
+
+def binding(item, logo):
+    """Use the approved artwork settings and rendered logo for regeneration."""
+    from .artwork import paths
+
+    request = item['request']
+    intent = request['guided']
+    if not logo or not logo.get('sha256') or logo['previous'] is not None:
+        raise Invalid('Save and preview a new revision to include the catalog logo.')
+    category, filename = PurePosixPath(intent['destination']).parts
+    identity = f"{category}.{item['id']}"
+    logo_name = PurePosixPath(paths(intent['destination'])['logo']).name
+    record = deepcopy(request['template_snapshot']['definition'])
+    record.update(
+        id=identity, display_name=request['title'],
+        source=dict(kind='authored', path=f'catalog/{category}.yml', line=None, row_sha256=None),
+        layout=dict(kind='fixed', measurement=None),
+        languages=['en'], applicability={'en': dict(status='applicable', reason='Approved English artwork from Poster Studio')},
+        output=dict(directory=category, filename=filename, remote_paths={'en': intent['destination']}),
+        dependencies=[], overrides=[], generator=None,
+        color_assignment=dict(id=identity + '.background', origin='independent',
+                              parent=None, relationship=None, exception=None),
+    )
+    composer = record['composer']
+    composer.update(logo=f'logos_{category}/{logo_name}', out_name=PurePosixPath(filename).stem)
+    if intent.get('background'):
+        composer['base_color'] = intent['background']
+    if intent.get('logo_color') is not None or intent.get('genre_frame'):
+        composer['white_wash'] = False
+    text = request['title'].upper() if category == 'genre' else request['caption']
+    if intent.get('poster_name_only') or text:
+        record['caption'] = dict(mode='shared' if text else 'none', key=None, template_key=None,
+                                 text=text, case='upper', direction='auto', fallback=None)
+    try:
+        Definition.create(record)
+    except BulkError as error:
+        raise Invalid('The approved settings cannot form a catalog entry.') from error
+    return record
+
+
+def changes(github, tree, snapshot, members, store):
+    records, references, _, retired = snapshot
+    by_id = {row['id']: row for row in records}
+    occupied_colors = {row['composer']['base_color'].upper() for row in records if row['id'] not in retired}
+    edits, additions = {}, {}
+
+    def read(path, *, required=False):
+        entry = github.path_entry(tree, path)
+        if not entry and not required:
+            return None, None
+        if (not entry or (entry['type'], entry['mode']) != ('blob', '100644')
+                or not 0 < entry['size'] <= MAX_ARTIFACT_BYTES):
+            raise Invalid(f'Cannot verify {path} in the DIC catalog.')
+        return entry['sha'], github.contents(entry['sha'], entry['size'])
+
+    index_blob, index_raw = read(INDEX, required=True)
+    index = json.loads(index_raw)
+    if index.get('schema_version') != 1 or index['sha256'] != fingerprint({
+            key: value for key, value in index.items() if key != 'sha256'}):
+        raise Invalid('The DIC catalog index could not be verified.')
+    entries = index['posters']
+    for member in members:
+        record = member['catalog_add']
+        identity = record['id']
+        destination = member['destination']
+        present = identity in by_id
+        index_entry = dict(definition=identity, category=record['category'], dependencies=[])
+        color = record['composer']['base_color'].upper()
+        if present:
+            if (by_id[identity] != record or identity in retired or entries.get(identity) != index_entry
+                    or references.get(collision_key(destination)) != {'catalog definition ' + identity}):
+                raise Invalid('The catalog entry differs from the approved addition.')
+        else:
+            if identity in entries or references.get(collision_key(destination)):
+                raise Invalid(f'{destination} is already reserved in the live DIC catalog.')
+            if color in occupied_colors:
+                raise Invalid(f'Background color {color} is already used. Save a corrected revision with an available color.')
+            entries[identity] = index_entry
+            occupied_colors.add(color)
+            additions.setdefault(record['output']['directory'], []).append(record)
+
+        logo = member['companions']['logo']
+        folder = store.directory(member['id'], member['revision'])
+        with regular(folder, 'logo.png').open('rb') as stream:
+            data = stream.read(logo['size'] + 1)
+        if (len(data) != logo['size'] or hashlib.sha256(data).hexdigest() != logo['sha256']
+                or blob_sha(data) != logo['blob']):
+            raise Invalid('The approved catalog logo changed.')
+        path = 'create_defaults/' + record['composer']['logo']
+        logo_blob, existing = read(path)
+        if existing is None and not present:
+            if path in edits:
+                raise Invalid('More than one approved addition targets this catalog logo.')
+            edits[path] = (None, data)
+        elif existing != data or logo_blob != logo['blob']:
+            raise Invalid('The catalog logo filename is already in use or has changed.')
+
+    for category, rows in additions.items():
+        path = PREFIX + category + '.yml'
+        previous, raw = read(path, required=True)
+        appended = raw.rstrip(b'\n') + b'\n' + yaml.safe_dump(rows, allow_unicode=True, sort_keys=False).encode('utf-8')
+        before = yaml.safe_load(raw)
+        after = yaml.safe_load(appended)
+        if after != dict(before, definitions=before['definitions'] + rows):
+            raise Invalid('The prepared catalog differs from the approved addition.')
+        edits[path] = (previous, appended)
+    if additions:
+        index.pop('sha256')
+        index['sha256'] = fingerprint(index)
+        edits[INDEX] = (index_blob, canonical(index) + b'\n')
+    return edits

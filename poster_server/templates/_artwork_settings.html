@@ -1,0 +1,11 @@
+{% from '_background_color.html' import color_value %}
+{% if settings and settings.background %}
+<dt>{{ settings.background.label }}</dt>
+<dd>{{ color_value(settings.background) }}</dd>
+{% endif %}
+{% if settings and settings.logo_color %}
+<dt>Logo color</dt><dd>{{ settings.logo_color }}{% if settings.color_exception %} <span class="badge logo-color-exception">Color exception</span>{% endif %}</dd>
+{% endif %}
+{% if settings and settings.caption %}
+<dt>Caption</dt><dd>{{ settings.caption }}</dd>
+{% endif %}

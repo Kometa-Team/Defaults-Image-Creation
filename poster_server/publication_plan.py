@@ -82,7 +82,8 @@ def approved_member(store, item):
             or approval['actor'] == item['owner']):
         raise Invalid('Exact Maintainer approval is unavailable')
     retirement = store.retirement(approval['sequence']) if deleting else None
-    if intent.get('proposed') or (deleting and retirement is None):
+    catalog_add = intent.get('action') == 'add' and intent.get('proposed')
+    if (intent.get('proposed') and not catalog_add) or (deleting and retirement is None):
         from .guided import DEFINITION_REQUIRED, deletion_dependency
         dependency = DEFINITION_REQUIRED if intent.get('proposed') else deletion_dependency(destination)
         if dependency:
@@ -112,6 +113,10 @@ def approved_member(store, item):
         member['companions'] = companions
         if previous and previous['sha256'] == member['sha256']:
             member['change'] = 'unchanged'
+    if catalog_add:
+        from .catalog_addition import binding
+
+        member['catalog_add'] = binding(item, companions.get('logo'))
     if deleting:
         if not previous or size != previous['size'] or item['artifact_hash'] != previous['sha256']:
             raise Invalid('The approved deletion target no longer matches its exact JPEG')
@@ -206,6 +211,10 @@ def matches_destination(member, occupied):
     return entry == {'path': member['destination'], 'blob': previous['blob']}
 
 
+def catalog_operation(member):
+    return next((key for key in ('retirement', 'rename', 'catalog_add') if member.get(key)), None)
+
+
 def preview(store, actor, selected=None, *, client=None):
     if actor['role'] != 'maintainer':
         raise Invalid('Only a Maintainer can plan publication')
@@ -268,11 +277,10 @@ def preview(store, actor, selected=None, *, client=None):
                            baseline=dict(repository=REPOSITORY, branch=BRANCH, head=head),
                            members=eligible))
     plan = batch_plan(manifest, max_files=max_files, max_bytes=max_bytes, member_cost=member_cost)
-    if any(member.get('retirement') or member.get('rename') for member in eligible):
+    if any(catalog_operation(member) for member in eligible):
         batches = []
-        for change in ('artwork', 'retirement', 'rename'):
-            group = [member for member in eligible
-                     if ('rename' if member.get('rename') else 'retirement' if member.get('retirement') else 'artwork') == change]
+        for change in (None, 'retirement', 'rename', 'catalog_add'):
+            group = [member for member in eligible if catalog_operation(member) == change]
             grouped = sealed(dict(kind=manifest['kind'], baseline=manifest['baseline'], members=group))
             batches.extend(batch_plan(grouped, max_files=max_files, max_bytes=max_bytes, member_cost=member_cost)['batches'])
         plan.pop('sha256')

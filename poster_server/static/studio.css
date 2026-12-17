@@ -186,3 +186,12 @@ main figcaption { margin-top: 8px; text-align: center; overflow-wrap: anywhere; 
   .submission-list--selection li { grid-template-columns: minmax(0, 1fr); }
   .submission-list--selection .submission-status { grid-column: 1; }
 }
+
+.badge.logo-color-exception {
+  border-color: #baa067;
+  color: #f0d89d;
+}
+
+[data-generate-preview] button[hidden] { display: none; }
+
+.studio-preview-background { display: block; }

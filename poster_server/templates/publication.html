@@ -33,6 +33,7 @@
       {% for member in batch.members %}
       <li><a href="{{ url_for('detail',identity=member.id,revision=member.revision) }}">{{ member.destination }}</a>
         {% if member.retirement %}<p>Retire <code>{{ member.retirement.id }}</code> in DIC, then remove the JPEG.</p>{% endif %}
+        {% if member.catalog_add %}<p>Studio prepares the catalog entry and logo before drafting the artwork pull request.</p>{% endif %}
         {% if member.rename %}
         <p>Rename <code>{{ member.rename.original.path }}</code> and its existing logo and overlays.</p>
         {% endif %}

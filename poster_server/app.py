@@ -43,9 +43,11 @@ PREVIEW_FAILURES = {
 }
 
 
-def process(store, identity):
+def process(store, identity, *, expected_revision=None):
     item = store.item(identity)
     revision = item['revision']
+    if expected_revision is not None and revision != expected_revision:
+        raise Invalid('This revision changed. Open the current submission to preview it.')
     store.claim(identity,revision)
     folder = store.directory(identity,revision)
     # No dotenv, Python injection variables, credentials, model settings or
@@ -263,8 +265,8 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         session.clear()
         return redirect(url_for('login'))
 
-    from .guided import ACTION_LABELS, CATEGORIES, LOGO_COLOR_CATEGORIES, LOGO_COLOR_LABELS, NAME_ONLY_CATEGORIES
-    app.jinja_env.globals.update(action_labels=ACTION_LABELS, logo_color_categories=LOGO_COLOR_CATEGORIES,
+    from .guided import ACTION_LABELS, CATEGORIES, LOGO_COLOR_LABELS, NAME_ONLY_CATEGORIES, WHITE_LOGO_CATEGORIES
+    app.jinja_env.globals.update(action_labels=ACTION_LABELS, white_logo_categories=WHITE_LOGO_CATEGORIES,
                                  logo_color_labels=LOGO_COLOR_LABELS, name_only_categories=NAME_ONLY_CATEGORIES)
     submission_actions = {'all': 'All actions', **ACTION_LABELS}
     submission_categories = {'all': 'All categories', **{key: policy['name'] for key, policy in CATEGORIES.items()}}
@@ -282,6 +284,10 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             return 'add'
         return action if action in {'add', 'replace', 'delete'} else 'add'
 
+    def logo_color_exception(metadata):
+        return (submission_category(metadata) in WHITE_LOGO_CATEGORIES
+                and metadata.get('guided', {}).get('logo_color') == 'original')
+
     def submission_filters():
         view = request.args.get('action', 'all')
         category = request.args.get('category', 'all')
@@ -297,6 +303,7 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             item['metadata'] = json.loads(item['request'])
             item['action'] = submission_action(item['metadata'])
             item['category'] = submission_category(item['metadata'])
+            item['color_exception'] = logo_color_exception(item['metadata'])
         matching = [item for item in items if (view == 'all' or item['action'] == view)
                     and (category == 'all' or item['category'] == category)]
         page_size = 25
@@ -328,6 +335,7 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                 raise Invalid('A selected submission changed. Refresh the queue and select it again.')
             item['action'] = submission_action(item['request'])
             item['category'] = submission_category(item['request'])
+            item['color_exception'] = logo_color_exception(item['request'])
             items.append(item)
         if action == 'confirm_withdraw':
             store.withdraw_selected(g.user, [(item['id'], item['revision']) for item in items])
@@ -372,7 +380,9 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                 confirm(store, g.user, result['plan'], request.form['confirm'])
                 return redirect(url_for('publication'))
         items = [item for item in store.list(g.user, kind='default') if item['status'] == 'approved']
-        catalog_drafts = sum(any(member.get('retirement') or member.get('rename') for member in batch['members'])
+        from .publication_plan import catalog_operation
+
+        catalog_drafts = sum(any(catalog_operation(member) for member in batch['members'])
                              for batch in result['plan']['batches']) if result else 0
         return render_template('publication.html', items=items, result=result, catalog_drafts=catalog_drafts,
                                receipts=receipts(store), publish_enabled=publish_enabled)
@@ -452,13 +462,17 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                 eligible = [(prior_request['template'], prior_request['title'])]
             else:
                 eligible = guided.targets(action, category) if category and not proposing else ()
+            color = None
+            if proposing:
+                color = fresh_background(guided, category, previous, prior_intent.get('background') if correcting else None)
             return render_template('guided.html', actions=guided.ACTIONS, categories=guided.CATEGORIES,
                                    action=action, category=category, previous=previous, proposing=proposing,
                                    eligible=eligible, correcting=correcting, prior_request=prior_request,
-                                   logo_color=prior_intent.get('logo_color', 'white') if correcting else 'white',
+                                   logo_color=prior_intent.get('logo_color', artwork_logo_default(guided, category)),
                                    revision=prior_item['revision'] if prior_item else None,
                                    example_url=guided.published_url(guided.CATEGORIES[category]['example']) if category else None,
-                                   definition_required=guided.DEFINITION_REQUIRED)
+                                   color=color, captions=guided.PLAYLIST_CAPTIONS,
+                                   example_background=catalog_background(guided.CATEGORIES[category]['example']) if category else None)
         if action is None or category is None:
             raise Invalid('Choose an action and category before submitting')
         selection = request.form.get('selection','')
@@ -470,7 +484,9 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         if action == 'delete':
             fields.add('reason')
         elif proposing:
-            fields.add('proposed_title')
+            fields.update(('proposed_title', 'background'))
+            if category == 'playlist':
+                fields.add('caption')
         elif base is not None:
             fields.add('background')
             fields.add('poster_name' if category in NAME_ONLY_CATEGORIES else 'caption')
@@ -484,9 +500,11 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                 fields.add('caption')
             if category == 'playlist':
                 fields.add('custom_caption')
-        if action != 'delete' and category in LOGO_COLOR_CATEGORIES:
+        if action != 'delete':
             fields.add('logo_color')
         logo_color = request.form.get('logo_color')
+        if proposed and category in WHITE_LOGO_CATEGORIES and logo_color is None:
+            logo_color = 'white'
         if logo_color is not None and logo_color not in LOGO_COLOR_LABELS:
             raise Invalid('Choose a logo color treatment.')
         same_template = (proposing and prior_intent.get('proposed') and not prior_intent.get('base_poster')
@@ -505,8 +523,11 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             raise Invalid('One or more inputs are unavailable for this action or category')
         source = request.files.get('source')
         caption_choice = request.form.get('caption', '')
-        if base is not None and category not in NAME_ONLY_CATEGORIES:
+        playlist_proposal = proposing and category == 'playlist' and 'caption' in request.form
+        if (base is not None and category not in NAME_ONLY_CATEGORIES) or playlist_proposal:
             caption_choice = caption_choice.strip() or guided.logo_filename_stem(source, 200)
+        if playlist_proposal and not caption_choice:
+            raise Invalid('Enter an English caption for the new playlist.')
         caption = unicodedata.normalize('NFC', caption_choice.strip().upper())
         if action == 'delete':
             if request.files or not 1 <= len(reason) <= 1000:
@@ -531,10 +552,12 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                     path = guided.caption_path(category, caption, base)
                     title = caption
         elif proposing:
-            proposed_title = request.form.get('proposed_title', '').strip() or guided.logo_filename_stem(source, 100)
+            proposed_title = request.form.get('proposed_title', '').strip()
+            if not proposed_title and not playlist_proposal:
+                proposed_title = guided.logo_filename_stem(source, 100)
             if category in NAME_ONLY_CATEGORIES:
                 proposed_title = Path(guided.named_poster_path(category, proposed_title, None)).stem
-            selection, title, path = guided.proposed_mapping(category, proposed_title)
+            selection, title, path = guided.proposed_mapping(category, proposed_title, caption=caption)
         else:
             target = guided.catalog_targets(category).get(selection)
             if target is None:
@@ -624,9 +647,12 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         else:
             mapped = not details['proposed']
             catalog_add = action == 'add' and mapped and category not in {'genre', 'playlist'}
+            background = request.form.get('background', '')
+            if proposing and not background:
+                background = fresh_background(guided, category, previous, prior_intent.get('background') if correcting else None)
             upload, details['background'] = guided.render_inputs(
-                action, category, request.files, request.form.get('background', ''),
-                based_on_published=base is not None, reuse_source=correcting or catalog_add,
+                action, category, request.files, background,
+                based_on_published=base is not None or proposing, reuse_source=correcting or catalog_add,
             )
             metadata = dict(kind='default',template=selection,title=title,caption=caption)
             keep_logo = upload is None and correcting and not reset
@@ -769,7 +795,19 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         from .publication_plan import collision_key
         if any(collision_key(mapped) == collision_key(destination)
                for _, mapped in guided.catalog_targets(category).values()):
-            raise Invalid(f'{destination} already has a catalog mapping. Choose that mapping in Add.')
+            raise Invalid(f'{destination} is already reserved in the catalog. Choose a different name.')
+
+    def artwork_logo_default(guided, category, selection=None):
+        if category in WHITE_LOGO_CATEGORIES:
+            return 'white'
+        return guided.catalog_logo_color(category, selection) if selection else 'original'
+
+    def fresh_background(guided, category, previous, saved):
+        default, _, _ = guided.replacement_defaults(category, guided.template_example(category))
+        occupied = guided.catalog_backgrounds() | store.draft_backgrounds(previous)
+        if saved and saved not in occupied:
+            return saved
+        return guided.nearby_background(saved or default, occupied | {default})
 
     def gallery_page(guided, action, category, previous, prior_request, revision):
         query = request.args.get('q', '').strip()[:120]
@@ -796,13 +834,22 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             color = (saved_color if saved_color and saved_color not in occupied
                      else guided.nearby_background(saved_color or color, occupied | {color}))
             return render_template('add_from_poster.html', category=category, selected=selected, previous=previous,
+                                   original_background=catalog_background(selected['path']) if not correcting else None,
                                    query=query, page=requested_page, page_size=page_size, correcting=correcting,
                                    revision=revision, color=color, caption=prior_request['caption'] if correcting else '',
-                                   logo_color=intent.get('logo_color', 'white') if correcting else 'white',
+                                   logo_color=(intent.get('logo_color') if correcting else None)
+                                   or artwork_logo_default(guided, category, selected['base']),
                                    poster_name=Path(intent['destination']).stem if correcting and category in NAME_ONLY_CATEGORIES else '',
                                    playlist_name=prior_request['title'] if correcting and category == 'playlist' else '',
-                                   captions=guided.PLAYLIST_CAPTIONS, definition_required=guided.DEFINITION_REQUIRED)
-        inventory = guided.replacement_inventory(category) if action == 'replace' else guided.published_inventory(category)
+                                   captions=guided.PLAYLIST_CAPTIONS)
+        gallery_error = None
+        try:
+            inventory = guided.replacement_inventory(category) if action == 'replace' else guided.published_inventory(category)
+        except ArtworkUnavailable as error:
+            if action != 'add':
+                raise
+            inventory = []
+            gallery_error = str(error)
         key = request.args.get('poster')
         if action == 'replace' and key is not None:
             selected = next((item for item in inventory if item['key'] == key), None)
@@ -814,7 +861,7 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             original_caption = unicodedata.normalize('NFC', caption.strip().upper())
             _, shared_logo = guided.mapped_logo(category, key)
             caption = original_caption
-            logo_color = guided.catalog_logo_color(category, key) if category in LOGO_COLOR_CATEGORIES else None
+            logo_color = artwork_logo_default(guided, category, key)
             filename_action, new_filename = '', ''
             correcting = (prior_request.get('template') == key
                           and prior_request.get('guided', {}).get('action') == 'replace')
@@ -831,6 +878,7 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                                    rename_name=Path(prior_request['guided']['destination']).stem if rename else '',
                                    previous=previous, query=query, page=requested_page, page_size=page_size,
                                    selected=selected, color=color, logo_color=logo_color,
+                                   original_background=catalog_background(selected['path']),
                                    caption=caption, captions=tuple(dict.fromkeys((*guided.PLAYLIST_CAPTIONS, original_caption))),
                                    original_caption=original_caption, filename_action=filename_action,
                                    new_filename=new_filename,
@@ -845,6 +893,7 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         return render_template('poster_gallery.html', action=action, category=category, policy=guided.CATEGORIES[category],
                                previous=previous, query=query, matches=matches[start:start+page_size],
                                count=len(matches), page=page, pages=pages, page_size=page_size, page_sizes=page_sizes,
+                               gallery_error=gallery_error,
                                delete_limit=guided.DELETE_SELECTION_LIMIT)
 
     @app.post('/delete/<category>/selection')
@@ -885,7 +934,8 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                 item = inventory.get(path)
                 if not item or item['blob'] != blob:
                     raise Invalid('The gallery has changed. Go back and select the current artwork again.')
-                rows.append(dict(item, reason=individual[index] if individual else ''))
+                rows.append(dict(item, reason=individual[index] if individual else '',
+                                 background=catalog_background(path)))
             return render_template('delete_selection.html', category=category, rows=rows, back_url=back_url,
                                    error=error, shared=shared,
                                    submit_url=url_for('deletion_selection', category=category, **gallery_options)), 409 if error else 200
@@ -957,6 +1007,38 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             abort(404)
         return redirect(url_for('replacement_thumbnail', category=category, blob=entry['blob']))
 
+    def background_details(color, label):
+        if isinstance(color, str) and re.fullmatch(r'#[0-9A-Fa-f]{6}', color):
+            return dict(hex=color.upper(), rgb=tuple(bytes.fromhex(color[1:])), label=label)
+        return None
+
+    def catalog_background(path):
+        from .guided import catalog_backgrounds_by_path
+
+        category = path.partition('/')[0] if path else None
+        if category in CATEGORIES:
+            return background_details(catalog_backgrounds_by_path(category).get(path), 'Catalog background')
+        return None
+
+    def published_source(intent):
+        original = (intent.get('rename') or {}).get('original')
+        return original or intent.get('reference') or intent.get('previous') or {}
+
+    def artwork_settings(submission):
+        intent = submission.get('guided', {})
+        composer = submission['template_snapshot'].get('definition', {}).get('composer', {})
+        color = intent.get('background') or composer.get('base_color')
+        background = background_details(color, 'Background color')
+        if not composer and (intent.get('rename') or intent.get('action') == 'delete'):
+            background = catalog_background(published_source(intent).get('path'))
+        logo_color = intent.get('logo_color')
+        return dict(
+            background=background,
+            logo_color=LOGO_COLOR_LABELS.get(logo_color),
+            color_exception=logo_color_exception(submission),
+            caption=submission.get('caption'),
+        )
+
     @app.get('/submissions/<identity>')
     def detail(identity):
         number = request.args.get('revision',type=int)
@@ -969,11 +1051,14 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                       and (not receipt or receipt['state'] != 'published') else None)
         from .catalog_retirement import plan as catalog_plan
         catalog = catalog_plan(intent['destination']) if retirement else None
-        dependency = DEFINITION_REQUIRED if intent.get('proposed') else None
+        dependency = DEFINITION_REQUIRED if intent.get('proposed') and intent.get('action') != 'add' else None
         issue = caption_issue(item['request']) if not receipt or receipt['state'] != 'published' else None
         from .artwork import companion_rows, poster_change
         companions = companion_rows(item) if item['status'] != 'stale' else {}
         return render_template('detail.html',item=item,history=store.history(identity), intent=intent,
+                               settings=artwork_settings(item['request']),
+                               original_background=catalog_background(published_source(intent).get('path')),
+                               auto_preview=item['status'] == 'draft' and item['owner'] == g.user['id'],
                                companions=companions, poster_change=poster_change(item),
                                dependency=dependency, reviewing=reviewing, retirement=retirement, catalog=catalog,
                                receipt=receipt, translation_issue=issue, weblate=WEBLATE,
@@ -1001,7 +1086,10 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         item = accessible(identity)
         if item['owner'] != g.user['id']:
             abort(403)
-        process(store,identity)
+        revision = request.form.get('revision', type=int)
+        if 'revision' in request.form and revision is None:
+            raise Invalid('An exact revision is required.')
+        process(store,identity,expected_revision=revision)
         return redirect(url_for('detail',identity=identity))
 
     def reviewed_destination(item, token):
@@ -1033,10 +1121,12 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         target = signer.dumps(dict(id=identity,revision=item['revision'],binding=item['binding'],
                                    previous=previous,catalog=catalog))
         from .guided import DEFINITION_REQUIRED, deletion_blocker
-        dependency = DEFINITION_REQUIRED if intent.get('proposed') else None
+        dependency = DEFINITION_REQUIRED if intent.get('proposed') and intent.get('action') != 'add' else None
         retirement = deletion_blocker(path) if intent.get('action') == 'delete' else None
         from .artwork import companion_rows, poster_change
         return render_template('destination.html',item=item,path=path,previous=previous,target=target,
+                               settings=artwork_settings(item['request']),
+                               original_background=catalog_background(published_source(intent).get('path')),
                                companions=companion_rows(item), poster_change=poster_change(item),
                                intent=intent,dependency=dependency,retirement=retirement,catalog=catalog)
 
