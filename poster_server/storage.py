@@ -283,7 +283,7 @@ class Store:
                         existing[intent['destination']] = match['id']
                 pending = [(request, raw) for request, raw in requests if request['guided']['destination'] not in existing]
                 if pending:
-                    self._check_capacity(db, user, sum(len(raw) for _, raw in pending), deletion=True)
+                    self._check_capacity(sum(len(raw) for _, raw in pending), deletion=True)
                 now = time.time()
                 for request, raw in requests:
                     prior = existing.get(request['guided']['destination'])
@@ -313,16 +313,7 @@ class Store:
             raise
         return created
 
-    def _check_capacity(self, db, user, size, *, deletion=False):
-        if not deletion:
-            artwork = "COALESCE(json_extract(r.request,'$.guided.action'),'')<>'delete'"
-            total = db.execute(f'SELECT COUNT(*) FROM revisions r WHERE {artwork}').fetchone()[0]
-            owned = db.execute(f'SELECT COUNT(*) FROM revisions r JOIN submissions s ON s.id=r.id WHERE s.owner=? AND {artwork}',
-                               (user['id'],)).fetchone()[0]
-            if owned >= 25:
-                raise Invalid('Your artwork account has 25 saved revisions. Ask a Studio Maintainer to review the upload limit.')
-            if total >= 200:
-                raise Invalid('Studio has reached its 200 artwork revision limit. Ask a Studio Maintainer to review the upload limit.')
+    def _check_capacity(self, size, *, deletion=False):
         if shutil.disk_usage(self.root).free - size < 256*1024**2:
             raise Invalid('The Studio host is low on free disk space. Ask the server operator to free space and retry.')
         files = self.root/'files'
@@ -343,7 +334,7 @@ class Store:
 
     def _save_revision(self, user, request, raw, identity, *, deletion=False, expected_revision=None):
         with self.db() as db:
-            self._check_capacity(db, user, len(raw), deletion=deletion)
+            self._check_capacity(len(raw), deletion=deletion)
             if identity:
                 old = db.execute('SELECT * FROM submissions WHERE id=?',(identity,)).fetchone()
                 if old is None or old['owner'] != user['id']:

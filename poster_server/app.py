@@ -706,15 +706,13 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             selection[path] = blob
 
         def review_page(error=None, shared='', individual=()):
-            from .catalog_retirement import plan as catalog_plan
             inventory = {item['path']: item for item in guided.published_inventory(category)}
             rows = []
             for index, (path, blob) in enumerate(selection.items()):
                 item = inventory.get(path)
                 if not item or item['blob'] != blob:
                     raise Invalid('The gallery has changed. Go back and select the current artwork again.')
-                rows.append(dict(item, retirement=guided.deletion_blocker(path), catalog=catalog_plan(path),
-                                 reason=individual[index] if individual else ''))
+                rows.append(dict(item, reason=individual[index] if individual else ''))
             return render_template('delete_selection.html', category=category, rows=rows, back_url=back_url,
                                    error=error, shared=shared,
                                    submit_url=url_for('deletion_selection', category=category, **gallery_options)), 409 if error else 200
@@ -780,7 +778,8 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         from .guided import DEFINITION_REQUIRED, deletion_blocker
         intent = item['request'].get('guided', {})
         receipt = store.publication_receipt(identity,item['revision'])
-        retirement = (deletion_blocker(intent['destination']) if intent.get('action') == 'delete'
+        reviewing = g.user['role'] == 'maintainer' and item['owner'] != g.user['id']
+        retirement = (deletion_blocker(intent['destination']) if reviewing and intent.get('action') == 'delete'
                       and (not receipt or receipt['state'] != 'published') else None)
         from .catalog_retirement import plan as catalog_plan
         catalog = catalog_plan(intent['destination']) if retirement else None
@@ -790,7 +789,8 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         companions = companion_rows(item) if item['status'] != 'stale' else {}
         return render_template('detail.html',item=item,history=store.history(identity), intent=intent,
                                companions=companions, poster_change=poster_change(item),
-                               dependency=dependency, retirement=retirement, catalog=catalog, receipt=receipt, translation_issue=issue, weblate=WEBLATE)
+                               dependency=dependency, reviewing=reviewing, retirement=retirement, catalog=catalog,
+                               receipt=receipt, translation_issue=issue, weblate=WEBLATE)
 
     def caption_issue(submission):
         try:

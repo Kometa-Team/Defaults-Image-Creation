@@ -15,7 +15,7 @@
 <h1>{{ 'Request poster removal' if rows | length == 1 else 'Request removal of ' ~ rows | length ~ ' posters' }}</h1>
 <p>Tell the Studio Maintainer why the {{ 'poster should' if rows | length == 1 else 'posters should' }} be removed. After approval and publication, a GitHub Maintainer merges the artwork removal.</p>
 {% if error %}<p class="notice" role="alert">{{ error }}</p>{% endif %}
-<form method="post" action="{{ submit_url }}">
+<form method="post" action="{{ submit_url }}" data-form-progress="Submitting removal requests…">
   <input type="hidden" name="csrf" value="{{ session.csrf }}">
   <input type="hidden" name="step" value="submit">
   <label>{{ 'Why should this poster be removed?' if rows | length == 1 else 'Shared deletion reason' }}
@@ -30,7 +30,6 @@
         <img class="category-example" src="{{ url_for('replacement_thumbnail', category=category, blob=row.blob) }}" alt="{{ row.label }}">
         <figcaption><code>{{ row.path }}</code></figcaption>
       </figure>
-      {% with retirement = row.retirement, catalog = row.catalog %}{% include '_deletion_retirement.html' %}{% endwith %}
       {% if rows | length > 1 %}
       <details{% if row.reason %} open{% endif %}>
         <summary>Individual reason</summary>
@@ -41,6 +40,7 @@
     {% endfor %}
   </div>
   <p><button>{{ 'Submit removal request' if rows | length == 1 else 'Submit removal requests' }}</button></p>
+  <p class="small muted studio-action-status" role="status" data-form-progress-status></p>
 </form>
 {% endif %}
 {% endblock %}

@@ -15,7 +15,7 @@
 </nav>
 <section class="panel">
   {% if items %}
-  <form method="post" action="{{ url_for('submission_selection') }}" data-submission-select>
+  <form method="post" action="{{ url_for('submission_selection') }}" data-submission-select data-form-progress="Opening selected submissions…">
     <input type="hidden" name="csrf" value="{{ session.csrf }}">
     <div class="actions submission-controls">
       <button name="operation" value="review">Review selected</button>
@@ -23,6 +23,7 @@
       <label class="submission-check" data-select-all hidden><input type="checkbox"> Select visible</label>
       <output data-submission-count aria-live="polite"></output>
     </div>
+    <p class="small muted studio-action-status" role="status" data-form-progress-status></p>
     <ul class="submission-list">
     {% for item in items %}
       <li>
