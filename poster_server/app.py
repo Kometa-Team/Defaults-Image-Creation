@@ -263,7 +263,16 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         session.clear()
         return redirect(url_for('login'))
 
-    submission_actions = {'all': 'All actions', 'add': 'Add', 'replace': 'Replace', 'delete': 'Delete'}
+    from .guided import ACTION_LABELS, CATEGORIES
+    app.jinja_env.globals['action_labels'] = ACTION_LABELS
+    submission_actions = {'all': 'All actions', **ACTION_LABELS}
+    submission_categories = {'all': 'All categories', **{key: policy['name'] for key, policy in CATEGORIES.items()}}
+
+    def submission_category(metadata):
+        intent = metadata.get('guided', {})
+        template_category = metadata.get('template_snapshot', {}).get('definition', {}).get('category', '')
+        category = intent.get('category') or template_category.lower()
+        return category if category in CATEGORIES else None
 
     def submission_action(metadata):
         intent = metadata.get('guided', {})
@@ -272,25 +281,36 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             return 'add'
         return action if action in {'add', 'replace', 'delete'} else 'add'
 
+    def submission_filters():
+        view = request.args.get('action', 'all')
+        category = request.args.get('category', 'all')
+        if view not in submission_actions or category not in submission_categories:
+            abort(400)
+        return view, category
+
     @app.get('/')
     def index():
-        view = request.args.get('action', 'all')
-        if view not in submission_actions:
-            abort(400)
+        view, category = submission_filters()
         items = store.list(g.user, kind='default' if authority else None)
         for item in items:
             item['metadata'] = json.loads(item['request'])
             item['action'] = submission_action(item['metadata'])
-        matching = [item for item in items if view == 'all' or item['action'] == view]
+            item['category'] = submission_category(item['metadata'])
+        matching = [item for item in items if (view == 'all' or item['action'] == view)
+                    and (category == 'all' or item['category'] == category)]
         page_size = 25
         pages = max(1, (len(matching) + page_size - 1) // page_size)
         page = max(1, min(pages, request.args.get('page', 1, type=int)))
         start = (page - 1) * page_size
         return render_template('index.html', items=matching[start:start+page_size], page=page, pages=pages,
-                               view=view, submission_actions=submission_actions)
+                               view=view, category=category, submission_actions=submission_actions,
+                               submission_categories=submission_categories)
 
     @app.post('/submissions/selection')
     def submission_selection():
+        view, category = submission_filters()
+        filters = dict(action=view, category=category, page=request.args.get('page', 1, type=int))
+        back_url = url_for('index', **filters)
         action = request.form.get('operation')
         selected = request.form.getlist('submission')
         if action not in {'review', 'withdraw', 'confirm_withdraw'} or not 1 <= len(selected) <= 100:
@@ -306,12 +326,14 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             if item['revision'] != int(revision):
                 raise Invalid('A selected submission changed. Refresh the queue and select it again.')
             item['action'] = submission_action(item['request'])
+            item['category'] = submission_category(item['request'])
             items.append(item)
         if action == 'confirm_withdraw':
             store.withdraw_selected(g.user, [(item['id'], item['revision']) for item in items])
-            return redirect(url_for('index'))
+            return redirect(back_url)
         return render_template('submission_selection.html', items=items, operation=action,
-                               submission_actions=submission_actions)
+                               back_url=back_url, selection_url=url_for('submission_selection', **filters),
+                               submission_actions=submission_actions, submission_categories=submission_categories)
 
     @app.post('/submissions/<identity>/withdraw')
     def withdraw_submission(identity):
@@ -364,14 +386,24 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             raise Invalid('This submission was removed from the queue')
         if authority:
             intent = item['request'].get('guided', {}) if item else {}
-            if (request.method in {'GET', 'HEAD'} and 'action' not in request.args
-                    and intent.get('action') == 'replace'):
-                return redirect(url_for('new', revise=previous, action='replace',
-                                        category=intent['category'], poster=item['request']['template']))
-            if (request.method in {'GET', 'HEAD'} and 'action' not in request.args
-                    and intent.get('action') == 'add' and intent.get('base_poster')):
-                return redirect(url_for('new', revise=previous, action='add', category=intent['category'],
-                                        base=intent['base_poster']))
+            if intent.get('action') == 'delete':
+                if request.method == 'POST':
+                    raise Invalid('Withdraw the deletion request to cancel it.')
+                return redirect(url_for('detail', identity=previous))
+            if item and request.method in {'GET', 'HEAD'} and 'action' not in request.args:
+                saved = item['request']
+                category = submission_category(saved)
+                if intent.get('action') == 'replace':
+                    return redirect(url_for('new', revise=previous, action='replace',
+                                            category=category, poster=saved['template']))
+                if category:
+                    if intent.get('base_poster'):
+                        options = {'base': intent['base_poster']}
+                    elif intent.get('proposed'):
+                        options = {'propose': 1}
+                    else:
+                        options = {'catalog': 1}
+                    return redirect(url_for('new', revise=previous, action='add', category=category, **options))
             return guided_submission(previous, item)
         if request.method == 'POST':
             parts = request.form.get('selection','').split(':',1)
@@ -411,9 +443,18 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             return gallery_page(guided, action, category, previous, prior_request,
                                 prior_item['revision'] if prior_item else None)
         if request.method in {'GET', 'HEAD'}:
+            correcting = bool(prior_item and action == 'add' and category == submission_category(prior_request)
+                              and prior_intent.get('action', 'add') == 'add'
+                              and not prior_intent.get('base_poster')
+                              and proposing == bool(prior_intent.get('proposed')))
+            if correcting and not proposing:
+                eligible = [(prior_request['template'], prior_request['title'])]
+            else:
+                eligible = guided.targets(action, category) if category and not proposing else ()
             return render_template('guided.html', actions=guided.ACTIONS, categories=guided.CATEGORIES,
                                    action=action, category=category, previous=previous, proposing=proposing,
-                                   eligible=guided.targets(action,category) if category and not proposing else (),
+                                   eligible=eligible, correcting=correcting, prior_request=prior_request,
+                                   revision=prior_item['revision'] if prior_item else None,
                                    example_url=guided.published_url(guided.CATEGORIES[category]['example']) if category else None,
                                    definition_required=guided.DEFINITION_REQUIRED)
         if action is None or category is None:
@@ -438,10 +479,13 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             fields.update(('published_blob', 'background', 'caption', 'filename_action', 'new_filename'))
             if category == 'playlist':
                 fields.add('custom_caption')
-        correcting = bool(previous and (action == 'replace' or base is not None)
-                          and prior_intent.get('action') == action and prior_intent.get('base_poster') == base
-                          and prior_request['template'] == selection)
-        versioned_edit = correcting or bool(previous and base is not None)
+        same_template = (proposing and prior_intent.get('proposed') and not prior_intent.get('base_poster')
+                         or prior_request.get('template') == selection)
+        correcting = bool(previous and action != 'delete' and prior_intent.get('action', 'add') == action
+                          and submission_category(prior_request) == category
+                          and prior_intent.get('base_poster') == base and same_template
+                          and (action == 'replace' or bool(prior_intent.get('proposed')) == proposed))
+        versioned_edit = bool(previous and action != 'delete')
         if versioned_edit:
             fields.add('expected_revision')
         expected_revision = request.form.get('expected_revision', type=int)
@@ -454,9 +498,11 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                 raise Invalid('Enter a reason for deleting the selected published poster')
             path = guided.canonical_path(selection,category)
         elif base is not None:
-            selected = next((entry for entry in guided.published_inventory(category) if entry['path'] == base), None)
-            if selected is None or not selected['base'] or selection != selected['base']:
-                raise Invalid('Choose a published poster as the base from this category.')
+            guided.canonical_path(base, category)
+            if not correcting:
+                selected = next((entry for entry in guided.published_inventory(category) if entry['path'] == base), None)
+                if selected is None or not selected['base'] or selection != selected['base']:
+                    raise Invalid('Choose a published poster as the base from this category.')
             caption = unicodedata.normalize('NFC', request.form.get('caption', '').strip().upper())
             if not caption:
                 raise Invalid('Enter an English caption for the new poster.')
@@ -495,7 +541,7 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
 
         observed = current(path)
         if action == 'add' and observed is not None:
-            raise Invalid('The destination already exists. Use Replace a poster.')
+            raise Invalid('The destination already exists. Use Modify a poster.')
         if base is not None:
             require_unmapped_destination(guided, category, path)
         if action == 'replace' and (observed is None or observed['blob'] != request.form.get('published_blob')):
@@ -534,7 +580,7 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                 else:
                     destination = guided.new_poster_path(category, new_filename, path)
                 if current(destination) is not None:
-                    raise Invalid(f'{destination} already exists. Select it directly in Replace if you intend to replace it.')
+                    raise Invalid(f'{destination} already exists. Select it directly in Modify if you intend to update it.')
                 require_unmapped_destination(guided, category, destination)
                 details.update(destination=destination, previous=None, reference=observed, proposed=True,
                                filename_action='new')
@@ -612,10 +658,9 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         from .publication_plan import collision_key
         if any(collision_key(mapped) == collision_key(destination)
                for _, mapped in guided.catalog_targets(category).values()):
-            raise Invalid(f'{destination} already has a catalog mapping. Choose that mapping in New.')
+            raise Invalid(f'{destination} already has a catalog mapping. Choose that mapping in Add.')
 
     def gallery_page(guided, action, category, previous, prior_request, revision):
-        inventory = guided.replacement_inventory(category) if action == 'replace' else guided.published_inventory(category)
         query = request.args.get('q', '').strip()[:120]
         requested_page = request.args.get('page', 1, type=int)
         page_sizes = (5, 10, 25, 50, 100)
@@ -624,20 +669,29 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             page_size = 10
         base = request.args.get('base')
         if action == 'add' and base is not None:
-            selected = next((item for item in inventory if item['path'] == base), None)
-            if selected is None or not selected['base']:
-                abort(404)
+            guided.canonical_path(base, category)
+            intent = prior_request.get('guided', {})
+            correcting = (intent.get('action') == 'add' and intent.get('category') == category
+                          and intent.get('base_poster') == base)
+            if correcting:
+                selected = {'base': prior_request['template'], 'label': prior_request['title'], 'path': base}
+            else:
+                selected = next((item for item in guided.published_inventory(category) if item['path'] == base), None)
+                if selected is None or not selected['base']:
+                    abort(404)
             color, caption, _ = guided.replacement_defaults(category, selected['base'])
+            occupied = guided.catalog_backgrounds() | store.draft_backgrounds(previous)
+            saved_color = intent.get('background') if correcting else None
+            color = (saved_color if saved_color and saved_color not in occupied
+                     else guided.nearby_background(saved_color or color, occupied | {color}))
             if category == 'genre':
                 caption = guided.genre_caption(base)
-            intent = prior_request.get('guided', {})
-            correcting = intent.get('action') == 'add' and intent.get('base_poster') == base
             return render_template('add_from_poster.html', category=category, selected=selected, previous=previous,
                                    query=query, page=requested_page, page_size=page_size, correcting=correcting,
-                                   revision=revision, color=(intent['background'] or color) if correcting else color,
-                                   caption=prior_request['caption'] if correcting else caption,
+                                   revision=revision, color=color, caption=prior_request['caption'] if correcting else caption,
                                    playlist_name=prior_request['title'] if correcting and category == 'playlist' else '',
                                    captions=guided.PLAYLIST_CAPTIONS, definition_required=guided.DEFINITION_REQUIRED)
+        inventory = guided.replacement_inventory(category) if action == 'replace' else guided.published_inventory(category)
         key = request.args.get('poster')
         if action == 'replace' and key is not None:
             selected = next((item for item in inventory if item['key'] == key), None)
@@ -799,7 +853,9 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         return render_template('detail.html',item=item,history=store.history(identity), intent=intent,
                                companions=companions, poster_change=poster_change(item),
                                dependency=dependency, reviewing=reviewing, retirement=retirement, catalog=catalog,
-                               receipt=receipt, translation_issue=issue, weblate=WEBLATE)
+                               receipt=receipt, translation_issue=issue, weblate=WEBLATE,
+                               action_label=ACTION_LABELS[submission_action(item['request'])],
+                               category_label=submission_categories.get(submission_category(item['request'])))
 
     def caption_issue(submission):
         try:

@@ -226,7 +226,7 @@ class PublisherTests(unittest.TestCase):
             with patch('poster_server.replacement.current',return_value=previous):
                 review = client.get(path+'/destination',base_url=base)
             self.assertEqual(review.status_code,200)
-            self.assertIn(b'Approve replacement',review.data)
+            self.assertIn(b'Approve artwork changes',review.data)
             fields = dict(decision='approved')
             for name in ('csrf','revision','binding','target'):
                 fields[name] = re.search(f'name="{name}" value="([^"]+)"'.encode(),review.data)[1].decode()

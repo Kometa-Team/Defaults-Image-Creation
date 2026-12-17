@@ -61,7 +61,7 @@ class MountAndIdentityTests(unittest.TestCase):
                 self.assertRegex(page.data, rb'class="site-nav-account">\s*<img src="/support/avatar" alt="">')
                 self.assertLess(page.data.index(b'studio-workspace-title'), page.data.index(b'studio-workspace-nav'))
                 self.assertLess(page.data.index(b'studio-workspace-nav'), page.data.index(b'<h1>Review queue'))
-                for action, label in (('add', 'New'), ('replace', 'Replace'), ('delete', 'Delete')):
+                for action, label in (('add', 'Add'), ('replace', 'Modify'), ('delete', 'Delete')):
                     href = f'href="/posters/new?action={action}"'.encode()
                     self.assertIn(href + f'>{label}</a>'.encode(), page.data)
                     step = client.get(f'/posters/new?action={action}', base_url=base)

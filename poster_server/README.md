@@ -181,8 +181,8 @@ database back to an earlier schema.
 
 ## Collection publication
 
-In the Logscan-mounted workspace, **New poster** starts with **Add a poster**,
-**Replace a poster**, or **Delete a poster**. The first guided categories are
+In the Logscan-mounted workspace, choose **Add**, **Modify**, or **Delete**.
+The first guided categories are
 English Genre and Playlist. Both use a transparent PNG logo and leave
 catalog typography in place. Playlist can also use a supplied background
 color. Studio retains the logo, settings and catalog snapshot with the

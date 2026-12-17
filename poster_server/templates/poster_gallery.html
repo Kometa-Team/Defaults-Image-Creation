@@ -7,7 +7,7 @@
 {% endmacro %}
 {% block content %}
 <a class="back" href="{{ url_for('new', revise=previous, action=action, per_page=page_size) }}">Choose another category</a>
-<h1>{{ {'replace': 'Replace a', 'add': 'Add a', 'delete': 'Delete'}[action] }} {{ policy.name | lower }} {{ 'posters' if action == 'delete' else 'poster' }}</h1>
+<h1>{{ {'replace': 'Modify a', 'add': 'Add a', 'delete': 'Delete'}[action] }} {{ policy.name | lower }} {{ 'posters' if action == 'delete' else 'poster' }}</h1>
 {% if action == 'add' %}
 <p>Choose a published poster as a starting point, then enter your own logo, color and caption.</p>
 <p><a href="{{ url_for('new', action='add', category=category, catalog=1, revise=previous) }}">Use an existing catalog destination</a></p>

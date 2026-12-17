@@ -332,9 +332,30 @@ class Store:
         db.execute('INSERT INTO revisions VALUES(?,?,?,?,?,?,NULL,?,?)',
                    (identity,revision,json.dumps(request),request['source_hash'],artifact,artifact_hash,status,now))
 
+    @staticmethod
+    def _draft_backgrounds(db, identity):
+        rows = db.execute('''SELECT DISTINCT json_extract(r.request,'$.guided.background') AS color
+            FROM submissions s JOIN revisions r ON r.id=s.id AND r.revision=s.revision
+            WHERE s.id<>? AND r.status<>'withdrawn' AND color IS NOT NULL''', (identity or '',))
+        return {row['color'].upper() for row in rows if row['color']}
+
+    def draft_backgrounds(self, identity=None):
+        with self.db() as db:
+            return self._draft_backgrounds(db, identity)
+
     def _save_revision(self, user, request, raw, identity, *, deletion=False, expected_revision=None):
         with self.db() as db:
             self._check_capacity(len(raw), deletion=deletion)
+            intent = request.get('guided', {})
+            if intent.get('action') == 'add' and intent.get('base_poster'):
+                from .guided import catalog_backgrounds, nearby_background
+                color = intent['background']
+                if not color:
+                    raise Invalid('Enter a background color for the new poster.')
+                occupied = catalog_backgrounds() | self._draft_backgrounds(db, identity)
+                if color in occupied:
+                    suggestion = nearby_background(color, occupied)
+                    raise Invalid(f'Background color {color} is already used. Try {suggestion} or choose another color.')
             if identity:
                 old = db.execute('SELECT * FROM submissions WHERE id=?',(identity,)).fetchone()
                 if old is None or old['owner'] != user['id']:
