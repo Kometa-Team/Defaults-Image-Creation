@@ -14,7 +14,7 @@
       <img class="category-example" src="{{ url_for('replacement_thumbnail', category=category, blob=selected.blob) }}" alt="{{ selected.label }}">
       <figcaption><code>{{ selected.path }}</code></figcaption>
     </figure>
-    {% if not selected.key %}<p>Studio will use the category’s standard layout for the new poster. This starting point has no DIC catalog mapping.</p>{% endif %}
+    {% if not selected.key %}<p>Studio uses the category’s standard layout for this poster.</p>{% endif %}
   </section>
   {% endif %}
   <section class="panel">
@@ -49,7 +49,6 @@
       {% endif %}
       {% include '_poster_color.html' %}
       <p class="small muted">Choose a HEX color that is free in the catalog and Studio submissions.</p>
-      <p>{{ definition_required }}</p>
       <button>{{ 'Save corrected revision' if correcting else 'Save draft' }}</button>
     </form>
   </section>

@@ -692,6 +692,9 @@ def test_gallery_keeps_snapshot_during_rate_limit_and_recovers(studio, monkeypat
         assert unavailable.status_code == 503
         assert b'published gallery is temporarily unavailable' in unavailable.data
         assert studio.author.get(playlist, base_url=ORIGIN).status_code == 503
+        add = studio.author.get('/posters/new?action=add&category=genre', base_url=ORIGIN)
+        assert add.status_code == 200 and b'Start fresh' in add.data
+        assert b'published gallery is temporarily unavailable' in add.data
         assert head.call_count == 1
 
     clock += 60
@@ -904,11 +907,15 @@ def test_failed_replacement_preview_can_retry_the_exact_source(studio, monkeypat
     assert before['request']['guided']['logo_source'] == 'catalog'
     assert before['source_hash'] == hashlib.sha256(guided.catalog_logo('genre', key).read_bytes()).hexdigest()
     page = studio.author.get(draft.location, base_url=ORIGIN)
+    assert b'data-auto-preview' in page.data
+    fields = {'csrf': field(page, 'csrf'), 'revision': field(page, 'revision')}
+    stale = studio.author.post(draft.location + '/process', base_url=ORIGIN, data=dict(fields, revision=2))
+    assert stale.status_code == 409 and studio.store.item(identity)['status'] == 'draft'
     with patch('poster_server.app.run_process', return_value=SimpleNamespace(returncode=70, stderr='private value')):
-        failed = studio.author.post(draft.location + '/process', base_url=ORIGIN, data={'csrf': field(page, 'csrf')})
+        failed = studio.author.post(draft.location + '/process', base_url=ORIGIN, data=fields)
     assert failed.status_code == 302
     failed_page = studio.author.get(draft.location, base_url=ORIGIN)
-    assert b'Retry preview' in failed_page.data
+    assert b'Retry preview' in failed_page.data and b'data-auto-preview' not in failed_page.data
     assert b'worker memory limit' in failed_page.data
     assert b'private value' not in failed_page.data
 
@@ -969,7 +976,7 @@ def test_invalid_category_input_alias_and_changed_replacement(studio):
     assert review.status_code == 409 and b'fresh revision' in review.data
 
 
-def test_delete_generator_reference_and_unmapped_addition_are_blocked(studio,monkeypatch):
+def test_generator_deletion_is_blocked_and_new_poster_gets_a_catalog_entry(studio,monkeypatch):
     assert 'catalog definition' in guided.deletion_dependency(ACTION)
     studio.remote.put(RETIRED,image_bytes('JPEG'))
     monkeypatch.setattr(guided,'artwork_references',lambda: {guided.collision_key(RETIRED): {'generator theme-family'}})
@@ -985,8 +992,9 @@ def test_delete_generator_reference_and_unmapped_addition_are_blocked(studio,mon
     assert add.status_code == 302, add.text
     identity = studio.submit(add.location,render=True)
     assert studio.decision(add.location).status_code == 302
-    blocked = studio.plan(identity)
-    assert b'Kometa collection or playlist definition' in blocked.data and b'name="confirm"' not in blocked.data
+    publication = studio.plan(identity)
+    assert b'Studio prepares the catalog entry and logo' in publication.data
+    assert b'name="confirm"' in publication.data
     assert not receipts(studio.store)
 
 
@@ -1038,7 +1046,9 @@ def test_add_from_published_gallery_creates_new_draft(studio, category, base, ca
     root = f'/posters/new?action=add&category={category}'
     gallery = studio.author.get(root + '&per_page=5', base_url=ORIGIN)
     assert gallery.status_code == 200
-    assert b'Use an existing catalog destination' in gallery.data
+    assert b'Start fresh' in gallery.data and b'Start from an existing poster' in gallery.data
+    fresh = studio.author.get(root + '&propose=1', base_url=ORIGIN)
+    assert fresh.data.index(b'name="source"') < fresh.data.index(b'name="proposed_title"')
     assert b'per_page=5' in gallery.data
     selection = next(item['base'] for item in guided.published_inventory(category) if item['path'] == base)
     url = root + '&' + urlencode({'base': base, 'per_page': 5})
@@ -1134,7 +1144,7 @@ def test_corrected_add_reopens_catalog_and_legacy_proposal_forms(studio, propose
     if proposed:
         assert field(form, 'proposed_title') == 'Studio Legacy Collection'
     else:
-        assert f'value="{key}" selected'.encode() in form.data
+        assert field(form, 'selection') == key
     updated = dict(csrf=field(form, 'csrf'), expected_revision=field(form, 'expected_revision'),
                    selection=selection, background='#135725')
     if proposed:
@@ -1324,17 +1334,30 @@ def test_studio_add_does_not_inherit_the_starting_poster_caption(studio, tmp_pat
 
 @pytest.mark.parametrize(('category', 'path'), [
     ('genre', ACTION), ('playlist', PLAYLIST), ('franchise', 'franchise/Reacher.jpg'),
+    ('universe', 'universe/avp.jpg'), ('seasonal', 'seasonal/aapi.jpg'), ('studio', 'studio/101 Studios.jpg'),
 ])
 @pytest.mark.parametrize('treatment', ['white', 'original'])
 def test_modify_logo_treatment_reaches_poster_and_companions(studio, category, path, treatment):
     studio.remote.put(path, image_bytes('JPEG', 'green'))
     selection = next(key for key, (_, destination) in guided.catalog_targets(category).items() if destination == path)
+    page = studio.author.get('/posters/new?' + urlencode(dict(action='replace', category=category, poster=selection)),
+                             base_url=ORIGIN)
+    if category != 'studio':
+        assert b'<option value="white" selected>Make logo white</option>' in page.data
     draft = studio.create('replace', category, selection, background='#26354A',
                           logo_color=treatment, source=logo())
     assert draft.status_code == 302, draft.text
     identity = studio.submit(draft.location, render=True)
     item = studio.store.item(identity)
     assert item['request']['guided']['logo_color'] == treatment
+    exception = treatment == 'original' and category != 'studio'
+    detail = studio.author.get(draft.location, base_url=ORIGIN)
+    assert b'#26354A' in detail.data and b'RGB 38, 53, 74' in detail.data
+    queue = studio.reviewer.get(f'/posters/?category={category}', base_url=ORIGIN)
+    assert (b'Color exception' in queue.data) == exception
+    review = studio.reviewer.get(draft.location + '/destination', base_url=ORIGIN)
+    assert (b'Approval accepts the original logo colors' in review.data) == exception
+    assert b'RGB 38, 53, 74' in review.data
     for asset in ('logo', 'standard', 'bigger'):
         asset_response = studio.author.get(draft.location + f'/1/{asset}', base_url=ORIGIN)
         assert asset_response.status_code == 200
@@ -1523,6 +1546,64 @@ class CatalogGitHubFixture(GitHubFixture):
         finally:
             self.pull['head']['repo']['full_name'] = catalog.REPOSITORY
             self.pull['base'].update(ref=catalog.BRANCH, repo={'full_name': catalog.REPOSITORY})
+
+
+def test_new_artwork_drafts_catalog_and_publication_from_one_approval(studio):
+    from create_defaults.bulk.retirement import LEDGER_PATH
+    from poster_server import catalog_retirement as catalog
+
+    category = 'franchise'
+    destination = f'{category}/New Series.jpg'
+    created = studio.create('add', category, 'unmapped', source=(logo()[0], 'New Series.png'),
+                            logo_color='original')
+    assert created.status_code == 302, created.text
+    identity = studio.submit(created.location, render=True)
+    item = studio.store.inspect(identity)
+    detail = studio.author.get(created.location, base_url=ORIGIN)
+    assert b'Add the Kometa collection or playlist definition' not in detail.data
+    assert b'Background color' in detail.data and b'RGB ' in detail.data
+    approval = studio.reviewer.get(created.location + '/destination', base_url=ORIGIN)
+    assert b'Logo color exception' in approval.data
+    assert studio.decision(created.location, page=approval).status_code == 302
+    studio.confirm(studio.plan(identity))
+
+    dic = CatalogGitHubFixture()
+    for file in guided.CATALOG.glob('*.yml'):
+        dic.put(catalog.PREFIX + file.name, file.read_bytes())
+    dic.put(catalog.PREFIX + 'index-v1.json', (guided.CATALOG / 'index-v1.json').read_bytes())
+    dic.put(catalog.LEDGER, LEDGER_PATH.read_bytes())
+
+    assert run_once(studio.store, studio.remote, dic)
+    assert (dic.pr_writes, studio.remote.pr_writes) == (1, 0)
+    studio.due()
+    assert run_once(studio.store, studio.remote, dic)
+    receipt, = receipts(studio.store)
+    assert receipt['catalog_pr'] == 3 and receipt['pr'] is None
+    assert dic.files['create_defaults/logos_franchise/New Series.png'] == item['report']['companions']['logo']['blob']
+    dic.default_files.update(dic.files)
+    raw_index = dic.blobs[dic.default_files[catalog.PREFIX + 'index-v1.json']]
+    index = json.loads(raw_index)
+    assert index['sha256'] == fingerprint({key: value for key, value in index.items() if key != 'sha256'})
+    records = guided.catalog_records(lambda name: dic.blobs[dic.default_files[catalog.PREFIX + name]])
+    record = next(row for row in records if row['id'] == f'{category}.{identity}')
+    assert index['posters'][record['id']]['definition'] == record['id']
+    assert record['output']['remote_paths'] == {'en': destination}
+    assert record['composer']['base_color'] == item['request']['guided']['background']
+    assert record['caption']['mode'] == 'none'
+    guided.Definition.create(record)
+
+    dic.default = MERGE
+    dic.pull.update(state='closed', merged=True, merged_at='2026-12-16T12:00:00Z', merge_commit_sha=MERGE)
+    studio.due()
+    assert run_once(studio.store, studio.remote, dic)
+    assert (dic.pr_writes, studio.remote.pr_writes) == (1, 1)
+    studio.remote.default_files.update(studio.remote.files)
+    assert hashlib.sha256(studio.remote.blobs[studio.remote.default_files[destination]]).hexdigest() == item['artifact_hash']
+    studio.remote.default = MERGE
+    studio.remote.pull.update(state='closed', merged=True, merged_at='2026-12-16T12:00:00Z', merge_commit_sha=MERGE)
+    studio.due()
+    assert run_once(studio.store, studio.remote, dic)
+    assert receipts(studio.store)[0]['state'] == 'published'
 
 
 @pytest.mark.parametrize(('category', 'source'), [

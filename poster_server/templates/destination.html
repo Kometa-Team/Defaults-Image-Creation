@@ -24,6 +24,7 @@
       <img src="{{ poster_url }}" alt="Proposed collection poster">
     </a>
     <h2>Proposed artwork</h2>
+    <dl>{% include '_artwork_settings.html' %}</dl>
     <p>SHA-256 <code>{{ item.artifact_hash }}</code></p>
   </section>
   {% endif %}
@@ -38,6 +39,9 @@
   {% endif %}
 {% include '_artwork_dialog.html' %}
 {% include '_companion_artwork.html' %}
+ {% if settings.color_exception %}
+<p class="notice"><strong>Logo color exception.</strong> Approval accepts the original logo colors for this poster. This category normally uses white logos.</p>
+{% endif %}
 <form method="post" action="{{ url_for('decide',identity=item.id) }}" data-form-progress="Saving approval…">
   <input type="hidden" name="csrf" value="{{ session.csrf }}">
   <input type="hidden" name="revision" value="{{ item.revision }}">

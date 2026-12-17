@@ -9,11 +9,14 @@
 <a class="back" href="{{ url_for('new', revise=previous, action=action, per_page=page_size) }}">Choose another category</a>
 <h1>{{ {'replace': 'Modify a', 'add': 'Add a', 'delete': 'Delete'}[action] }} {{ policy.name | lower }} {{ 'posters' if action == 'delete' else 'poster' }}</h1>
 {% if action == 'add' %}
-<p>Choose a published poster as a starting point, then enter your own logo, color and caption.</p>
-<p><a href="{{ url_for('new', action='add', category=category, catalog=1, revise=previous) }}">Use an existing catalog destination</a></p>
+<p><a class="button" href="{{ url_for('new', action='add', category=category, propose=1, revise=previous) }}">Start fresh</a></p>
+<h2>Start from an existing poster</h2>
 {% elif action == 'delete' %}
 <p>Select the published posters you want removed. You can give them a shared reason or write a reason for each. A Studio Maintainer reviews each request before it can be sent to GitHub for approval.</p>
 {% endif %}
+{% if gallery_error %}
+<p class="notice">{{ gallery_error }}</p>
+{% else %}
 <form method="get" class="poster-search" data-poster-search>
   {% if previous %}<input type="hidden" name="revise" value="{{ previous }}">{% endif %}
   <input type="hidden" name="action" value="{{ action }}">
@@ -75,4 +78,5 @@
 <p>{{ ('No eligible posters match your search.' if action == 'replace' else 'No posters match your search.') if query else 'No published posters are available in this category.' }}</p>
 {% endif %}
 {% if action == 'delete' %}</form>{% endif %}
+{% endif %}
 {% endblock %}

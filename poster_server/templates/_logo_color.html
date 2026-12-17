@@ -1,9 +1,11 @@
-{% if category in logo_color_categories %}
 <label>Logo color
-  <select name="logo_color">
+  <select name="logo_color"{% if category in white_logo_categories %} data-logo-color-exception aria-describedby="white-logo-guidance"{% endif %}>
     {% for value, label in logo_color_labels.items() %}
     <option value="{{ value }}"{% if value == logo_color %} selected{% endif %}>{{ label }}</option>
     {% endfor %}
   </select>
 </label>
+{% if category in white_logo_categories %}
+<p id="white-logo-guidance" class="small muted">White logos are standard for {{ category }} posters.</p>
+<p class="notice" data-logo-color-warning role="status"{% if logo_color != 'original' %} hidden{% endif %}>Keeping the original colors requests a logo color exception for maintainer review.</p>
 {% endif %}
