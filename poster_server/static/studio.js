@@ -70,15 +70,17 @@ function initializeStudioPage() {
         const swatch = control.querySelector('input[type="color"]');
         const rgb = control.querySelector('[data-rgb]');
         const eyedropper = control.querySelector('[data-eyedropper]');
+        const error = control.querySelector('[data-color-error]');
 
         function showColor() {
+            error.hidden = true;
             if (!/^#[0-9a-f]{6}$/i.test(hex.value)) {
-                rgb.textContent = '';
+                rgb.textContent = '—';
                 return;
             }
             swatch.value = hex.value.toLowerCase();
             const channels = hex.value.slice(1).match(/../g).map(channel => Number.parseInt(channel, 16));
-            rgb.textContent = `RGB ${channels.join(', ')}`;
+            rgb.textContent = channels.join(', ');
         }
 
         function setColor(value) {
@@ -87,7 +89,7 @@ function initializeStudioPage() {
         }
 
         control.querySelector('[data-color-swatch]').hidden = false;
-        rgb.hidden = false;
+        control.querySelector('[data-rgb-field]').hidden = false;
         hex.addEventListener('input', showColor);
         swatch.addEventListener('input', () => setColor(swatch.value));
         showColor();
@@ -99,7 +101,8 @@ function initializeStudioPage() {
                     setColor(color.sRGBHex);
                 } catch (error) {
                     if (error.name !== 'AbortError') {
-                        rgb.textContent = 'Eyedropper unavailable. Use the color picker or HEX field.';
+                        error.textContent = 'Eyedropper unavailable. Use the color picker or HEX field.';
+                        error.hidden = false;
                     }
                 }
             });

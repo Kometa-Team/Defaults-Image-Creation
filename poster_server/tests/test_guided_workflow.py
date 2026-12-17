@@ -1057,7 +1057,7 @@ def test_add_from_published_gallery_creates_new_draft(studio, category, base, ca
     page = studio.author.get(url, base_url=ORIGIN)
     assert b'Published starting point' in page.data
     original_color, _, _ = guided.replacement_defaults(category, selection)
-    assert b'Catalog background' in page.data and original_color.encode() in page.data
+    assert b'Background color (catalog)' in page.data and original_color.encode() in page.data
     suggested = field(page, 'background')
     assert suggested != original_color and suggested not in guided.catalog_backgrounds()
     assert sum(abs(a - b) for a, b in zip(bytes.fromhex(original_color[1:]), bytes.fromhex(suggested[1:]))) <= 3
@@ -1230,13 +1230,13 @@ def test_extended_category_supports_add_modify_and_delete(studio, category, base
     delete_url = f'/posters/delete/{category}/selection'
     selection = dict(csrf=field(gallery, 'csrf'), target=studio.remote.default_files[base] + ':' + base)
     review = studio.author.post(delete_url, base_url=ORIGIN, data=dict(selection, step='review'))
-    assert review.status_code == 200 and b'Request poster removal' in review.data
+    assert review.status_code == 200 and b'Request poster deletion' in review.data
     delete = studio.author.post(delete_url, base_url=ORIGIN,
                                data=dict(selection, step='submit', reason='Retire this entry.'))
     assert delete.status_code == 201, delete.text
     detail = re.search(rb'href="(/posters/submissions/[a-f0-9]{32})"', delete.data)[1].decode()
     deletion_review = studio.reviewer.get(detail + '/destination', base_url=ORIGIN)
-    assert b'Approve catalog retirement and artwork removal' in deletion_review.data
+    assert b'Approve catalog retirement and artwork deletion' in deletion_review.data
     assert studio.decision(detail, page=deletion_review).status_code == 302
     retirement = catalog_retirement.plan(base)
     entry = dict(path=base, fingerprint=retirement['fingerprint'])
@@ -1355,7 +1355,9 @@ def test_modify_logo_treatment_reaches_poster_and_companions(studio, category, p
     assert item['request']['guided']['logo_color'] == treatment
     exception = treatment == 'original' and category != 'studio'
     detail = studio.author.get(draft.location, base_url=ORIGIN)
-    assert b'#26354A' in detail.data and b'RGB 38, 53, 74' in detail.data
+    assert re.search(rb'<figcaption>Current artwork.*?Background color \(catalog\).*?</figcaption>', detail.data, re.S)
+    assert re.search(rb'<figcaption>Proposed artwork.*?HEX #26354A.*?RGB 38, 53, 74.*?</figcaption>', detail.data, re.S)
+    assert b'<details><summary>Validation</summary>' in detail.data
     queue = studio.reviewer.get(f'/posters/?category={category}', base_url=ORIGIN)
     assert (b'Color exception' in queue.data) == exception
     review = studio.reviewer.get(draft.location + '/destination', base_url=ORIGIN)
@@ -1430,7 +1432,8 @@ def test_bulk_delete_gallery_submits_exact_independent_requests(studio):
     fields = dict(csrf=field(gallery, 'csrf'), target=values)
     review = studio.author.post(url, base_url=ORIGIN, data=dict(fields, step='review'))
     assert review.status_code == 200 and b'Shared deletion reason' in review.data
-    assert b'Catalog background' not in review.data
+    assert b'Request deletion of 2 posters' in review.data and b'Submit deletion requests' in review.data
+    assert b'Background color (catalog)' not in review.data
     assert b'name="reason_0"' in review.data and b'name="reason_1"' in review.data
     assert b'per_page=5' in review.data
     confirmed = dict(fields, step='submit', reason='Shared reason', reason_1='Individual reason')
@@ -1446,6 +1449,7 @@ def test_bulk_delete_gallery_submits_exact_independent_requests(studio):
     for _ in range(2):
         submitted = studio.author.post(url, base_url=ORIGIN, data=confirmed)
         assert submitted.status_code == 201, submitted.text
+        assert b'Deletion requests submitted' in submitted.data
     items = {json.loads(item['request'])['guided']['destination']: item
              for item in studio.store.list(studio.store.logscan_user(MAINTAINER))}
     assert set(items) == {path_a, path_b}
@@ -1622,11 +1626,11 @@ def test_modify_can_save_and_correct_a_rename_without_upload(studio, category, s
     page_url = '/posters/new?' + urlencode(dict(action='replace', category=category, poster=selection))
     page = studio.author.get(page_url, base_url=ORIGIN)
     assert b'Rename published poster' in page.data
-    assert b'Catalog background' in page.data and b'RGB ' in page.data
+    assert b'Background color (catalog)' in page.data and b'RGB ' in page.data
     gallery = studio.author.get(f'/posters/new?action=delete&category={category}', base_url=ORIGIN)
     removal_preview = studio.author.post(f'/posters/delete/{category}/selection', base_url=ORIGIN, data=dict(
         csrf=field(gallery, 'csrf'), target=studio.remote.default_files[source] + ':' + source, step='review'))
-    assert b'Catalog background' in removal_preview.data and b'RGB ' in removal_preview.data
+    assert b'Background color (catalog)' in removal_preview.data and b'RGB ' in removal_preview.data
     payload = dict(csrf=field(page, 'csrf'), selection=selection, published_blob=field(page, 'published_blob'),
                    poster_name='Renamed Poster')
     url = f'/posters/rename/{category}'
@@ -1644,7 +1648,7 @@ def test_modify_can_save_and_correct_a_rename_without_upload(studio, category, s
     assert studio.author.get(saved.location + '/1/poster', base_url=ORIGIN).data == poster
     assert item['request']['guided']['destination'] == occupied
     detail = studio.author.get(saved.location, base_url=ORIGIN)
-    assert b'Catalog background' in detail.data and b'RGB ' in detail.data
+    assert b'Background color (catalog)' in detail.data and b'RGB ' in detail.data
     assert b'data-auto-preview' not in detail.data
 
     corrected = studio.author.get('/posters/new?' + urlencode(dict(revise=identity)),
@@ -1757,7 +1761,7 @@ def test_catalog_retirement_and_artwork_remove_in_order_with_restart(studio, tmp
     target = studio.remote.default_files[path] + ':' + path
     payload = dict(csrf=field(gallery, 'csrf'), target=target)
     review = studio.author.post(url, base_url=ORIGIN, data=dict(payload, step='review'))
-    assert b'Why should this poster be removed?' in review.data
+    assert b'Why should this poster be deleted?' in review.data
     assert b'Catalog retirement included' not in review.data
     outcome = studio.author.post(url, base_url=ORIGIN, data=dict(payload, step='submit', reason='Retire this poster.'))
     assert outcome.status_code == 201, outcome.text
@@ -1768,7 +1772,7 @@ def test_catalog_retirement_and_artwork_remove_in_order_with_restart(studio, tmp
     assert b'Catalog retirement included' not in contributor.data
     approval = studio.reviewer.get(detail_url + '/destination', base_url=ORIGIN)
     assert b'Catalog retirement included' in approval.data
-    assert b'Approve catalog retirement and artwork removal' in approval.data
+    assert b'Approve catalog retirement and artwork deletion' in approval.data
     assert studio.decision(detail_url, page=approval).status_code == 302
     plan = studio.plan(identity)
     assert b'1 planned GitHub pull requests' in plan.data and b'1 additional DIC' in plan.data
@@ -1787,7 +1791,7 @@ def test_catalog_retirement_and_artwork_remove_in_order_with_restart(studio, tmp
     receipt, = receipts(studio.store)
     assert receipt['catalog_pr'] == 3 and receipt['pr'] is None and studio.remote.pr_writes == 0
     contributor = studio.author.get(detail_url, base_url=ORIGIN)
-    assert b'Preparing artwork removal' in contributor.data
+    assert b'Preparing artwork deletion' in contributor.data
     assert b'Catalog PR' not in contributor.data
     reviewer = studio.reviewer.get(detail_url, base_url=ORIGIN)
     assert b'Catalog PR #3' in reviewer.data
@@ -1894,5 +1898,5 @@ def test_delete_disk_error_keeps_the_reason_on_the_review_form(studio, monkeypat
     assert response.status_code == 409
     assert b'Studio host is low on free disk space' in response.data
     assert reason.encode() in response.data
-    assert b'Submit removal request' in response.data
+    assert b'Submit deletion request' in response.data
     assert not studio.store.list(studio.store.logscan_user(MAINTAINER))

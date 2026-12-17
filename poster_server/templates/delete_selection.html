@@ -2,8 +2,8 @@
 {% from '_background_color.html' import preview_background %}{% block content %}
 {% if submitted %}
 <div data-clear-delete-selection="studio-delete-{{ g.user.id }}-{{ category }}">
-  <h1>{{ 'Removal request submitted' if submitted | length == 1 else 'Removal requests submitted' }}</h1>
-  <p>{{ submitted | length }} {{ 'poster is' if submitted | length == 1 else 'posters are' }} awaiting Studio Maintainer review. Each image stays published until its removal is merged on GitHub.</p>
+  <h1>{{ 'Deletion request submitted' if submitted | length == 1 else 'Deletion requests submitted' }}</h1>
+  <p>{{ submitted | length }} {{ 'poster is' if submitted | length == 1 else 'posters are' }} awaiting Studio Maintainer review. Each poster stays published until its deletion is merged on GitHub.</p>
   <ul>{% for identity, path in submitted %}
     <li><a href="{{ url_for('detail', identity=identity) }}">{{ path }}</a></li>
   {% endfor %}</ul>
@@ -12,13 +12,13 @@
 </div>
 {% else %}
 <a class="back" href="{{ back_url }}">Back to the gallery</a>
-<h1>{{ 'Request poster removal' if rows | length == 1 else 'Request removal of ' ~ rows | length ~ ' posters' }}</h1>
-<p>Tell the Studio Maintainer why the {{ 'poster should' if rows | length == 1 else 'posters should' }} be removed. After approval and publication, a GitHub Maintainer merges the artwork removal.</p>
+<h1>{{ 'Request poster deletion' if rows | length == 1 else 'Request deletion of ' ~ rows | length ~ ' posters' }}</h1>
+<p>Tell the Studio Maintainer why you want to delete {{ 'this poster' if rows | length == 1 else 'these posters' }}. A GitHub Maintainer reviews the deletion before it takes effect.</p>
 {% if error %}<p class="notice" role="alert">{{ error }}</p>{% endif %}
-<form method="post" action="{{ submit_url }}" data-form-progress="Submitting removal requests…">
+<form method="post" action="{{ submit_url }}" data-form-progress="{{ 'Submitting deletion request…' if rows | length == 1 else 'Submitting deletion requests…' }}">
   <input type="hidden" name="csrf" value="{{ session.csrf }}">
   <input type="hidden" name="step" value="submit">
-  <label>{{ 'Why should this poster be removed?' if rows | length == 1 else 'Shared deletion reason' }}
+  <label>{{ 'Why should this poster be deleted?' if rows | length == 1 else 'Shared deletion reason' }}
     <textarea name="reason" rows="3" maxlength="1000"{% if rows | length == 1 %} required{% endif %}>{{ shared }}</textarea>
     {% if rows | length > 1 %}<small>Use one reason for all posters, or enter individual reasons below.</small>{% endif %}
   </label>
@@ -39,7 +39,7 @@
     </section>
     {% endfor %}
   </div>
-  <p><button>{{ 'Submit removal request' if rows | length == 1 else 'Submit removal requests' }}</button></p>
+  <p><button>{{ 'Submit deletion request' if rows | length == 1 else 'Submit deletion requests' }}</button></p>
   <p class="small muted studio-action-status" role="status" data-form-progress-status></p>
 </form>
 {% endif %}

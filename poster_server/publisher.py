@@ -539,7 +539,7 @@ def update_catalog(github, lease, members):
     if catalog_edits(github, tree, members, lease.store):
         if prefix in {'add', 'rename'}:
             raise Failure('DIC main does not contain the approved catalog change')
-        raise Failure('DIC main still contains a reference to the approved removal')
+        raise Failure('DIC main still contains a reference to the approved deletion')
     if github.ref(catalog.BRANCH) != head:
         raise Failure('DIC main changed during retirement verification', retry=True)
     return head

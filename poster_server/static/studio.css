@@ -89,17 +89,31 @@
   text-align: center;
 }
 .gallery-thumbnail [hidden] { display: none; }
-main input[type="color"] { width: 5rem; height: 2.75rem; padding: 4px; }
-
 .submission-table { overflow-x: auto; }
 .submission-table summary { cursor: pointer; }
 .submission-table form { margin-top: 8px; }
 .poster-color { min-width: 0; margin: 20px 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; }
 .poster-color-controls { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; }
 .poster-color-controls label { margin: 0; }
-.poster-color-controls input[name="background"] { width: 8rem; }
+.poster-color-controls :is(input, output, button) { height: 2.75rem; }
+.poster-color-controls input[name="background"] { width: 7.5rem; }
+.poster-color-controls input[type="color"] { width: 5rem; padding: 4px; }
+.poster-color-controls :is(input[name="background"], output) {
+  font-variant-numeric: tabular-nums;
+  font-size: .875rem;
+  font-weight: 600;
+}
+.poster-rgb-field output {
+  display: flex;
+  align-items: center;
+  min-width: 8.5rem;
+  margin-top: 8px;
+  background: var(--surface-soft, #101620);
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
 .poster-color [hidden] { display: none; }
-.poster-color output { margin-top: 8px; color: var(--muted); font-size: 0.875rem; }
 .studio-dialog { max-width: min(720px, 94vw); max-height: 92vh; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; color: var(--ink); }
 .studio-dialog::backdrop { background: rgb(0 0 0 / 75%); }
 .studio-dialog img { max-height: 67vh; }
@@ -194,4 +208,20 @@ main figcaption { margin-top: 8px; text-align: center; overflow-wrap: anywhere; 
 
 [data-generate-preview] button[hidden] { display: none; }
 
-.studio-preview-background { display: block; }
+.studio-preview-background {
+  display: grid;
+  gap: .15rem;
+  margin-top: .25rem;
+  font-size: .875rem;
+  font-weight: 400;
+}
+.studio-color-values {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: .15rem .65rem;
+  font-size: .875rem;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+.studio-color-values > span { white-space: nowrap; }
+.studio-preview-background > .studio-color-values { justify-content: center; }

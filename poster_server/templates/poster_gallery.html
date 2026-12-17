@@ -12,7 +12,7 @@
 <p><a class="button" href="{{ url_for('new', action='add', category=category, propose=1, revise=previous) }}">Start fresh</a></p>
 <h2>Start from an existing poster</h2>
 {% elif action == 'delete' %}
-<p>Select the published posters you want removed. You can give them a shared reason or write a reason for each. A Studio Maintainer reviews each request before it can be sent to GitHub for approval.</p>
+<p>Select the published posters you want to delete. You can give them a shared reason or write a reason for each. A Studio Maintainer reviews each request before it can be sent to GitHub for approval.</p>
 {% endif %}
 {% if gallery_error %}
 <p class="notice">{{ gallery_error }}</p>
@@ -33,7 +33,7 @@
 <p class="small muted" role="status" data-gallery-status></p>
 {% if action == 'delete' %}
 <form action="{{ url_for('deletion_selection', category=category, q=query, page=page, per_page=page_size) }}" method="post"
-      data-delete-gallery data-form-progress="Opening removal review…" data-selection-key="studio-delete-{{ g.user.id }}-{{ category }}" data-selection-limit="{{ delete_limit }}">
+      data-delete-gallery data-form-progress="Opening deletion review…" data-selection-key="studio-delete-{{ g.user.id }}-{{ category }}" data-selection-limit="{{ delete_limit }}">
   <input type="hidden" name="csrf" value="{{ session.csrf }}">
   <input type="hidden" name="step" value="review">
   <div class="actions delete-gallery-actions">

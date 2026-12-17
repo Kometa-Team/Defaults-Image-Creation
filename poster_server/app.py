@@ -949,7 +949,7 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         individual = [request.form.get(f'reason_{i}', '').strip() for i in range(len(values))]
         reasons = [reason or shared for reason in individual]
         if len(shared) > 1000 or any(not 1 <= len(reason) <= 1000 for reason in reasons):
-            return review_page('Enter a removal reason for every poster. You can use one shared reason.', shared, individual)
+            return review_page('Enter a deletion reason for every poster. You can use one shared reason.', shared, individual)
         try:
             artwork = current_artwork(list(selection), expected=selection, max_bytes=48 * 1024**2)
             targets = []
@@ -1017,7 +1017,7 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
 
         category = path.partition('/')[0] if path else None
         if category in CATEGORIES:
-            return background_details(catalog_backgrounds_by_path(category).get(path), 'Catalog background')
+            return background_details(catalog_backgrounds_by_path(category).get(path), 'Background color (catalog)')
         return None
 
     def published_source(intent):
