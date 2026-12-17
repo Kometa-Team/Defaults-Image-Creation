@@ -182,11 +182,10 @@ database back to an earlier schema.
 ## Collection publication
 
 In the Logscan-mounted workspace, choose **Add**, **Modify**, or **Delete**.
-The first guided categories are
-English Genre, Playlist, Franchise, Universe, Seasonal and Studio. These
-categories use transparent PNG logos and retain catalog typography. Playlist can also use a supplied background
-color. Studio retains the logo, settings and catalog snapshot with the
-rendered JPEG.
+The guided workspace supports all 21 English poster categories. Studio uses
+each category's catalog layout, filename rules and logo or caption settings.
+Text-only posters use the catalog's transparent source internally. Best Of
+posters use the verified published base JPEG.
 
 - Add starts fresh with the category layout or uses a published poster as a
   starting point. For a new destination, Studio prepares the DIC artwork
@@ -251,23 +250,28 @@ In Modify, **Rename published poster** uses the published JPEG, logo, and
 overlays with the new name. This request needs no upload or rendering. Studio
 preserves shared artwork and verifies the DIC catalog merge before preparing
 the Default-Images rename for GitHub review.
-Genre, Playlist, Franchise, Universe, and Seasonal default to white logos.
-Keeping the original colors flags an exception in the maintainer queue and
-approval screen. Studio accepts either treatment. Previews display the
-background in HEX and RGB.
+Genre, Playlist, Franchise, Universe, Seasonal, Aspect, Content Rating, and
+Resolution default to white logos. Keeping the original colors flags an
+exception in the Maintainer queue and approval screen. Studio accepts either
+treatment for Studio and Video Format. Chart, Country, Network, and Streaming
+use the category's color or white variant. Previews display the background in
+HEX and RGB. Studio renders Standard and Bigger companion overlays where the
+catalog defines them. Existing shared companion files can be reused across
+posters in the same branch.
 
 To request several deletions, select the posters across gallery pages, then
 review the selection. Give each poster a reason or use a shared reason.
 Studio checks the exact files again and submits separate requests for Maintainer
 review. Each approved deletion still needs publication authorization and
-GitHub review. For a directly mapped English-only catalog entry that has no
-other dependencies, the Maintainer reviews the exact catalog retirement and
-JPEG as one request. After publication authorization, the publisher opens a
+GitHub review. For an English-only catalog entry with no remaining dependents, the Maintainer
+reviews the exact catalog retirement and JPEG as one request. This includes
+individual generated posters. The retirement ledger excludes the approved
+poster from future generator runs and preserves the rest of its family. After publication authorization, the publisher opens a
 DIC retirement-ledger draft against `main`, verifies its merge and that the
 entry is inactive in the catalog, then opens the artwork draft against Default-Images `master`.
-Studio shows both PRs in Maintainer review and publication. A catalog maintainer
-resolves generator, shared and referenced catalog dependencies before
-artwork publication can proceed. The contributor workflow is the same.
+Studio shows both PRs in Maintainer review and publication. A base poster that still has dependent catalog entries requires those
+dependencies to be resolved before publication. Maintainers can open a
+generated submission's family from the review queue.
 Deletion review snapshots count toward the disk budget.
 
 ## Reused capabilities and deliberate limits
@@ -276,8 +280,7 @@ Deletion review snapshots count toward the disk budget.
   normalization, grayscale and lettering rules, `bulk_regeneration_plan.image_header`
   and `bulk_regenerate.atomic_poster`. Transparent output additionally checks the
   existing `SIZE`, RGBA mode and real alpha. Original accepts an exact-size photo.
-- Defaults: existing Genre, Playlist, Franchise, Universe, Seasonal and Studio
-  catalog definitions and schema loader,
+- Defaults: existing catalog definitions, generators and schema loader,
   `effective_parameters`, English `Translations`, `typography.evaluate`,
   `create_poster`, Playlist's bounded composition style, and the existing full
   decode/mode/canvas output validator in `bulk.workers`.
@@ -295,14 +298,10 @@ Deletion review snapshots count toward the disk budget.
   People requires >=4.67). This application uses 4.67, records its actual renderer
   environment and needs neither rembg nor DDColor/BiRefNet/GPU dependencies.
 
-Studio exposes the seven People styles and individual English Genre, Playlist,
-Franchise, Universe, Seasonal and Studio definitions. Overlays, other Default categories, translations, generated families,
-background removal and colorization remain existing CLI capabilities, **not web
-features**. Uploads must already meet the selected source contract. Unsupported
-inputs fail processing and cannot be submitted or approved. No replacement
-template schema or renderer was created. New uploads are staged proposals using
-an existing definition as a template; no catalog identity, UUID, color ownership,
-historical definition or published artwork is edited or allocated.
+Studio exposes the seven People styles and the English Defaults poster
+catalog. The standalone Overlays workflow, translation authoring, background
+removal and colorization remain CLI capabilities. New drafts use an existing
+catalog definition as a template and bind the exact proposed artwork for review.
 
 Each revision keeps the exact original source, validated artifact, SHA-256s,
 request metadata and template snapshot (including production source/resource and

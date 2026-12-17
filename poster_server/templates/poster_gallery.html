@@ -22,6 +22,12 @@
   <input type="hidden" name="action" value="{{ action }}">
   <input type="hidden" name="category" value="{{ category }}">
   <label>Find published artwork<input type="search" name="q" value="{{ query }}" maxlength="120"></label>
+  {% if folders | length > 1 %}
+  <label>Variant or family<select name="folder">
+    <option value="">All</option>
+    {% for value in folders %}<option{% if value == folder %} selected{% endif %}>{{ value }}</option>{% endfor %}
+  </select></label>
+  {% endif %}
   <label class="poster-page-size">Posters per page
     <select name="per_page">
       {% for size in page_sizes %}<option value="{{ size }}"{% if size == page_size %} selected{% endif %}>{{ size }}</option>{% endfor %}
@@ -32,7 +38,7 @@
 </form>
 <p class="small muted" role="status" data-gallery-status></p>
 {% if action == 'delete' %}
-<form action="{{ url_for('deletion_selection', category=category, q=query, page=page, per_page=page_size) }}" method="post"
+<form action="{{ url_for('deletion_selection', category=category, q=query, folder=folder or none, page=page, per_page=page_size) }}" method="post"
       data-delete-gallery data-form-progress="Opening deletion review…" data-selection-key="studio-delete-{{ g.user.id }}-{{ category }}" data-selection-limit="{{ delete_limit }}">
   <input type="hidden" name="csrf" value="{{ session.csrf }}">
   <input type="hidden" name="step" value="review">
@@ -69,9 +75,9 @@
 </ul>
 {% if pages > 1 %}
 <nav class="actions" aria-label="Poster gallery pages">
-  {% if page > 1 %}<a data-gallery-page href="{{ url_for('new', revise=previous, action=action, category=category, q=query, page=page-1, per_page=page_size) }}">Previous<span class="preview-spinner" aria-hidden="true" hidden></span></a>{% endif %}
+  {% if page > 1 %}<a data-gallery-page href="{{ url_for('new', revise=previous, action=action, category=category, q=query, folder=folder or none, page=page-1, per_page=page_size) }}">Previous<span class="preview-spinner" aria-hidden="true" hidden></span></a>{% endif %}
   <span>Page {{ page }} of {{ pages }}</span>
-  {% if page < pages %}<a data-gallery-page href="{{ url_for('new', revise=previous, action=action, category=category, q=query, page=page+1, per_page=page_size) }}">Next<span class="preview-spinner" aria-hidden="true" hidden></span></a>{% endif %}
+  {% if page < pages %}<a data-gallery-page href="{{ url_for('new', revise=previous, action=action, category=category, q=query, folder=folder or none, page=page+1, per_page=page_size) }}">Next<span class="preview-spinner" aria-hidden="true" hidden></span></a>{% endif %}
 </nav>
 {% endif %}
 {% else %}

@@ -240,7 +240,17 @@ class Store:
                     image.load()
                     if guided:
                         low, high = image.convert('RGBA').getchannel('A').getextrema()
-                        if image.format != 'PNG' or low == 255 or high == 0:
+                        logo_kind = guided.get('logo_kind', 'logo')
+                        if logo_kind == 'text':
+                            if (image.format != 'PNG' or high != 0
+                                    or selected['assets'].get('transparent.png') != hashlib.sha256(raw).hexdigest()):
+                                raise Invalid('The catalog text-only asset could not be verified')
+                        elif logo_kind in {'poster', 'background'}:
+                            asset = selected['definition']['composer']['logo']
+                            proof = guided.get('dependency', {}).get('sha256') if logo_kind == 'poster' else selected['assets'].get(asset)
+                            if proof != hashlib.sha256(raw).hexdigest():
+                                raise Invalid('The catalog source artwork could not be verified')
+                        elif image.format != 'PNG' or low == 255 or high == 0:
                             raise Invalid('Use a transparent PNG logo with visible artwork')
         except Invalid:
             raise
@@ -360,7 +370,9 @@ class Store:
         with self.db() as db:
             self._check_capacity(len(raw), deletion=deletion)
             intent = request.get('guided', {})
-            if intent.get('category') in NAME_ONLY_CATEGORIES and (intent.get('action') == 'add' or 'rename' in intent):
+            if ((intent.get('catalog_editor') and intent.get('action') == 'add')
+                    or (intent.get('category') in NAME_ONLY_CATEGORIES
+                        and (intent.get('action') == 'add' or 'rename' in intent))):
                 from .publication_plan import collision_key
 
                 destination = intent['destination']
@@ -376,7 +388,8 @@ class Store:
                 key = collision_key(destination)
                 if any(collision_key(row['destination']) == key for row in pending):
                     raise Invalid(f'{destination} is already in another Studio submission. Choose a different poster name.')
-            if intent.get('action') == 'add' and intent.get('proposed'):
+            if intent.get('action') == 'add' and (intent.get('proposed') or
+                    (intent.get('catalog_editor') and intent.get('base_poster') and intent.get('logo_kind') != 'background')):
                 from .guided import catalog_backgrounds, nearby_background
                 color = intent['background']
                 if not color:

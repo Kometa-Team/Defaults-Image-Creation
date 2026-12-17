@@ -1024,14 +1024,14 @@ def test_expanded_generator_child_is_a_deletion_dependency(monkeypatch):
     root = {'id':'year.family','generator':{'name':'fixture'},'overrides':[],
             'output':{'remote_paths':{'en':None}},'composer':{'logo':None}}
     child = SimpleNamespace(id='year.child',data={
-        'overrides':[], 'output':{'remote_paths':{'en':RETIRED}},'composer':{'logo':None},
+        'id':'year.child', 'generator':None, 'overrides':[], 'output':{'remote_paths':{'en':RETIRED}},'composer':{'logo':None},
     })
     monkeypatch.setattr(guided,'catalog_records',lambda: [root])
     monkeypatch.setattr(guided.Definition,'create',lambda data: SimpleNamespace(id=data['id']))
     monkeypatch.setattr(guided.Planner,'expand',lambda *_: ({child.id:child},{root['id']:[child.id]},{}))
     guided.artwork_references.cache_clear()
     try:
-        assert 'generator year.family' in guided.deletion_dependency(RETIRED)
+        assert 'catalog definition year.child' in guided.deletion_dependency(RETIRED)
     finally:
         guided.artwork_references.cache_clear()
 
@@ -1527,7 +1527,7 @@ def test_saved_revision_history_does_not_block_replacements_or_deletions(studio,
                                 data=dict(csrf=field(gallery, 'csrf'), step='submit', target=targets,
                                           reason='Retired from the catalog.'))
     assert result.status_code == 201, result.text
-    assert b'Removal requests submitted' in result.data
+    assert b'Deletion requests submitted' in result.data
     assert len(studio.store.list(author)) == 4
 
 

@@ -10,7 +10,7 @@ from create_defaults.bulk.common import BulkError, path_key, relative_path
 from create_defaults.bulk.library_publication import batch_plan
 from create_defaults.bulk.library_sources import sealed
 from create_defaults.bulk.remote import GitHubError, ReadOnlyGitHub
-from create_defaults.bulk.retirement import RETIREMENT_DIRECTORIES
+from create_defaults.bulk.poster_destinations import DIRECTORIES as CATEGORY_DIRECTORIES, belongs, category_for
 from create_defaults.regular_files import regular
 
 from .adapters import fingerprint
@@ -18,7 +18,7 @@ from .storage import Invalid
 
 REPOSITORY = 'Kometa-Team/Default-Images'
 BRANCH = 'master'
-DIRECTORIES = RETIREMENT_DIRECTORIES
+DIRECTORIES = frozenset(CATEGORY_DIRECTORIES.values())
 MAX_FILES = 90
 MAX_BYTES = 64 * 1024**2
 MAX_ARTIFACT_BYTES = 12 * 1024**2
@@ -61,10 +61,10 @@ def destination_for(item):
         destination = relative_path(output)
     except BulkError:
         raise Invalid('No eligible English catalog destination') from None
-    parts = PurePosixPath(destination).parts
-    if len(parts) != 2 or parts[0] not in DIRECTORIES or not parts[1].endswith('.jpg'):
+    category = category_for(destination)
+    if category is None:
         raise Invalid('No eligible English catalog destination')
-    if intent.get('category', parts[0]) != parts[0]:
+    if not belongs(destination, intent.get('category', category)):
         raise Invalid('The approved artwork belongs to a different category')
     return destination
 
@@ -102,6 +102,8 @@ def approved_member(store, item):
     member = dict(id=item['id'],revision=item['revision'],binding=item['binding'],
                   approval=approval['sequence'],destination=destination,size=size,
                   sha256=item['artifact_hash'],previous=previous)
+    if dependency := intent.get('dependency'):
+        member['dependency'] = dependency
     if rename:
         original = rename['original']
         if size != original['size'] or item['artifact_hash'] != original['sha256']:
@@ -136,6 +138,10 @@ def member_files(member):
                 yield from rename_files(member, previous, row['destination'], shared=row['shared'])
         return
     yield {**member, 'asset': 'source' if member.get('action') == 'delete' else 'poster.jpg'}
+    if dependency := member.get('dependency'):
+        yield dict(id=member['id'], revision=member['revision'], destination=dependency['path'],
+                   previous=dependency, size=dependency['size'], sha256=dependency['sha256'],
+                   change='unchanged')
     from .artwork import COMPANIONS
     for asset, row in member.get('companions', {}).items():
         yield dict(row, id=member['id'], revision=member['revision'], asset=COMPANIONS[asset])

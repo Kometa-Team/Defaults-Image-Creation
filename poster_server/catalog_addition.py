@@ -25,24 +25,36 @@ def binding(item, logo):
 
     request = item['request']
     intent = request['guided']
-    if not logo or not logo.get('sha256') or logo['previous'] is not None:
+    text_only = intent.get('logo_kind') == 'text'
+    if not text_only and (not logo or not logo.get('sha256')
+                          or (logo['previous'] is not None and logo['change'] != 'unchanged')):
         raise Invalid('Save and preview a new revision to include the catalog logo.')
-    category, filename = PurePosixPath(intent['destination']).parts
+    from create_defaults.bulk.poster_destinations import DIRECTORIES
+
+    category = intent['category']
+    destination = PurePosixPath(intent['destination'])
+    filename = destination.name
     identity = f"{category}.{item['id']}"
-    logo_name = PurePosixPath(paths(intent['destination'])['logo']).name
+    catalog_logo = 'transparent.png'
+    if not text_only:
+        logo_path = paths(intent['destination'], logo_stem=intent.get('companion_logo_stem'))['logo']
+        logo_folder = 'logos_' + DIRECTORIES[category]
+        if destination.parent.name == 'white':
+            logo_folder += '/white'
+        catalog_logo = f'{logo_folder}/{PurePosixPath(logo_path).name}'
     record = deepcopy(request['template_snapshot']['definition'])
     record.update(
         id=identity, display_name=request['title'],
         source=dict(kind='authored', path=f'catalog/{category}.yml', line=None, row_sha256=None),
         layout=dict(kind='fixed', measurement=None),
         languages=['en'], applicability={'en': dict(status='applicable', reason='Approved English artwork from Poster Studio')},
-        output=dict(directory=category, filename=filename, remote_paths={'en': intent['destination']}),
+        output=dict(directory=destination.parent.as_posix(), filename=filename, remote_paths={'en': intent['destination']}),
         dependencies=[], overrides=[], generator=None,
         color_assignment=dict(id=identity + '.background', origin='independent',
                               parent=None, relationship=None, exception=None),
     )
     composer = record['composer']
-    composer.update(logo=f'logos_{category}/{logo_name}', out_name=PurePosixPath(filename).stem)
+    composer.update(logo=catalog_logo, out_name=PurePosixPath(filename).stem)
     if intent.get('background'):
         composer['base_color'] = intent['background']
     if intent.get('logo_color') is not None or intent.get('genre_frame'):
@@ -97,8 +109,10 @@ def changes(github, tree, snapshot, members, store):
                 raise Invalid(f'Background color {color} is already used. Save a corrected revision with an available color.')
             entries[identity] = index_entry
             occupied_colors.add(color)
-            additions.setdefault(record['output']['directory'], []).append(record)
+            additions.setdefault(record['category'].lower(), []).append(record)
 
+        if record['composer']['logo'] == 'transparent.png':
+            continue
         logo = member['companions']['logo']
         folder = store.directory(member['id'], member['revision'])
         with regular(folder, 'logo.png').open('rb') as stream:

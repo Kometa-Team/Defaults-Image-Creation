@@ -5,10 +5,11 @@ import json
 import re
 
 from .common import BulkError
+from .poster_destinations import DIRECTORIES, ROOTS, belongs
 
 LEDGER_PATH = Path(__file__).with_name('retired-posters.json')
-RETIREMENT_CATEGORIES = ('Genre', 'Playlist', 'Franchise', 'Universe', 'Seasonal', 'Studio')
-RETIREMENT_DIRECTORIES = frozenset(category.lower() for category in RETIREMENT_CATEGORIES)
+RETIREMENT_CATEGORIES = tuple(ROOTS)
+RETIREMENT_DIRECTORIES = frozenset(DIRECTORIES.values())
 
 
 def parse_retirements(data):
@@ -18,10 +19,10 @@ def parse_retirements(data):
         raise BulkError('corrupt_catalog', 'Invalid poster retirements')
     for identity, entry in doc['posters'].items():
         prefix, _, suffix = identity.partition('.')
-        if (prefix not in RETIREMENT_DIRECTORIES or not re.fullmatch(r'[a-z0-9.-]+', suffix)
+        if (prefix not in DIRECTORIES or not re.fullmatch(r'[a-z0-9.-]+', suffix)
                 or not isinstance(entry, dict) or set(entry) != {'path', 'fingerprint'}
                 or not isinstance(entry['path'], str)
-                or not re.fullmatch(identity.split('.', 1)[0] + r'/[^/]+[.]jpg', entry['path'])
+                or not belongs(entry['path'], prefix)
                 or not isinstance(entry['fingerprint'], str) or not re.fullmatch('[a-f0-9]{64}', entry['fingerprint'])):
             raise BulkError('corrupt_catalog', 'Invalid retired poster binding')
     return doc['posters']
