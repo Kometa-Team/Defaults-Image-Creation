@@ -47,6 +47,10 @@ def destination_for(item):
     intent = request.get('guided', {})
     if intent.get('action') == 'delete':
         output = selected['target']
+    elif rename := intent.get('rename'):
+        if selected['target'] != rename['original']['path']:
+            raise Invalid('The approved rename source changed')
+        output = intent['destination']
     else:
         output = selected['definition']['output']['remote_paths'].get('en')
         if intent.get('proposed'):
@@ -68,7 +72,8 @@ def destination_for(item):
 def approved_member(store, item):
     intent = item['request'].get('guided', {})
     deleting = intent.get('action') == 'delete'
-    if item['status'] != 'approved' or item['artifact'] != ('source' if deleting else 'poster.jpg'):
+    rename = intent.get('rename')
+    if item['status'] != 'approved' or item['artifact'] != ('source' if deleting or rename else 'poster.jpg'):
         raise Invalid('Current revision is not an approved JPEG')
     destination = destination_for(item)
     approval = next((row for row in reversed(store.history(item['id']))
@@ -96,6 +101,11 @@ def approved_member(store, item):
     member = dict(id=item['id'],revision=item['revision'],binding=item['binding'],
                   approval=approval['sequence'],destination=destination,size=size,
                   sha256=item['artifact_hash'],previous=previous)
+    if rename:
+        original = rename['original']
+        if size != original['size'] or item['artifact_hash'] != original['sha256']:
+            raise Invalid('The approved rename no longer matches its published JPEG')
+        member['rename'] = rename
     from .artwork import companion_rows
     companions = companion_rows(item)
     if companions:
@@ -112,15 +122,30 @@ def approved_member(store, item):
 
 
 def member_files(member):
+    if rename := member.get('rename'):
+        original = rename['original']
+        yield from rename_files(member, original, member['destination'])
+        for row in rename['companions'].values():
+            if row['blob']:
+                previous = dict(path=row['source'], blob=row['blob'], size=row['size'], sha256=row['sha256'])
+                yield from rename_files(member, previous, row['destination'], shared=row['shared'])
+        return
     yield {**member, 'asset': 'source' if member.get('action') == 'delete' else 'poster.jpg'}
     from .artwork import COMPANIONS
     for asset, row in member.get('companions', {}).items():
         yield dict(row, id=member['id'], revision=member['revision'], asset=COMPANIONS[asset])
 
 
+def rename_files(member, original, destination, *, shared=False):
+    proof = dict(id=member['id'], revision=member['revision'], size=original['size'], sha256=original['sha256'])
+    yield dict(proof, destination=original['path'], previous=original,
+               action='delete', change='unchanged' if shared else 'remove', rename_target=destination)
+    yield dict(proof, destination=destination, previous=None, copy_from=original)
+
+
 def member_cost(member):
     changed = [file for file in member_files(member) if file.get('change') != 'unchanged']
-    return len(changed), sum(file['size'] for file in changed)
+    return len(changed), sum(file['size'] for file in changed if not file.get('rename_target'))
 
 
 def path_access(members):
@@ -243,10 +268,11 @@ def preview(store, actor, selected=None, *, client=None):
                            baseline=dict(repository=REPOSITORY, branch=BRANCH, head=head),
                            members=eligible))
     plan = batch_plan(manifest, max_files=max_files, max_bytes=max_bytes, member_cost=member_cost)
-    if any(member.get('retirement') for member in eligible):
+    if any(member.get('retirement') or member.get('rename') for member in eligible):
         batches = []
-        for retirement in (False, True):
-            group = [member for member in eligible if bool(member.get('retirement')) == retirement]
+        for change in ('artwork', 'retirement', 'rename'):
+            group = [member for member in eligible
+                     if ('rename' if member.get('rename') else 'retirement' if member.get('retirement') else 'artwork') == change]
             grouped = sealed(dict(kind=manifest['kind'], baseline=manifest['baseline'], members=group))
             batches.extend(batch_plan(grouped, max_files=max_files, max_bytes=max_bytes, member_cost=member_cost)['batches'])
         plan.pop('sha256')

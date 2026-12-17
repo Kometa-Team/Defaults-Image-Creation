@@ -246,6 +246,10 @@ and Playlist posters. Genre and Seasonal filenames follow the caption, and
 Playlist filenames use the playlist name and caption. For Franchise, Universe,
 and Studio, the PNG suggests an editable poster name that determines the
 filename. Choose a name that is available in the category.
+In Modify, **Rename published poster** uses the published JPEG, logo, and
+overlays with the new name. This request needs no upload or rendering. Studio
+preserves shared artwork and verifies the DIC catalog merge before preparing
+the Default-Images rename for GitHub review.
 For Genre, Playlist, and Franchise, choose whether to make the logo white or
 keep its original colors. The Add gallery links to existing eligible catalog
 destinations. An unmapped addition requires the Kometa definition and DIC

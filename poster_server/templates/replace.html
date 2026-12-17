@@ -11,6 +11,27 @@
     </figure>
   </section>
   <section class="panel">
+    {% if category in name_only_categories %}
+    <details class="panel" {% if rename_name %}open{% endif %}>
+      <summary>Rename published poster</summary>
+      <form method="post" action="{{ url_for('rename_poster', category=category) }}" data-replace-form>
+        <input type="hidden" name="csrf" value="{{ session.csrf }}">
+        <input type="hidden" name="selection" value="{{ selected.key }}">
+        <input type="hidden" name="published_blob" value="{{ selected.blob }}">
+        {% if previous %}
+        <input type="hidden" name="revise" value="{{ previous }}">
+        <input type="hidden" name="expected_revision" value="{{ revision }}">
+        {% endif %}
+        <label>New poster name
+          <input name="poster_name" value="{{ rename_name }}" maxlength="120" required>
+        </label>
+        <p class="small muted">Studio keeps the published image and moves it and its existing logo and overlays to the new name after approval.</p>
+        <button type="submit">Save rename request<span class="preview-spinner" aria-hidden="true" hidden></span></button>
+        <p class="small muted" data-replace-status role="status"></p>
+        <p class="notice" data-replace-error role="alert" hidden></p>
+      </form>
+    </details>
+    {% endif %}
     <h2>Updated artwork</h2>
     <form method="post" enctype="multipart/form-data" data-replace-form>
       <input type="hidden" name="csrf" value="{{ session.csrf }}">

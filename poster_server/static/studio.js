@@ -454,7 +454,8 @@ function initializeStudioPage() {
 
         function clearBusy() {
             form.removeAttribute('aria-busy');
-            for (const control of [save, reset]) control.querySelector('.preview-spinner').hidden = true;
+            save.querySelector('.preview-spinner').hidden = true;
+            if (reset) reset.querySelector('.preview-spinner').hidden = true;
             save.disabled = false;
             status.textContent = '';
         }
@@ -509,7 +510,7 @@ function initializeStudioPage() {
             clearBusy();
             error.hidden = false;
         });
-        reset.addEventListener('click', async event => {
+        reset?.addEventListener('click', async event => {
             if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
             event.preventDefault();
             if (loadingStudioPage || form.hasAttribute('aria-busy')) return;

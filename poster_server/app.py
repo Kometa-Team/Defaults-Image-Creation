@@ -171,8 +171,8 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         return response
 
     def wants_replace_json():
-        return (request.endpoint == 'new' and request.method == 'POST'
-                and request.args.get('action') == 'replace'
+        editing = request.endpoint == 'new' and request.args.get('action') == 'replace'
+        return (request.method == 'POST' and (editing or request.endpoint == 'rename_poster')
                 and request.accept_mimetypes.best == 'application/json')
 
     from .replacement import ArtworkUnavailable
@@ -372,7 +372,7 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                 confirm(store, g.user, result['plan'], request.form['confirm'])
                 return redirect(url_for('publication'))
         items = [item for item in store.list(g.user, kind='default') if item['status'] == 'approved']
-        catalog_drafts = sum(any(member.get('retirement') for member in batch['members'])
+        catalog_drafts = sum(any(member.get('retirement') or member.get('rename') for member in batch['members'])
                              for batch in result['plan']['batches']) if result else 0
         return render_template('publication.html', items=items, result=result, catalog_drafts=catalog_drafts,
                                receipts=receipts(store), publish_enabled=publish_enabled)
@@ -693,6 +693,78 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             return jsonify(location=location), 201
         return redirect(location)
 
+    @app.post('/rename/<category>')
+    def rename_poster(category):
+        if not authority or category not in NAME_ONLY_CATEGORIES:
+            abort(404)
+        from . import guided
+        from .artwork import paths
+        from .catalog_rename import installed_records, plan
+        from .replacement import companion_image, current_artwork
+
+        selection = request.form.get('selection', '')
+        target = guided.catalog_targets(category).get(selection)
+        if not target or request.files:
+            raise Invalid('Choose a published poster and enter its new name.')
+        _, source = target
+        name = request.form.get('poster_name', '')
+        destination = guided.named_poster_path(category, name, None, source)
+        previous = request.form.get('revise')
+        expected_revision = request.form.get('expected_revision', type=int)
+        if previous:
+            item = accessible(previous)
+            if item['owner'] != g.user['id']:
+                abort(403)
+            if item['request']['template'] != selection or item['revision'] != expected_revision:
+                raise Invalid('The submission changed. Reopen the current revision to rename the poster.')
+        require_unmapped_destination(guided, category, destination)
+        catalog = plan(source, destination)
+        records = installed_records()
+        record = next(row for row in records if row['id'] == catalog['id'])
+        current = current_artwork([source, destination])
+        if current[destination] is not None:
+            raise Invalid('The new filename already exists. Choose a different poster name.')
+        if not current[source] or current[source][0]['blob'] != request.form.get('published_blob'):
+            raise Invalid('The published artwork changed. Reopen it in Modify.')
+        original, raw = current[source]
+        logo_stem, shared = guided.mapped_logo(category, selection)
+        old_paths, new_paths = paths(source, logo_stem=logo_stem), paths(destination)
+        companions = {}
+        for kind, old in old_paths.items():
+            after = new_paths[kind]
+            if old != after:
+                companions[kind] = dict(source=old, destination=after, shared=shared)
+
+        observed = rename_companions(companions)
+        for kind, row in companions.items():
+            blob = observed.get(kind)
+            row['blob'] = blob
+            if blob:
+                data = companion_image(blob, row['source'])
+                row.update(size=len(data), sha256=hashlib.sha256(data).hexdigest())
+        intent = dict(action='replace', category=category, destination=destination, previous=None, proposed=False,
+                      background='',
+                      rename=dict(original=original, catalog=catalog, catalog_logo=record['composer']['logo'],
+                                  companions=companions))
+        identity = store.create_rename(g.user, selection, intent, raw, previous, expected_revision=expected_revision)
+        location = url_for('detail', identity=identity)
+        if wants_replace_json():
+            return jsonify(location=location), 201
+        return redirect(location)
+
+    def rename_companions(companions):
+        from .replacement import companion_blobs
+
+        old = {kind: row['source'] for kind, row in companions.items()}
+        new = {'new-' + kind: row['destination'] for kind, row in companions.items()}
+        if not old:
+            return {}
+        observed = companion_blobs(old | new)
+        for kind, path in new.items():
+            if observed.pop(kind):
+                raise Invalid(f'{path} already exists. Choose a different poster name.')
+        return observed
+
     def require_unmapped_destination(guided, category, destination):
         from .publication_plan import collision_key
         if any(collision_key(mapped) == collision_key(destination)
@@ -754,7 +826,9 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                 filename_action = prior_request['guided'].get('filename_action', '')
                 if filename_action == 'new':
                     new_filename = prior_request['guided']['destination'].rsplit('/', 1)[1]
+            rename = prior_request['guided'].get('rename') if correcting and not reset else None
             return render_template('replace.html', category=category, policy=guided.CATEGORIES[category],
+                                   rename_name=Path(prior_request['guided']['destination']).stem if rename else '',
                                    previous=previous, query=query, page=requested_page, page_size=page_size,
                                    selected=selected, color=color, logo_color=logo_color,
                                    caption=caption, captions=tuple(dict.fromkeys((*guided.PLAYLIST_CAPTIONS, original_caption))),
@@ -974,6 +1048,15 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         if not intent:
             return observed
         previous = intent['previous']
+        if rename := intent.get('rename'):
+            from .catalog_rename import plan
+
+            original = rename['original']
+            if (plan(original['path'], path) != rename['catalog']
+                    or not same_image(original, current(original['path']))
+                    or rename_companions(rename['companions']) != {
+                        kind: row['blob'] for kind, row in rename['companions'].items()}):
+                raise Invalid('The catalog or published artwork changed. Create a fresh rename request.')
         if (previous is None and observed is not None) or (previous and not same_image(previous,observed)):
             raise Invalid('The canonical destination changed. Create and submit a fresh revision.')
         if 'companions' in intent:

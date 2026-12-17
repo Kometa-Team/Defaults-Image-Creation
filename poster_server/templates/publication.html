@@ -26,13 +26,16 @@
 {% if result %}
 <section class="panel">
   <h2>{{ result.plan.batches|length }} planned GitHub pull requests</h2>
-  {% if catalog_drafts %}<p>Up to {{ catalog_drafts }} additional DIC {{ 'draft' if catalog_drafts == 1 else 'drafts' }} for catalog retirement. Studio verifies those merges before drafting the corresponding artwork removals.</p>{% endif %}
+  {% if catalog_drafts %}<p>Up to {{ catalog_drafts }} additional DIC {{ 'draft' if catalog_drafts == 1 else 'drafts' }} for catalog changes. Studio verifies those merges before drafting the corresponding artwork changes.</p>{% endif %}
   {% for batch in result.plan.batches %}
     <h3>{{ batch.members|length }} posters ? {{ (batch.bytes / 1048576)|round(1) }} MiB</h3>
     <ul>
       {% for member in batch.members %}
       <li><a href="{{ url_for('detail',identity=member.id,revision=member.revision) }}">{{ member.destination }}</a>
         {% if member.retirement %}<p>Retire <code>{{ member.retirement.id }}</code> in DIC, then remove the JPEG.</p>{% endif %}
+        {% if member.rename %}
+        <p>Rename <code>{{ member.rename.original.path }}</code> and its existing logo and overlays.</p>
+        {% endif %}
         {% if member.companions %}
         <ul>
           <li>{{ member.destination }} · {{ (member.change if member.change else ('replace' if member.previous else 'add'))|capitalize }}</li>

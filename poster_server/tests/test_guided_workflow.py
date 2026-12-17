@@ -1525,6 +1525,131 @@ class CatalogGitHubFixture(GitHubFixture):
             self.pull['base'].update(ref=catalog.BRANCH, repo={'full_name': catalog.REPOSITORY})
 
 
+@pytest.mark.parametrize(('category', 'source'), [
+    ('franchise', 'franchise/Reacher.jpg'),
+    ('universe', 'universe/avp.jpg'),
+    ('studio', 'studio/101 Studios.jpg'),
+])
+def test_modify_can_save_and_correct_a_rename_without_upload(studio, category, source):
+    poster = image_bytes('JPEG', 'green')
+    studio.remote.put(source, poster)
+    selection = next(key for key, (_, path) in guided.catalog_targets(category).items() if path == source)
+    page_url = '/posters/new?' + urlencode(dict(action='replace', category=category, poster=selection))
+    page = studio.author.get(page_url, base_url=ORIGIN)
+    assert b'Rename published poster' in page.data
+    payload = dict(csrf=field(page, 'csrf'), selection=selection, published_blob=field(page, 'published_blob'),
+                   poster_name='Renamed Poster')
+    url = f'/posters/rename/{category}'
+    occupied = f'{category}/Renamed Poster.jpg'
+    studio.remote.put(occupied, poster)
+    blocked = studio.author.post(url, base_url=ORIGIN, data=payload, headers={'Accept': 'application/json'})
+    assert blocked.status_code == 409 and 'already exists' in blocked.json['error']
+    del studio.remote.default_files[occupied]
+
+    saved = studio.author.post(url, base_url=ORIGIN, data=payload)
+    assert saved.status_code == 302, saved.text
+    identity = saved.location.rsplit('/', 1)[1]
+    item = studio.store.inspect(identity)
+    assert item['status'] == 'preview'
+    assert studio.author.get(saved.location + '/1/poster', base_url=ORIGIN).data == poster
+    assert item['request']['guided']['destination'] == occupied
+
+    corrected = studio.author.get('/posters/new?' + urlencode(dict(revise=identity)),
+                                  base_url=ORIGIN, follow_redirects=True)
+    assert field(corrected, 'poster_name') == 'Renamed Poster'
+    edit = studio.author.post(url, base_url=ORIGIN, data=dict(
+        payload, revise=identity, expected_revision=field(corrected, 'expected_revision'), poster_name='Corrected Name'))
+    assert edit.status_code == 302 and edit.location == saved.location
+    revised = studio.store.item(identity)
+    assert revised['request']['guided']['destination'] == f'{category}/Corrected Name.jpg'
+    assert revised['source_hash'] == item['source_hash']
+
+
+def test_rename_merges_catalog_then_reuses_exact_published_blobs(studio, monkeypatch):
+    from create_defaults.bulk.retirement import LEDGER_PATH
+    from poster_server import catalog_retirement as catalog
+    from test_publisher import BASE, HEAD
+
+    source, destination = 'franchise/Reacher.jpg', 'franchise/New Reacher.jpg'
+    old = companion_paths(source)
+    new = companion_paths(destination)
+    studio.remote.put(source, image_bytes('JPEG', 'green'))
+    for kind, path in old.items():
+        studio.remote.put(path, logo(padding=len(kind))[0].getvalue())
+    original = dict(studio.remote.default_files)
+
+    selection = next(key for key, (_, path) in guided.catalog_targets('franchise').items() if path == source)
+    page_url = '/posters/new?' + urlencode(dict(action='replace', category='franchise', poster=selection))
+    page = studio.author.get(page_url, base_url=ORIGIN)
+    saved = studio.author.post('/posters/rename/franchise', base_url=ORIGIN, data=dict(
+        csrf=field(page, 'csrf'), selection=selection, published_blob=field(page, 'published_blob'), poster_name='New Reacher'))
+    assert saved.status_code == 302, saved.text
+    identity = studio.submit(saved.location)
+    studio.remote.put(old['logo'], logo(padding=100)[0].getvalue())
+    stale = studio.reviewer.get(saved.location + '/destination', base_url=ORIGIN)
+    assert stale.status_code == 409 and b'published artwork changed' in stale.data
+    studio.remote.default_files[old['logo']] = original[old['logo']]
+    approval = studio.reviewer.get(saved.location + '/destination', base_url=ORIGIN)
+    assert b'Approve rename' in approval.data
+    assert studio.decision(saved.location, page=approval).status_code == 302
+    studio.confirm(studio.plan(identity))
+
+    dic = CatalogGitHubFixture()
+    for file in guided.CATALOG.glob('*.yml'):
+        dic.put(catalog.PREFIX + file.name, file.read_bytes())
+    dic.put(catalog.LEDGER, LEDGER_PATH.read_bytes())
+    path = 'logos_franchise/Reacher.png'
+    dic.put('create_defaults/' + path, (guided.CATALOG.parents[1] / path).read_bytes())
+
+    assert run_once(studio.store, studio.remote, dic)
+    assert (dic.pr_writes, studio.remote.pr_writes) == (1, 0)
+    studio.due()
+    studio.store = Store(studio.store.root)
+    assert run_once(studio.store, studio.remote, dic)
+    assert receipts(studio.store)[0]['catalog_pr'] == 3
+    changed = catalog.PREFIX + 'franchise.yml'
+    assert b'en: "franchise/New Reacher.jpg"' in dic.blobs[dic.files[changed]]
+    assert dic.files['create_defaults/logos_franchise/New Reacher.png'] == dic.default_files['create_defaults/' + path]
+    dic.default_files.update(dic.files)
+    original_definition = next(row for row in catalog.installed_records() if row['id'] == selection)
+    records = guided.catalog_records(lambda name: dic.blobs[dic.default_files[catalog.PREFIX + name]])
+    renamed_definition = next(row for row in records if row['id'] == selection)
+    assert renamed_definition['composer']['base_color'] == original_definition['composer']['base_color']
+    assert renamed_definition['output']['remote_paths'] == {'en': destination}
+    guided.Definition.create(renamed_definition)
+
+    dic.default = MERGE
+    dic.pull.update(state='closed', merged=True, merged_at='2026-12-16T12:00:00Z', merge_commit_sha=MERGE)
+
+    moves = {destination: source, **{new[kind]: old[kind] for kind in old}}
+    original_request = studio.remote.request
+
+    def report_git_renames(action, value=None, **options):
+        result = original_request(action, value, **options)
+        if action not in ('files', 'compare') or (action == 'compare' and value != BASE + '...' + HEAD):
+            return result
+        entries = result['files'] if action == 'compare' else result
+        by_path = {row['filename']: row for row in entries}
+        renamed = [dict(by_path[after], status='renamed', previous_filename=before)
+                   for after, before in moves.items()]
+        return dict(result, files=renamed) if action == 'compare' else renamed
+
+    monkeypatch.setattr(studio.remote, 'request', report_git_renames)
+    studio.due()
+    assert run_once(studio.store, studio.remote, dic)
+    assert studio.remote.pr_writes == 1
+    assert studio.remote.files == ({after: original[before] for after, before in moves.items()}
+                                   | {before: None for before in moves.values()})
+
+    studio.remote.default_files = {after: original[before] for after, before in moves.items()}
+    studio.remote.default = MERGE
+    studio.remote.pull.update(state='closed', merged=True, merged_at='2026-12-16T12:00:00Z', merge_commit_sha=MERGE)
+    studio.due()
+    assert run_once(studio.store, studio.remote, dic)
+    receipt, = receipts(studio.store)
+    assert (receipt['state'], receipt['catalog_pr'], receipt['pr']) == ('published', 3, 3)
+
+
 def test_catalog_retirement_and_artwork_remove_in_order_with_restart(studio, tmp_path):
     from create_defaults.bulk.catalog import load_catalog
     from create_defaults.bulk.retirement import LEDGER_PATH, parse_retirements
