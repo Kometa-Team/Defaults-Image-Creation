@@ -9,6 +9,7 @@
 </p>
 {% endif %}
 {% if dependency %}<p class="notice">{{ dependency }}</p>{% endif %}
+{% include '_deletion_retirement.html' %}
 {% if intent.reference %}
 <p class="notice">Separate poster at <code>{{ intent.destination }}</code>. The published <code>{{ intent.reference.path }}</code> stays in place.</p>
 {% elif intent.filename_action == 'keep' %}

@@ -657,28 +657,39 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             keys.add(key)
             selection[path] = blob
 
-        if step == 'review':
+        def review_page(error=None, shared='', individual=()):
             inventory = {item['path']: item for item in guided.published_inventory(category)}
-            if any(path not in inventory or inventory[path]['blob'] != blob for path, blob in selection.items()):
-                raise Invalid('The gallery has changed. Select the current artwork again.')
-            rows = [dict(inventory[path], dependency=guided.deletion_dependency(path)) for path in selection]
+            rows = []
+            for index, (path, blob) in enumerate(selection.items()):
+                item = inventory.get(path)
+                if not item or item['blob'] != blob:
+                    raise Invalid('The gallery has changed. Go back and select the current artwork again.')
+                rows.append(dict(item, retirement=guided.deletion_blocker(path),
+                                 reason=individual[index] if individual else ''))
             return render_template('delete_selection.html', category=category, rows=rows, back_url=back_url,
-                                   submit_url=url_for('deletion_selection', category=category, **gallery_options))
+                                   error=error, shared=shared,
+                                   submit_url=url_for('deletion_selection', category=category, **gallery_options)), 409 if error else 200
 
+        if step == 'review':
+            return review_page()
         fields = {'csrf', 'step', 'target', 'reason', *(f'reason_{i}' for i in range(len(values)))}
         if set(request.form) - fields or any(len(request.form.getlist(key)) != 1 for key in request.form if key != 'target'):
             raise Invalid('Enter one reason for each poster or a shared reason.')
         shared = request.form.get('reason', '').strip()
-        reasons = [request.form.get(f'reason_{i}', '').strip() or shared for i in range(len(values))]
+        individual = [request.form.get(f'reason_{i}', '').strip() for i in range(len(values))]
+        reasons = [reason or shared for reason in individual]
         if len(shared) > 1000 or any(not 1 <= len(reason) <= 1000 for reason in reasons):
-            raise Invalid('Enter a deletion reason of up to 1000 characters for every poster.')
-        artwork = current_artwork(list(selection), expected=selection, max_bytes=48 * 1024**2)
-        targets = []
-        for path, reason in zip(selection, reasons, strict=True):
-            observed, raw = artwork[path]
-            targets.append((dict(action='delete', category=category, destination=path,
-                                 previous=observed, proposed=False, reason=reason), raw))
-        created = store.submit_deletions(g.user, targets)
+            return review_page('Enter a removal reason for every poster. You can use one shared reason.', shared, individual)
+        try:
+            artwork = current_artwork(list(selection), expected=selection, max_bytes=48 * 1024**2)
+            targets = []
+            for path, reason in zip(selection, reasons, strict=True):
+                observed, raw = artwork[path]
+                targets.append((dict(action='delete', category=category, destination=path,
+                                     previous=observed, proposed=False, reason=reason), raw))
+            created = store.submit_deletions(g.user, targets)
+        except Invalid as error:
+            return review_page(str(error), shared, individual)
         return render_template('delete_selection.html', category=category, back_url=back_url,
                                submitted=list(zip(created, selection, strict=True))), 201
 
@@ -717,20 +728,18 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
     def detail(identity):
         number = request.args.get('revision',type=int)
         item = accessible(identity,number)
-        from .guided import DEFINITION_REQUIRED, deletion_dependency
+        from .guided import DEFINITION_REQUIRED, deletion_blocker
         intent = item['request'].get('guided', {})
-        dependency = None
-        if intent.get('proposed'):
-            dependency = DEFINITION_REQUIRED
-        elif intent.get('action') == 'delete':
-            dependency = deletion_dependency(intent['destination'])
         receipt = store.publication_receipt(identity,item['revision'])
+        retirement = (deletion_blocker(intent['destination']) if intent.get('action') == 'delete'
+                      and (not receipt or receipt['state'] != 'published') else None)
+        dependency = DEFINITION_REQUIRED if intent.get('proposed') else None
         issue = caption_issue(item['request']) if not receipt or receipt['state'] != 'published' else None
         from .artwork import companion_rows, poster_change
         companions = companion_rows(item) if item['status'] != 'stale' else {}
         return render_template('detail.html',item=item,history=store.history(identity), intent=intent,
                                companions=companions, poster_change=poster_change(item),
-                               dependency=dependency, receipt=receipt, translation_issue=issue, weblate=WEBLATE)
+                               dependency=dependency, retirement=retirement, receipt=receipt, translation_issue=issue, weblate=WEBLATE)
 
     def caption_issue(submission):
         try:
@@ -779,13 +788,13 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         signer = URLSafeTimedSerializer(store.secret, salt='poster-studio-destination')
         target = signer.dumps(dict(id=identity,revision=item['revision'],binding=item['binding'],previous=previous))
         intent = item['request'].get('guided', {})
-        from .guided import DEFINITION_REQUIRED, deletion_dependency
-        dependency = (DEFINITION_REQUIRED if intent.get('proposed') else
-                      deletion_dependency(path) if intent.get('action') == 'delete' else None)
+        from .guided import DEFINITION_REQUIRED, deletion_blocker
+        dependency = DEFINITION_REQUIRED if intent.get('proposed') else None
+        retirement = deletion_blocker(path) if intent.get('action') == 'delete' else None
         from .artwork import companion_rows, poster_change
         return render_template('destination.html',item=item,path=path,previous=previous,target=target,
                                companions=companion_rows(item), poster_change=poster_change(item),
-                               intent=intent,dependency=dependency)
+                               intent=intent,dependency=dependency,retirement=retirement)
 
     def target_for_review(item, path):
         from .replacement import current, same_image

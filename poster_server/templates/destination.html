@@ -4,6 +4,7 @@
 <p><code>{{ path }}</code></p>
 {% if intent.reason %}<p>Deletion reason: {{ intent.reason }}</p>{% endif %}
 {% if dependency %}<p class="notice">{{ dependency }}</p>{% endif %}
+{% include '_deletion_retirement.html' %}
 <div class="{{ 'poster-comparison' if previous and intent.action != 'delete' else 'split' }}">
 {% if previous %}
   <section class="panel preview">

@@ -294,12 +294,28 @@ def artwork_references():
     return references
 
 
-def deletion_dependency(path):
+def deletion_blocker(path):
     try:
         references = artwork_references().get(collision_key(path), ())
     except (BulkError, OSError, TypeError, ValueError, KeyError, yaml.YAMLError, RecursionError):
-        return 'DIC catalog and generator references could not be verified. Publication is blocked.'
+        return dict(unavailable=True)
     if references:
-        names = ', '.join(sorted(references))
-        return f'DIC still references and can recreate this artwork through {names}. Resolve the dependency before publishing the deletion.'
+        catalog = 'https://github.com/Kometa-Team/Defaults-Image-Creation/blob/main/create_defaults/bulk/catalog/'
+        categories = {category.lower() for category in DIC_CATEGORIES if category != 'Overlays'}
+        entries = []
+        for label in sorted(references):
+            category = label.rsplit(' ', 1)[-1].split('.', 1)[0]
+            url = catalog + category + '.yml' if category in categories else catalog.replace('/blob/', '/tree/')
+            entries.append(dict(label=label, url=url))
+        return dict(references=entries)
     return None
+
+
+def deletion_dependency(path):
+    blocker = deletion_blocker(path)
+    if not blocker:
+        return None
+    if blocker.get('unavailable'):
+        return 'DIC catalog and generator references could not be verified. Publication is blocked.'
+    names = ', '.join(entry['label'] for entry in blocker['references'])
+    return f'Catalog change required before publishing this deletion. Remove the reference from DIC and update Studio. References: {names}'
