@@ -3,9 +3,6 @@
 {% block content %}
 <a class="back" href="{{ url_for('new', action=action, category=category) }}">Back to {{ policy.name }} posters</a>
 <h1>{% if proposing %}Add {{ 'a language' if language_pair else (('an ' if policy.name[0] | lower in 'aeiou' else 'a ') ~ (policy.name | lower)) }} poster pair{% else %}{{ 'Modify' if action == 'replace' or correcting else 'Add' }} {{ title }}{% endif %}</h1>
-{% if proposing and not previous and not base %}
-<p><a href="{{ url_for('new', action='add', category=category, catalog=1) }}">Add artwork to an existing catalog entry</a></p>
-{% endif %}
 {% include '_add_layouts.html' %}
 {% if action == 'add' and not (variants.color.published or variants.white.published or references) %}
   {% with example_layout=key %}{% include '_category_criteria.html' %}{% endwith %}
@@ -40,7 +37,20 @@
   </label>
   {% endif %}
   {% if proposing %}
-  {% include '_new_category_fields.html' %}
+    {% if language_pair %}
+    <label>Language
+      <select name="poster_name" required>
+        <option value="">Choose a language</option>
+        {% for code, name in language_choices %}
+        <option value="{{ code }}"{% if code == poster_name %} selected{% endif %}>{{ name }} ({{ code }})</option>
+        {% endfor %}
+      </select>
+    </label>
+    <p class="small muted">Studio supplies the English name. Existing language pairs are available under Modify.</p>
+    {% if not language_choices %}<p class="notice">All supported language codes already have poster pairs or pending submissions.</p>{% endif %}
+    {% else %}
+    {% include '_new_category_fields.html' %}
+    {% endif %}
   {% endif %}
   {% if variants.white.kind == 'logo' %}
   <label>Separate White logo (optional transparent PNG)<input type="file" name="white_source" accept="image/png">
@@ -58,7 +68,7 @@
   </div>
   {% endif %}
   <div class="actions">
-    <button>Save and preview both<span class="preview-spinner" aria-hidden="true" hidden></span></button>
+    <button{% if language_pair and proposing and not language_choices %} disabled{% endif %}>Save and preview both<span class="preview-spinner" aria-hidden="true" hidden></span></button>
     {% if correcting and action == 'replace' %}
     <a class="button quiet" data-replace-reset href="{{ url_for('new', revise=previous, action=action, category=category, poster=variants.color.key, reset=1) }}">Reset to published artwork<span class="preview-spinner" aria-hidden="true" hidden></span></a>
     {% endif %}

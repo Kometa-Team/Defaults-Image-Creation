@@ -121,6 +121,12 @@ def editor(store, *, action, category, key, previous, prior_item, base, proposin
     variants = variants_for(category, keys, saved, proposing, base, store, previous)
     caption_field = category_add.caption_field_for(category, poster_categories.catalog(category)[0][keys['color']])
     language_pair = category in LANGUAGE_PAIRS
+    if language_pair and proposing:
+        from . import language_codes
+
+        language_choices = language_codes.available(store, previous)
+    else:
+        language_choices = []
     inventory = guided.category_snapshot(category)[1] if not proposing or base else {}
     if language_pair and (not proposing or base):
         inventory = {**inventory, **guided.category_snapshot(pair_category(category, 'white'))[1]}
@@ -144,7 +150,7 @@ def editor(store, *, action, category, key, previous, prior_item, base, proposin
                       for branch in variants} if base else {}
         return render_template('variant_editor.html', category=category, policy=guided.CATEGORIES[category],
                                action=action, previous=previous, variants=variants, proposing=proposing, base=base,
-                               references=references, key=keys['color'], language_pair=language_pair, pair_labels=pair_labels(category),
+                               references=references, key=keys['color'], language_pair=language_pair, pair_labels=pair_labels(category), language_choices=language_choices,
                                title=variants['color']['title'], correcting=same and not resetting, suffix=suffix,
                                identity_field=category_add.IDENTITY_FIELDS.get(category),
                                caption_field=caption_field,
@@ -175,6 +181,14 @@ def editor(store, *, action, category, key, previous, prior_item, base, proposin
         raise Invalid('This catalog pair uses text instead of a logo.')
     if proposing:
         caption_input = request.form.get('caption', '')
+        if language_pair:
+            code = request.form.get('poster_name', '').strip().lower()
+            caption_name = language_codes.name_for(code)
+            if code not in dict(language_choices):
+                raise Invalid(f'{caption_name} ({code}) already has a catalog entry or another Studio submission. Choose an available language.')
+            if caption_input and caption_input.strip().casefold() != caption_name.casefold():
+                raise Invalid('The English language name must match the selected ISO 639 code.')
+            caption_input = caption_name
         title, color_path = category_add.destination(category, variants['color']['path'],
                                                          request.form.get('poster_name', ''), caption_input,
                                                          request.files.get('source'))
@@ -183,6 +197,8 @@ def editor(store, *, action, category, key, previous, prior_item, base, proposin
             row['path'] = source_path(color_path, branch)
             row['title'] = title
             row['new_caption'], row['caption_settings'] = category_add.caption_for(row['category'], row['key'], caption_input, title)
+            if language_pair:
+                row['caption_settings']['iso_language_code'] = title
             category_add.require_available(row['category'], row['path'])
     observed = current_artwork([row['path'] for row in variants.values()])
     all_paths = {}

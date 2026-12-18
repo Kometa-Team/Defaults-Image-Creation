@@ -293,7 +293,7 @@ def test_publication_keeps_both_posters_in_one_catalog_and_artwork_draft(studio,
     if category == 'network':
         data.update(white_background=field(page, 'white_background'), poster_name='Paired Channel', source=logo())
     else:
-        data.update(poster_name='qac', caption='English')
+        data.update(poster_name='chr')
     response = studio.author.post(url, base_url=ORIGIN, data=data)
     assert response.status_code == 302, response.text
     identity = studio.submit(response.location, render=True)
@@ -303,10 +303,12 @@ def test_publication_keeps_both_posters_in_one_catalog_and_artwork_draft(studio,
     if category == 'network':
         assert {'network/color/Paired Channel.jpg', 'network/white/Paired Channel.jpg'} <= artwork_paths
     else:
-        assert artwork_paths == {'audio_language/qac.jpg', 'subtitle_language/qac.jpg'}
+        assert artwork_paths == {'audio_language/chr.jpg', 'subtitle_language/chr.jpg'}
         primary, partner = approved['catalog_add'], approved[WHITE]['catalog_add']
         assert primary['composer']['base_color'] == partner['composer']['base_color']
         assert partner['color_assignment']['parent'] == primary['id']
+        assert primary['caption']['text'] == 'CHEROKEE AUDIO'
+        assert partner['caption']['text'] == 'CHEROKEE SUBTITLES'
         detail = studio.author.get(response.location, base_url=ORIGIN)
         assert b'Audio Language poster preview' in detail.data and b'Subtitle Language poster preview' in detail.data
         assert response.location.encode() in studio.author.get('/posters/?category=subtitlelanguage', base_url=ORIGIN).data
@@ -344,7 +346,7 @@ def test_publication_keeps_both_posters_in_one_catalog_and_artwork_draft(studio,
 
 @pytest.mark.parametrize(('category', 'name', 'caption', 'path'), [
     ('aspect', '2.55', '', 'aspect/2.55.jpg'),
-    ('audiolanguage', 'qaa', 'English', 'audio_language/qaa.jpg'),
+    ('audiolanguage', 'ace', '', 'audio_language/ace.jpg'),
     ('awards', '2085', '', 'award/pca/2085.jpg'),
     ('based', 'Novel', 'Based on a Novel', 'based/Novel.jpg'),
     ('chart', 'A Custom Chart', '', 'chart/color/A Custom Chart.jpg'),
@@ -355,7 +357,7 @@ def test_publication_keeps_both_posters_in_one_catalog_and_artwork_draft(studio,
     ('resolution', '2160p-hdr', '', 'resolution/2160p-hdr.jpg'),
     ('separators', '', 'Independent Releases', 'separators/amethyst/Independent Releases.jpg'),
     ('streaming', 'New Service', '', 'streaming/color/New Service.jpg'),
-    ('subtitlelanguage', 'qab', 'English', 'subtitle_language/qab.jpg'),
+    ('subtitlelanguage', 'ceb', '', 'subtitle_language/ceb.jpg'),
     ('videoformat', 'web-pro', '', 'video_format/web-pro.jpg'),
     ('year', '2060', '', 'year/2060.jpg'),
 ])
@@ -372,6 +374,7 @@ def test_add_browser_save_creates_new_destination_with_a_full_catalog(studio, ca
     page = studio.author.get(url, base_url=ORIGIN, follow_redirects=True)
     assert page.status_code == 200, page.text
     assert b'Find a catalog poster' not in page.data
+    assert b'Add artwork to an existing catalog entry' not in page.data
     if starting == 'fresh':
         assert (guided.CATEGORIES[category]['name'] + ' criteria').encode() in page.data
         assert f'/posters/examples/{category}.jpg'.encode() in page.data
@@ -400,15 +403,14 @@ def test_add_browser_save_creates_new_destination_with_a_full_catalog(studio, ca
         assert item['request'][WHITE]['guided']['destination'] == source_path(path, 'white')
     if category in LANGUAGE_PAIRS:
         primary, partner = item['request'], item['request'][WHITE]
-        expected = ('ENGLISH AUDIO', 'ENGLISH SUBTITLES')
-        if category == 'subtitlelanguage':
-            expected = tuple(reversed(expected))
+        from poster_server.language_codes import english_caption, name_for
+        expected = (english_caption(name, category), english_caption(name, partner['guided']['category']))
         assert (primary['caption'], partner['caption']) == expected
+        assert primary['guided']['caption_input'] == partner['guided']['caption_input'] == name_for(name)
         assert primary['guided']['background'] == partner['guided']['background']
         assert 'white_background' not in data
         assert primary['guided']['background'] not in guided.catalog_backgrounds()
-        assert primary['guided']['catalog_caption']['template_key'] == (
-            'collections.audio_language.name' if category == 'audiolanguage' else 'collections.subtitle_language.name')
+        assert primary['guided']['iso_language_code'] == partner['guided']['iso_language_code'] == name
     if category == 'separators':
         assert item['request']['guided']['background'] == guided.catalog_backgrounds_by_path(category)[
             'separators/amethyst/collectionless.jpg']
@@ -552,13 +554,47 @@ def test_language_pair_rejects_mismatched_background_and_duplicate_from_other_ca
                                  base_url=ORIGIN, follow_redirects=True)
         assert page.status_code == 200, page.text
         data = {'csrf': field(page, 'csrf'), 'background': field(page, 'background'),
-                'poster_name': 'qax', 'caption': 'English'}
+                'poster_name': 'sco'}
         data.update(overrides)
         return studio.author.post(page.request.path + '?' + page.request.query_string.decode(),
                                   base_url=ORIGIN, headers={'Accept': 'application/json'}, data=data)
 
+    wrong_name = create('audiolanguage', caption='English')
+    assert wrong_name.status_code == 409 and 'must match' in wrong_name.json['error']
+    existing = create('audiolanguage', poster_name='en')
+    assert existing.status_code == 409 and 'already has a catalog entry' in existing.json['error']
+    invalid = create('audiolanguage', poster_name='qaa')
+    assert invalid.status_code == 409 and 'recognized ISO 639' in invalid.json['error']
     mismatch = create('audiolanguage', white_background='#123456')
     assert mismatch.status_code == 409 and 'same background' in mismatch.json['error']
-    assert create('audiolanguage').status_code == 201
+    created = create('audiolanguage')
+    assert created.status_code == 201
+    page = studio.author.get('/posters/new?action=add&category=subtitlelanguage&propose=1',
+                             base_url=ORIGIN, follow_redirects=True)
+    assert b'value="sco"' not in page.data
+    identity = created.json['location'].rsplit('/', 1)[1]
+    page = studio.author.get('/posters/new?revise=' + identity, base_url=ORIGIN, follow_redirects=True)
+    assert b'value="sco" selected' in page.data
     duplicate = create('subtitlelanguage')
     assert duplicate.status_code == 409 and 'another Studio submission' in duplicate.json['error']
+
+
+def test_iso_language_registry_and_available_dropdown(studio):
+    from pathlib import PurePosixPath
+    from poster_server import language_codes
+
+    codes = language_codes.names()
+    for category in LANGUAGE_PAIRS:
+        catalog_codes = {PurePosixPath(path).stem for _, path in guided.catalog_targets(category).values()}
+        assert catalog_codes - codes.keys() == {'other'}
+        assert {code for code in codes if len(code) == 2} <= catalog_codes
+    page = studio.author.get('/posters/new?action=add&category=language', base_url=ORIGIN, follow_redirects=True)
+    assert page.status_code == 200
+    page = studio.author.get('/posters/new?action=add&category=audiolanguage&propose=1',
+                             base_url=ORIGIN, follow_redirects=True)
+    assert page.status_code == 200
+    assert b'<select name="poster_name" required>' in page.data
+    assert b'Cherokee (chr)' in page.data
+    assert b'name="caption"' not in page.data
+    for code in ('en', 'eng', 'fil', 'other', 'qaa', 'und'):
+        assert f'value="{code}"'.encode() not in page.data

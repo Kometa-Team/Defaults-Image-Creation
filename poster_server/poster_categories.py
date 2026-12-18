@@ -31,7 +31,7 @@ CRITERIA = {
         'Use a transparent PNG ratio icon. White logos are standard. Studio can retain original colors for review.'
     ),
     'audiolanguage': (
-        'Enter the language code and English language name. Studio creates matching Audio Language and Subtitle Language posters with the same background color and their respective text captions.'
+        'Choose an available ISO 639 language. Studio supplies its English name. Studio creates matching Audio Language and Subtitle Language posters with the same background color and their respective text captions.'
     ),
     'awards': (
         'Choose the award and variant layout, then enter its year or variant code. '
@@ -74,7 +74,7 @@ CRITERIA = {
         'Choose Base, Movies, Originals or Shows. Studio creates the required Color and White pair and applicable overlays.'
     ),
     'subtitlelanguage': (
-        'Enter the language code and English language name. Studio creates matching Subtitle Language and Audio Language posters with the same background color and their respective text captions.'
+        'Choose an available ISO 639 language. Studio supplies its English name. Studio creates matching Subtitle Language and Audio Language posters with the same background color and their respective text captions.'
     ),
     'videoformat': (
         'Enter the video format code for the filename and use its transparent PNG logo. '

@@ -135,6 +135,19 @@ def validate_caption(request):
         if caption == PurePosixPath(intent['destination']).stem and valid_new_code(intent['category'], caption):
             return
         raise Invalid('The caption must match the year in the catalog filename.')
+    if code := intent.get('iso_language_code'):
+        from pathlib import PurePosixPath
+        from .language_codes import LANGUAGE_CATEGORIES, english_caption, name_for
+
+        category = intent.get('category')
+        if (not intent.get('catalog_editor') or not intent.get('proposed') or category not in LANGUAGE_CATEGORIES
+                or PurePosixPath(intent['destination']).stem != code
+                or intent.get('caption_input') != name_for(code)
+                or caption != english_caption(code, category)):
+            raise Invalid('The language caption must match the selected ISO 639 code.')
+        # A recognized ISO English name is authoritative for an English
+        # addition. Known bundled translation keys remain attached when present.
+        return
     uppercase = caption.strip().upper()
     normalized = unicodedata.normalize('NFC', intent.get('caption_input', caption).strip().upper())
     if 'TRANSLATION NOT FOUND' in normalized or '<<' in normalized or '>>' in normalized:

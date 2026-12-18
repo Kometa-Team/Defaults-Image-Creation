@@ -388,6 +388,23 @@ class Store:
         with self.db() as db:
             return self._draft_backgrounds(db, identity)
 
+    @staticmethod
+    def _pending_destinations(db, identity):
+        rows = db.execute("""SELECT json_extract(r.request,'$.guided.destination') AS destination,
+                           json_extract(r.request,'$.white_variant.guided.destination') AS white_destination
+                    FROM submissions s JOIN revisions r ON r.id=s.id AND r.revision=s.revision
+                    WHERE s.id<>? AND r.status NOT IN ('withdrawn','rejected','superseded')
+                    AND (json_extract(r.request,'$.guided.action')='add'
+                        OR json_type(r.request,'$.guided.rename') IS NOT NULL)
+                    AND NOT EXISTS (SELECT 1 FROM poster_batch_members m
+                        WHERE m.submission=s.id AND m.revision=r.revision AND m.state='published')
+                    """, (identity or '',))
+        return {path for row in rows for path in row if path}
+
+    def pending_destinations(self, identity=None):
+        with self.db() as db:
+            return self._pending_destinations(db, identity)
+
     def _save_revision(self, user, request, raw, identity, *, deletion=False, expected_revision=None, white_raw=b''):
         with self.db() as db:
             self._check_capacity(len(raw) + len(white_raw), deletion=deletion)
@@ -399,19 +416,10 @@ class Store:
                 from .publication_plan import collision_key
 
                 destination = intent['destination']
-                pending = db.execute("""SELECT json_extract(r.request,'$.guided.destination') AS destination,
-                           json_extract(r.request,'$.white_variant.guided.destination') AS white_destination
-                    FROM submissions s JOIN revisions r ON r.id=s.id AND r.revision=s.revision
-                    WHERE s.id<>? AND r.status NOT IN ('withdrawn','rejected','superseded')
-                    AND (json_extract(r.request,'$.guided.action')='add'
-                        OR json_type(r.request,'$.guided.rename') IS NOT NULL)
-                    AND NOT EXISTS (SELECT 1 FROM poster_batch_members m
-                        WHERE m.submission=s.id AND m.revision=r.revision AND m.state='published')
-                    """, (identity or '',))
                 keys = {collision_key(destination)}
                 if white:
                     keys.add(collision_key(white['destination']))
-                if any(collision_key(path) in keys for row in pending for path in row if path):
+                if keys.intersection(collision_key(path) for path in self._pending_destinations(db, identity)):
                     raise Invalid(f'{destination} is already in another Studio submission. Choose a different poster name.')
             if (intent.get('action') == 'add' and intent.get('logo_kind') != 'background'
                     and (intent.get('proposed') or (intent.get('catalog_editor') and intent.get('base_poster')))):
