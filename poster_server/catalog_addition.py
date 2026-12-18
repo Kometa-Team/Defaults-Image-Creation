@@ -35,7 +35,10 @@ def binding(item, logo, *, white=False):
     category = intent['category']
     destination = PurePosixPath(intent['destination'])
     filename = destination.name
-    identity = f"{category}.{item['id']}" + ('.white' if white else '')
+    from .variants import LANGUAGE_PAIRS, pair_category
+
+    language_pair = category in LANGUAGE_PAIRS
+    identity = f"{category}.{item['id']}" + ('.white' if white and not language_pair else '')
     record = deepcopy(request['template_snapshot']['definition'])
     catalog_logo = record['composer']['logo']
     if not uses_template_source:
@@ -69,6 +72,9 @@ def binding(item, logo, *, white=False):
     elif intent.get('poster_name_only') or text:
         record['caption'] = dict(mode='shared' if text else 'none', key=None, template_key=None,
                                  text=text, case='upper', direction='auto', fallback=None)
+    if language_pair and white:
+        parent = f"{pair_category(category, 'white')}.{item['id']}"
+        record['color_assignment'].update(origin='inherited', parent=parent, relationship='language-pair')
     if intent.get('logo_kind') == 'background':
         record['color_assignment'].update(origin='template', parent=request['template'],
                                           relationship='separator-color')
@@ -100,8 +106,9 @@ def changes(github, tree, snapshot, members, store):
             key: value for key, value in index.items() if key != 'sha256'}):
         raise Invalid('The DIC catalog index could not be verified.')
     entries = index['posters']
-    from .variants import WHITE
+    from .variants import LANGUAGE_PAIRS, WHITE, pair_category, source_path
 
+    accepted = {}
     scoped = [(member, '') for member in members]
     scoped.extend((member[WHITE], 'white/') for member in members if WHITE in member)
     for member, prefix in scoped:
@@ -125,6 +132,17 @@ def changes(github, tree, snapshot, members, store):
                     or template['composer']['base_color'].upper() != color
                     or template['output']['directory'] != record['output']['directory']):
                 raise Invalid('The selected separator palette changed. Create a corrected revision.')
+        related_language = False
+        category = record['category'].lower()
+        assignment = record['color_assignment']
+        if category in LANGUAGE_PAIRS and assignment['relationship'] == 'language-pair':
+            parent = accepted.get(assignment['parent'])
+            related_language = bool(
+                parent and parent['category'].lower() == pair_category(category, 'white')
+                and parent['output']['remote_paths']['en'] == source_path(destination, 'white')
+                and parent['composer']['base_color'].upper() == color)
+            if not related_language:
+                raise Invalid('Both language posters must be approved with the same background color.')
         if present:
             if (by_id[identity] != record or identity in retired or entries.get(identity) != index_entry
                     or references.get(collision_key(destination)) != {'catalog definition ' + identity}):
@@ -132,12 +150,13 @@ def changes(github, tree, snapshot, members, store):
         else:
             if identity in entries or references.get(collision_key(destination)):
                 raise Invalid(f'{destination} is already reserved in the live DIC catalog.')
-            if color in occupied_colors and not palette_source:
+            if color in occupied_colors and not (palette_source or related_language):
                 raise Invalid(f'Background color {color} is already used. Save a corrected revision with an available color.')
             entries[identity] = index_entry
             occupied_colors.add(color)
             additions.setdefault(record['category'].lower(), []).append(record)
 
+        accepted[identity] = record
         if record['composer']['logo'] == 'transparent.png' or palette_source or dependencies:
             continue
         logo = member['companions']['logo']

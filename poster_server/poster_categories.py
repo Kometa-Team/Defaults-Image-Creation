@@ -25,6 +25,66 @@ EXAMPLES = {
     'subtitlelanguage': ('Subtitle Language', 'subtitle_language/other.jpg'),
     'videoformat': ('Video Format', 'video_format/bluray.jpg'), 'year': ('Year', 'year/1880.jpg'),
 }
+CRITERIA = {
+    'aspect': (
+        'Enter the decimal aspect ratio, such as 1.78. This determines the filename. '
+        'Use a transparent PNG ratio icon. White logos are standard. Studio can retain original colors for review.'
+    ),
+    'audiolanguage': (
+        'Enter the language code and English language name. Studio creates matching Audio Language and Subtitle Language posters with the same background color and their respective text captions.'
+    ),
+    'awards': (
+        'Choose the award and variant layout, then enter its year or variant code. '
+        'Use the award-specific transparent PNG logo and catalog caption for the chosen layout.'
+    ),
+    'based': (
+        'Enter the source type and its English Based on caption. '
+        'Studio uses the catalog typography and text-only layout.'
+    ),
+    'chart': (
+        'Enter the chart name and its English caption. Use a transparent PNG of the chart provider logo. '
+        'Both Color and White posters are required, with matching filenames and companion overlays.'
+    ),
+    'contentrating': (
+        'Choose the rating region and enter the rating code. Use the official transparent PNG rating icon. '
+        'White logos are standard. The Other layout uses an English caption.'
+    ),
+    'country': (
+        'Enter the English country or territory name and use its official flag artwork. '
+        'The caption determines the filename. Studio creates both Color and White posters and their applicable companions.'
+    ),
+    'decade': (
+        'Enter the first year of the decade, such as 1990. Studio uses the catalog era typography. '
+        'The Best Of layout uses the matching published decade poster.'
+    ),
+    'network': (
+        'Use a transparent PNG network logo and enter the network name for the filename. '
+        'Review both Color and White variants, including their applicable Standard and Bigger overlays.'
+    ),
+    'resolution': (
+        'Choose the resolution or standards layout and enter the resolution code. '
+        'Use a transparent PNG resolution icon. White logos are standard. The Other layout uses a caption.'
+    ),
+    'separators': (
+        'Choose the named separator color and enter the English caption. '
+        'Studio uses the catalog palette and adds the Collections caption. The entered name determines the filename.'
+    ),
+    'streaming': (
+        'Use a transparent PNG streaming provider logo and enter the provider name. '
+        'Choose Base, Movies, Originals or Shows. Studio creates the required Color and White pair and applicable overlays.'
+    ),
+    'subtitlelanguage': (
+        'Enter the language code and English language name. Studio creates matching Subtitle Language and Audio Language posters with the same background color and their respective text captions.'
+    ),
+    'videoformat': (
+        'Enter the video format code for the filename and use its transparent PNG logo. '
+        'The catalog layout supports original colors and white logos.'
+    ),
+    'year': (
+        'Enter the four-digit year. Studio uses the catalog era typography for the year caption. '
+        'The Best Of layout uses the matching published year poster.'
+    ),
+}
 DISPLAY = {category.lower(): category for category in ROOTS}
 
 

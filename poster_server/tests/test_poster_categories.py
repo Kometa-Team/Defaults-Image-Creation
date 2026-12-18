@@ -1,6 +1,8 @@
 """Exercise the real Studio entry points and public catalog geometry."""
 
+from html import unescape
 from io import BytesIO
+import re
 from urllib.parse import urlencode
 
 from PIL import Image, ImageDraw
@@ -10,12 +12,12 @@ import pytest
 from create_defaults.bulk.catalog import load_catalog
 from create_defaults.bulk.generators import GENERATORS
 from create_defaults.bulk.planner import Planner
-from create_defaults.bulk.poster_destinations import BRANCHED, belongs
+from create_defaults.bulk.poster_destinations import belongs
 from poster_server import guided, poster_categories
 from poster_server.artwork import paths
 from poster_server.catalog_retirement import changes, installed_records, plan
 from poster_server.publication_plan import approved_member, destination_for, member_files
-from poster_server.variants import WHITE, source_path
+from poster_server.variants import LANGUAGE_PAIRS, PAIRED, WHITE, source_path
 from test_guided_workflow import CatalogGitHubFixture, ORIGIN, field, logo, studio
 from test_publisher import MERGE, image_bytes
 
@@ -53,7 +55,7 @@ def test_catalog_category_entry_points(studio, category):
     item = studio.store.inspect(target.headers['Location'].rsplit('/', 1)[1])
     assert item['request']['guided']['destination'] == path
     assert destination_for(item) == path
-    if category in BRANCHED:
+    if category in PAIRED:
         assert item['request'][WHITE]['guided']['destination'] == source_path(path, 'white')
 
 
@@ -273,27 +275,37 @@ def test_approval_rechecks_both_current_jpegs(studio):
     assert b'canonical destination changed' in fail.data
 
 
-def test_publication_keeps_new_color_and_white_in_one_catalog_and_artwork_draft(studio):
+@pytest.mark.parametrize('category', ['network', 'audiolanguage'])
+def test_publication_keeps_both_posters_in_one_catalog_and_artwork_draft(studio, category):
     from create_defaults.bulk.retirement import LEDGER_PATH
     from poster_server import catalog_retirement
     from poster_server.publication_queue import receipts
     from poster_server.publisher import run_once
 
-    category = 'network'
-    key = poster_categories.named_variants(category, guided.catalog_targets(category))['color']
+    key = guided.template_example(category)
     url = f'/posters/new?action=add&category={category}&propose=1&poster={key}'
     page = studio.author.get(url, base_url=ORIGIN)
-    response = studio.author.post(url, base_url=ORIGIN, data={
-        'csrf': field(page, 'csrf'), 'background': field(page, 'background'),
-        'white_background': field(page, 'white_background'), 'poster_name': 'Paired Channel',
-        'source': logo(),
-    })
+    data = {'csrf': field(page, 'csrf'), 'background': field(page, 'background')}
+    if category == 'network':
+        data.update(white_background=field(page, 'white_background'), poster_name='Paired Channel', source=logo())
+    else:
+        data.update(poster_name='qac', caption='English')
+    response = studio.author.post(url, base_url=ORIGIN, data=data)
     assert response.status_code == 302, response.text
     identity = studio.submit(response.location, render=True)
     assert studio.decision(response.location).status_code == 302
     approved = approved_member(studio.store, studio.store.inspect(identity))
     artwork_paths = {row['destination'] for row in member_files(approved)}
-    assert {'network/color/Paired Channel.jpg', 'network/white/Paired Channel.jpg'} <= artwork_paths
+    if category == 'network':
+        assert {'network/color/Paired Channel.jpg', 'network/white/Paired Channel.jpg'} <= artwork_paths
+    else:
+        assert artwork_paths == {'audio_language/qac.jpg', 'subtitle_language/qac.jpg'}
+        primary, partner = approved['catalog_add'], approved[WHITE]['catalog_add']
+        assert primary['composer']['base_color'] == partner['composer']['base_color']
+        assert partner['color_assignment']['parent'] == primary['id']
+        detail = studio.author.get(response.location, base_url=ORIGIN)
+        assert b'Audio Language poster preview' in detail.data and b'Subtitle Language poster preview' in detail.data
+        assert response.location.encode() in studio.author.get('/posters/?category=subtitlelanguage', base_url=ORIGIN).data
     studio.confirm(studio.plan(identity))
 
     dic = CatalogGitHubFixture()
@@ -302,8 +314,12 @@ def test_publication_keeps_new_color_and_white_in_one_catalog_and_artwork_draft(
     dic.put(catalog_retirement.LEDGER, LEDGER_PATH.read_bytes())
     assert run_once(studio.store, studio.remote, dic)
     assert dic.pr_writes == 1 and studio.remote.pr_writes == 0
-    assert {'create_defaults/logos_network/Paired Channel.png',
-            'create_defaults/logos_network/white/Paired Channel.png'} <= dic.files.keys()
+    if category == 'network':
+        assert {'create_defaults/logos_network/Paired Channel.png',
+                'create_defaults/logos_network/white/Paired Channel.png'} <= dic.files.keys()
+    else:
+        assert {catalog_retirement.PREFIX + 'audiolanguage.yml',
+                catalog_retirement.PREFIX + 'subtitlelanguage.yml'} <= dic.files.keys()
 
     dic.default_files.update(dic.files)
     dic.default = MERGE
@@ -339,12 +355,26 @@ def test_publication_keeps_new_color_and_white_in_one_catalog_and_artwork_draft(
     ('videoformat', 'web-pro', '', 'video_format/web-pro.jpg'),
     ('year', '2060', '', 'year/2060.jpg'),
 ])
-def test_start_fresh_creates_new_destination_with_a_full_catalog(studio, category, name, caption, path):
+@pytest.mark.parametrize('starting', ['fresh', 'existing'])
+def test_add_browser_save_creates_new_destination_with_a_full_catalog(studio, category, name, caption, path, starting):
     for _, existing in guided.catalog_targets(category).values():
         studio.remote.default_files[existing] = 'a' * 40
-    url = f'/posters/new?action=add&category={category}&propose=1'
+    if starting == 'existing':
+        base = poster_categories.EXAMPLES[category][1]
+        studio.remote.put(base, image_bytes('JPEG', 'green'))
+        url = '/posters/new?' + urlencode({'action': 'add', 'category': category, 'base': base})
+    else:
+        url = f'/posters/new?action=add&category={category}&propose=1'
     page = studio.author.get(url, base_url=ORIGIN, follow_redirects=True)
+    assert page.status_code == 200, page.text
     assert b'Find a catalog poster' not in page.data
+    if starting == 'fresh':
+        assert (guided.CATEGORIES[category]['name'] + ' criteria').encode() in page.data
+        assert f'/posters/examples/{category}.jpg'.encode() in page.data
+        if category in PAIRED:
+            assert b'variant=color' in page.data and b'variant=white' in page.data
+    else:
+        assert b'Published starting point' in page.data
     data = {'csrf': field(page, 'csrf')}
     if name:
         data['poster_name'] = name
@@ -356,21 +386,31 @@ def test_start_fresh_creates_new_destination_with_a_full_catalog(studio, categor
         if f'name="{background}"'.encode() in page.data:
             data[background] = field(page, background)
     response = studio.author.post(page.request.path + '?' + page.request.query_string.decode(),
-                                  base_url=ORIGIN, data=data)
-    assert response.status_code == 302, response.text
-    item = studio.store.inspect(response.location.rsplit('/', 1)[1])
+                                  base_url=ORIGIN, headers={'Accept': 'application/json'}, data=data)
+    assert response.status_code == 201, response.text
+    assert response.mimetype == 'application/json'
+    location = response.json['location']
+    item = studio.store.inspect(location.rsplit('/', 1)[1])
     assert item['request']['guided']['destination'] == path
-    if category in BRANCHED:
+    if category in PAIRED:
         assert item['request'][WHITE]['guided']['destination'] == source_path(path, 'white')
-    if category == 'audiolanguage':
-        assert item['request']['caption'] == 'ENGLISH AUDIO'
-        assert item['request']['guided']['catalog_caption']['template_key'] == 'collections.audio_language.name'
+    if category in LANGUAGE_PAIRS:
+        primary, partner = item['request'], item['request'][WHITE]
+        expected = ('ENGLISH AUDIO', 'ENGLISH SUBTITLES')
+        if category == 'subtitlelanguage':
+            expected = tuple(reversed(expected))
+        assert (primary['caption'], partner['caption']) == expected
+        assert primary['guided']['background'] == partner['guided']['background']
+        assert 'white_background' not in data
+        assert primary['guided']['background'] not in guided.catalog_backgrounds()
+        assert primary['guided']['catalog_caption']['template_key'] == (
+            'collections.audio_language.name' if category == 'audiolanguage' else 'collections.subtitle_language.name')
     if category == 'separators':
         assert item['request']['guided']['background'] == guided.catalog_backgrounds_by_path(category)[
             'separators/amethyst/collectionless.jpg']
-    if category in {'audiolanguage', 'separators'}:
-        identity = studio.submit(response.location, render=True)
-        assert studio.decision(response.location).status_code == 302
+    if starting == 'fresh' and category in {'audiolanguage', 'separators'}:
+        identity = studio.submit(location, render=True)
+        assert studio.decision(location).status_code == 302
         approved = approved_member(studio.store, studio.store.inspect(identity))
         assert approved['catalog_add']['composer']['logo'] == (
             'transparent.png' if category == 'audiolanguage' else '@base/amethyst.png')
@@ -394,3 +434,127 @@ def test_start_from_existing_aspect_text_layout_preserves_editable_caption(studi
     assert item['request']['guided']['destination'] == 'aspect/2.55.jpg'
     assert item['request']['guided']['logo_kind'] == 'text'
     assert item['request']['caption'] == 'WIDE SCREEN'
+
+
+
+def test_aspect_add_browser_save_response_opens_the_saved_draft(studio):
+    base = 'aspect/1.78.jpg'
+    studio.remote.put(base, image_bytes('JPEG', 'green'))
+    form = studio.author.get('/posters/new?' + urlencode({'action': 'add', 'category': 'aspect', 'base': base}),
+                             base_url=ORIGIN, follow_redirects=True)
+    response = studio.author.post(form.request.path + '?' + form.request.query_string.decode(),
+                                  base_url=ORIGIN, headers={'Accept': 'application/json'}, data={
+                                      'csrf': field(form, 'csrf'), 'background': field(form, 'background'),
+                                      'poster_name': '1.88', 'logo_color': 'white', 'source': logo(),
+                                  })
+    author = studio.store.logscan_user({'id': '11', 'name': 'Contributor', 'maintainer': False})
+    rows = studio.store.list(author)
+    assert len(rows) == 1
+    assert response.status_code == 201, 'The draft was saved but the browser received a redirect.'
+    assert response.mimetype == 'application/json'
+    href = response.json['location']
+    assert href.endswith(rows[0]['id'])
+    assert studio.store.inspect(rows[0]['id'])['request']['guided']['destination'] == 'aspect/1.88.jpg'
+    assert studio.author.get(href, base_url=ORIGIN).status_code == 200
+
+
+@pytest.mark.parametrize('starting', ['fresh', 'existing'])
+def test_aspect_add_browser_validation_returns_the_actual_error(studio, starting):
+    base = 'aspect/1.78.jpg'
+    studio.remote.put(base, image_bytes('JPEG', 'green'))
+    args = {'action': 'add', 'category': 'aspect'}
+    args.update({'base': base} if starting == 'existing' else {'propose': '1'})
+    page = studio.author.get('/posters/new?' + urlencode(args), base_url=ORIGIN, follow_redirects=True)
+    response = studio.author.post(page.request.path + '?' + page.request.query_string.decode(),
+                                  base_url=ORIGIN, headers={'Accept': 'application/json'}, data={
+                                      'csrf': field(page, 'csrf'), 'background': field(page, 'background'),
+                                      'poster_name': 'not-a-ratio', 'source': logo(),
+                                  })
+    assert response.status_code == 409, response.text
+    assert 'aspect ratio' in response.json['error'].lower()
+    author = studio.store.logscan_user({'id': '11', 'name': 'Contributor', 'maintainer': False})
+    assert not studio.store.list(author)
+
+
+@pytest.mark.parametrize('category', poster_categories.EXAMPLES)
+def test_start_fresh_displays_published_category_examples(studio, category, monkeypatch):
+    from poster_server import category_add, replacement
+
+    key = category_add.layout_for(category)
+    path = guided.catalog_targets(category)[key][1]
+    expected = {}
+    if category in PAIRED:
+        expected = {source_path(path, 'color'): 'red', source_path(path, 'white'): 'blue'}
+    else:
+        expected = {path: 'green'}
+    for path, color in expected.items():
+        studio.remote.put(path, image_bytes('JPEG', color))
+    monkeypatch.setattr(replacement, 'raw_image', lambda session, path, digest, image_format, head:
+                        studio.remote.blobs[digest])
+
+    page = studio.author.get(f'/posters/new?action=add&category={category}&propose=1',
+                             base_url=ORIGIN, follow_redirects=True)
+    assert page.status_code == 200, page.text
+    assert guided.CATEGORIES[category]['criteria'].encode() in page.data
+    links = [unescape(link) for link in re.findall(r'src="([^"]+/examples/[^"]+)"', page.text)]
+    assert len(links) == len(expected)
+    pixels = []
+    for link in links:
+        response = studio.author.get(link, base_url=ORIGIN, follow_redirects=True)
+        assert response.status_code == 200, response.text if response.status_code != 200 else ''
+        assert response.mimetype == 'image/jpeg'
+        with Image.open(BytesIO(response.data)) as image:
+            pixels.append(image.getpixel((0, 0)))
+    colors = [max(range(3), key=lambda channel: pixel[channel]) for pixel in pixels]
+    assert colors == ([0, 2] if category in PAIRED else [1])
+
+
+def test_language_pair_modify_and_correction_from_subtitle(studio):
+    primary, partner = 'subtitle_language/en.jpg', 'audio_language/en.jpg'
+    for path in (primary, partner):
+        studio.remote.put(path, image_bytes('JPEG', 'green'))
+    category = 'subtitlelanguage'
+    key = next(key for key, (_, path) in guided.catalog_targets(category).items() if path == primary)
+    url = f'/posters/new?action=replace&category={category}&poster={key}'
+    page = studio.author.get(url, base_url=ORIGIN)
+    assert page.status_code == 200, page.text
+    assert b'Shared background color' in page.data
+    assert b'name="white_background"' not in page.data
+    data = {'csrf': field(page, 'csrf'), 'background': '#123456',
+            'published_blob': field(page, 'published_blob'),
+            'white_published_blob': field(page, 'white_published_blob')}
+    response = studio.author.post(url, base_url=ORIGIN, headers={'Accept': 'application/json'}, data=data)
+    assert response.status_code == 201, response.text
+    href = response.json['location']
+    identity = href.rsplit('/', 1)[1]
+    item = studio.store.inspect(identity)
+    assert item['request']['guided']['destination'] == primary
+    assert item['request'][WHITE]['guided']['destination'] == partner
+    assert item['request']['guided']['background'] == item['request'][WHITE]['guided']['background'] == '#123456'
+    page = studio.author.get(f'/posters/new?revise={identity}', base_url=ORIGIN, follow_redirects=True)
+    assert b'value="#123456"' in page.data
+    data.update(csrf=field(page, 'csrf'), expected_revision=field(page, 'expected_revision'), background='#234567')
+    response = studio.author.post(page.request.path + '?' + page.request.query_string.decode(),
+                                  base_url=ORIGIN, headers={'Accept': 'application/json'}, data=data)
+    assert response.status_code == 201, response.text
+    item = studio.store.inspect(identity)
+    assert item['revision'] == 2
+    assert item['request']['guided']['background'] == item['request'][WHITE]['guided']['background'] == '#234567'
+
+
+def test_language_pair_rejects_mismatched_background_and_duplicate_from_other_category(studio):
+    def create(category, **overrides):
+        page = studio.author.get(f'/posters/new?action=add&category={category}&propose=1',
+                                 base_url=ORIGIN, follow_redirects=True)
+        assert page.status_code == 200, page.text
+        data = {'csrf': field(page, 'csrf'), 'background': field(page, 'background'),
+                'poster_name': 'qax', 'caption': 'English'}
+        data.update(overrides)
+        return studio.author.post(page.request.path + '?' + page.request.query_string.decode(),
+                                  base_url=ORIGIN, headers={'Accept': 'application/json'}, data=data)
+
+    mismatch = create('audiolanguage', white_background='#123456')
+    assert mismatch.status_code == 409 and 'same background' in mismatch.json['error']
+    assert create('audiolanguage').status_code == 201
+    duplicate = create('subtitlelanguage')
+    assert duplicate.status_code == 409 and 'another Studio submission' in duplicate.json['error']

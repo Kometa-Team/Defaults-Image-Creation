@@ -2,28 +2,34 @@
 {% from '_background_color.html' import preview_background %}
 {% block content %}
 <a class="back" href="{{ url_for('new', action=action, category=category) }}">Back to {{ policy.name }} posters</a>
-<h1>{% if proposing %}Add {{ 'an' if policy.name[0] | lower in 'aeiou' else 'a' }} {{ policy.name | lower }} poster pair{% else %}{{ 'Modify' if action == 'replace' or correcting else 'Add' }} {{ title }}{% endif %}</h1>
+<h1>{% if proposing %}Add {{ 'a language' if language_pair else (('an ' if policy.name[0] | lower in 'aeiou' else 'a ') ~ (policy.name | lower)) }} poster pair{% else %}{{ 'Modify' if action == 'replace' or correcting else 'Add' }} {{ title }}{% endif %}</h1>
 {% if proposing and not previous and not base %}
 <p><a href="{{ url_for('new', action='add', category=category, catalog=1) }}">Add artwork to an existing catalog entry</a></p>
 {% endif %}
 {% include '_add_layouts.html' %}
+{% if action == 'add' and not (variants.color.published or variants.white.published or references) %}
+  {% with example_layout=key %}{% include '_category_criteria.html' %}{% endwith %}
+{% endif %}
 {% if variants.color.published or variants.white.published or references %}
 <section class="panel preview">
   <h2>{{ 'Published starting point' if references else 'Published artwork' }}</h2>
+  {% if action == 'add' %}<p>{{ policy.criteria }}</p>{% endif %}
   <div class="poster-comparison">
     {% for branch, variant in variants.items() %}
+    {% set label = pair_labels[loop.index0] %}
     <figure>
       {% set reference = references.get(branch) or variant.published %}
       {% if reference %}
-      <img class="category-example" src="{{ url_for('replacement_thumbnail', category=category, blob=reference.blob) }}" alt="Published {{ branch }} poster">
+      <img class="category-example" src="{{ url_for('replacement_thumbnail', category=variant.category, blob=reference.blob) }}" alt="Published {{ label }} poster">
       {% else %}<p class="small muted">Artwork pending</p>{% endif %}
-      <figcaption>{{ branch | title }} · <code>{{ reference.path if reference else variant.path }}</code></figcaption>
+      <figcaption>{{ label }} · <code>{{ reference.path if reference else variant.path }}</code>{% if reference %}{{ preview_background(catalog_background(reference.path)) }}{% endif %}</figcaption>
     </figure>
     {% endfor %}
   </div>
 </section>
 {% endif %}
 <form method="post" enctype="multipart/form-data" data-replace-form class="panel">
+  {% if language_pair %}<h2>Language settings</h2><p>Both posters use the same language code, English name, and background color.</p>{% endif %}
   <input type="hidden" name="csrf" value="{{ session.csrf }}">
   {% if previous %}<input type="hidden" name="expected_revision" value="{{ revision }}">{% endif %}
   {% if variants.color.published %}<input type="hidden" name="published_blob" value="{{ variants.color.published.blob }}">{% endif %}
@@ -43,10 +49,14 @@
   <label class="submission-check"><input type="checkbox" name="use_color_logo" value="1"> Generate White from the Color logo</label>
   {% endif %}
   {% if variants.color.caption and not (proposing and caption_field) %}<p>Catalog caption <strong>{{ variants.color.caption }}</strong></p>{% endif %}
+  {% if language_pair %}
+    {% with color=variants.color.color, background_label='Shared background color' %}{% include '_poster_color.html' %}{% endwith %}
+  {% else %}
   <div class="split">
     {% with color=variants.color.color, background_label='Color background' %}{% include '_poster_color.html' %}{% endwith %}
     {% with color=variants.white.color, background_label='White background', background_name='white_background' %}{% include '_poster_color.html' %}{% endwith %}
   </div>
+  {% endif %}
   <div class="actions">
     <button>Save and preview both<span class="preview-spinner" aria-hidden="true" hidden></span></button>
     {% if correcting and action == 'replace' %}

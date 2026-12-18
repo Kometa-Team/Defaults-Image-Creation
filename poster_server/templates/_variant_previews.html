@@ -1,8 +1,9 @@
 {% from '_background_color.html' import preview_background %}
+{% set labels = pair_labels(intent.category) %}
 <div class="poster-comparison">
   {% for label, asset, destination, background in (
-    ('Color', 'poster', intent.destination, settings.background),
-    ('White', 'white-poster', white.guided.destination, white_background)
+    (labels[0], 'poster', intent.destination, settings.background),
+    (labels[1], 'white-poster', white.guided.destination, white_background)
   ) %}
   <figure>
     {% set variant_url = url_for('image', identity=item.id, revision=item.revision, asset=asset) %}

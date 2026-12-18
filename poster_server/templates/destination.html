@@ -11,8 +11,8 @@
   <h2>Proposed artwork</h2>
   {% include '_variant_previews.html' %}
   <div class="actions">
-    {% if previous %}<a href="{{ url_for('canonical_preview',identity=item.id,target=target) }}" data-source-dialog="source-preview" data-preview-title="Current Color artwork">View current Color</a>{% endif %}
-    {% if white.guided.previous %}<a href="{{ url_for('image',identity=item.id,revision=item.revision,asset='white-prior') }}" data-source-dialog="source-preview" data-preview-title="Current White artwork">View current White</a>{% endif %}
+    {% if previous %}<a href="{{ url_for('canonical_preview',identity=item.id,target=target) }}" data-source-dialog="source-preview" data-preview-title="Current {{ pair_labels(intent.category)[0] }} artwork">View current {{ pair_labels(intent.category)[0] }}</a>{% endif %}
+    {% if white.guided.previous %}<a href="{{ url_for('image',identity=item.id,revision=item.revision,asset='white-prior') }}" data-source-dialog="source-preview" data-preview-title="Current {{ pair_labels(intent.category)[1] }} artwork">View current {{ pair_labels(intent.category)[1] }}</a>{% endif %}
   </div>
 </section>
 {% else %}
@@ -53,9 +53,9 @@
   </ul>
   {% endif %}
 {% include '_artwork_dialog.html' %}
-{% with variant_title='Color artwork files' if white else 'Artwork files' %}{% include '_companion_artwork.html' %}{% endwith %}
+{% with variant_title=pair_labels(intent.category)[0] ~ ' artwork files' if white else 'Artwork files' %}{% include '_companion_artwork.html' %}{% endwith %}
 {% if white_companions %}
-  {% with variant_title='White artwork files', companions=white_companions, asset_prefix='white-', intent=white.guided, poster_change=white_poster_change %}
+  {% with variant_title=pair_labels(intent.category)[1] ~ ' artwork files', companions=white_companions, asset_prefix='white-', intent=white.guided, poster_change=white_poster_change %}
     {% include '_companion_artwork.html' %}
   {% endwith %}
 {% endif %}

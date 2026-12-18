@@ -400,10 +400,9 @@ class Store:
                     WHERE s.id<>? AND r.status NOT IN ('withdrawn','rejected','superseded')
                     AND (json_extract(r.request,'$.guided.action')='add'
                         OR json_type(r.request,'$.guided.rename') IS NOT NULL)
-                    AND json_extract(r.request,'$.guided.category')=?
                     AND NOT EXISTS (SELECT 1 FROM poster_batch_members m
                         WHERE m.submission=s.id AND m.revision=r.revision AND m.state='published')
-                    """, (identity or '', intent['category']))
+                    """, (identity or '',))
                 keys = {collision_key(destination)}
                 if white:
                     keys.add(collision_key(white['destination']))
@@ -413,7 +412,9 @@ class Store:
                     and (intent.get('proposed') or (intent.get('catalog_editor') and intent.get('base_poster')))):
                 from .guided import catalog_backgrounds, nearby_background
                 occupied = set(catalog_backgrounds()) | self._draft_backgrounds(db, identity)
-                for settings in (intent, white) if white else (intent,):
+                from .variants import LANGUAGE_PAIRS
+                distinct = white and intent['category'] not in LANGUAGE_PAIRS
+                for settings in (intent, white) if distinct else (intent,):
                     color = settings['background']
                     if not color:
                         raise Invalid('Enter a background color for each new poster.')
