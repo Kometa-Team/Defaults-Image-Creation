@@ -10,8 +10,7 @@ from create_defaults.bulk.planner import Planner
 from create_defaults.bulk.poster_destinations import ROOTS, belongs
 
 LEGACY = frozenset({'genre', 'playlist', 'franchise', 'universe', 'seasonal', 'studio'})
-# These categories can define a new identity directly. The rest use a
-# catalog identity so a free-form caption cannot create a bogus code or family.
+# Provider names use the brand-only and media-type catalog layouts.
 NAMED = frozenset({'network', 'streaming'})
 CODE_FIELDS = {'aspect': 'Aspect ratio', 'decade': 'First year of the decade', 'year': 'Year'}
 EXAMPLES = {

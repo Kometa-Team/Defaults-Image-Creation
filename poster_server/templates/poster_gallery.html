@@ -7,7 +7,7 @@
 {% endmacro %}
 {% block content %}
 <a class="back" href="{{ url_for('new', revise=previous, action=action, per_page=page_size) }}">Choose another category</a>
-<h1>{{ {'replace': 'Modify a', 'add': 'Add a', 'delete': 'Delete'}[action] }} {{ policy.name | lower }} {{ 'posters' if action == 'delete' else 'poster' }}</h1>
+<h1>{{ {'replace': 'Modify a', 'add': ('Add an' if policy.name[0] | lower in 'aeiou' else 'Add a'), 'delete': 'Delete'}[action] }} {{ policy.name | lower }} {{ 'posters' if action == 'delete' else 'poster' }}</h1>
 {% if action == 'add' %}
 <p><a class="button" href="{{ url_for('new', action='add', category=category, propose=1, revise=previous) }}">Start fresh</a></p>
 <h2>Start from an existing poster</h2>

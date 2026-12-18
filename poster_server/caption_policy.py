@@ -136,7 +136,7 @@ def validate_caption(request):
             return
         raise Invalid('The caption must match the year in the catalog filename.')
     uppercase = caption.strip().upper()
-    normalized = unicodedata.normalize('NFC', uppercase)
+    normalized = unicodedata.normalize('NFC', intent.get('caption_input', caption).strip().upper())
     if 'TRANSLATION NOT FOUND' in normalized or '<<' in normalized or '>>' in normalized:
         raise Invalid('Replace unresolved placeholders or the missing-translation label in a corrected revision.')
     if caption != uppercase:

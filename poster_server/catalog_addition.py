@@ -25,8 +25,9 @@ def binding(item, logo, *, white=False):
 
     request = item['request']
     intent = request['guided']
-    text_only = intent.get('logo_kind') == 'text'
-    if not text_only and (not logo or not logo.get('sha256')
+    dependency_id = intent.get('catalog_dependency_id')
+    uses_template_source = intent.get('logo_kind') in {'text', 'background'} or dependency_id is not None
+    if not uses_template_source and (not logo or not logo.get('sha256')
                           or (logo['previous'] is not None and logo['change'] != 'unchanged')):
         raise Invalid('Save and preview a new revision to include the catalog logo.')
     from create_defaults.bulk.poster_destinations import DIRECTORIES
@@ -35,14 +36,14 @@ def binding(item, logo, *, white=False):
     destination = PurePosixPath(intent['destination'])
     filename = destination.name
     identity = f"{category}.{item['id']}" + ('.white' if white else '')
-    catalog_logo = 'transparent.png'
-    if not text_only:
+    record = deepcopy(request['template_snapshot']['definition'])
+    catalog_logo = record['composer']['logo']
+    if not uses_template_source:
         logo_path = paths(intent['destination'], logo_stem=intent.get('companion_logo_stem'))['logo']
         logo_folder = 'logos_' + DIRECTORIES[category]
         if destination.parent.name == 'white':
             logo_folder += '/white'
         catalog_logo = f'{logo_folder}/{PurePosixPath(logo_path).name}'
-    record = deepcopy(request['template_snapshot']['definition'])
     record.update(
         id=identity, display_name=request['title'],
         source=dict(kind='authored', path=f'catalog/{category}.yml', line=None, row_sha256=None),
@@ -53,6 +54,9 @@ def binding(item, logo, *, white=False):
         color_assignment=dict(id=identity + '.background', origin='independent',
                               parent=None, relationship=None, exception=None),
     )
+    if dependency_id:
+        catalog_logo = 'defaults-en/' + intent['dependency']['path']
+        record['dependencies'] = [dict(poster_id=dependency_id, input='logo')]
     composer = record['composer']
     composer.update(logo=catalog_logo, out_name=PurePosixPath(filename).stem)
     if intent.get('background'):
@@ -60,9 +64,14 @@ def binding(item, logo, *, white=False):
     if intent.get('logo_color') is not None or intent.get('genre_frame'):
         composer['white_wash'] = False
     text = request['title'].upper() if category == 'genre' else request['caption']
-    if intent.get('poster_name_only') or text:
+    if intent.get('catalog_caption'):
+        record['caption'] = intent['catalog_caption']
+    elif intent.get('poster_name_only') or text:
         record['caption'] = dict(mode='shared' if text else 'none', key=None, template_key=None,
                                  text=text, case='upper', direction='auto', fallback=None)
+    if intent.get('logo_kind') == 'background':
+        record['color_assignment'].update(origin='template', parent=request['template'],
+                                          relationship='separator-color')
     try:
         Definition.create(record)
     except BulkError as error:
@@ -100,8 +109,22 @@ def changes(github, tree, snapshot, members, store):
         identity = record['id']
         destination = member['destination']
         present = identity in by_id
-        index_entry = dict(definition=identity, category=record['category'], dependencies=[])
+        dependencies = [entry['poster_id'] for entry in record['dependencies']]
+        index_entry = dict(definition=identity, category=record['category'], dependencies=dependencies)
+        for dependency in dependencies:
+            parent = by_id.get(dependency)
+            if (not parent or dependency in retired or 'defaults-en/' + parent['output']['remote_paths']['en']
+                    != record['composer']['logo']):
+                raise Invalid('The base poster catalog entry changed. Create a corrected revision.')
         color = record['composer']['base_color'].upper()
+        palette_source = record['category'] == 'Separators' and record['composer']['logo'].startswith('@base/')
+        if palette_source:
+            template = by_id.get(record['color_assignment']['parent'] or '')
+            if (not template or template['id'] in retired
+                    or template['composer']['logo'] != record['composer']['logo']
+                    or template['composer']['base_color'].upper() != color
+                    or template['output']['directory'] != record['output']['directory']):
+                raise Invalid('The selected separator palette changed. Create a corrected revision.')
         if present:
             if (by_id[identity] != record or identity in retired or entries.get(identity) != index_entry
                     or references.get(collision_key(destination)) != {'catalog definition ' + identity}):
@@ -109,13 +132,13 @@ def changes(github, tree, snapshot, members, store):
         else:
             if identity in entries or references.get(collision_key(destination)):
                 raise Invalid(f'{destination} is already reserved in the live DIC catalog.')
-            if color in occupied_colors:
+            if color in occupied_colors and not palette_source:
                 raise Invalid(f'Background color {color} is already used. Save a corrected revision with an available color.')
             entries[identity] = index_entry
             occupied_colors.add(color)
             additions.setdefault(record['category'].lower(), []).append(record)
 
-        if record['composer']['logo'] == 'transparent.png':
+        if record['composer']['logo'] == 'transparent.png' or palette_source or dependencies:
             continue
         logo = member['companions']['logo']
         folder = store.directory(member['id'], member['revision'])

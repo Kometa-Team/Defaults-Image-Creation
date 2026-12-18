@@ -3,20 +3,7 @@
 {% block content %}
 <a class="back" href="{{ url_for('new', action=action, category=category, revise=previous) }}">Back to {{ policy.name }} posters</a>
 {% if not key %}
-<h1>Add a {{ policy.name | lower }} poster</h1>
-{% if base %}<p>Starting from <code>{{ base }}</code></p>{% endif %}
-{% if code_layout %}
-<p><a class="button quiet" href="{{ url_for('new', action='add', category=category, poster=code_layout, propose=1, base=base, revise=previous) }}">Create a new poster</a></p>
-{% endif %}
-{% if variants %}
-<h2>New provider</h2>
-<div class="actions">
-  {% for label, template in variants.items() %}
-  <a class="button quiet" href="{{ url_for('new', action='add', category=category, poster=template, propose=1, base=base, revise=previous) }}">{{ label | title }}</a>
-  {% endfor %}
-</div>
-{% endif %}
-<h2>Catalog posters without published artwork</h2>
+<h1>Add artwork to a {{ policy.name | lower }} catalog entry</h1>
 <form method="get" class="poster-search">
   <input type="hidden" name="action" value="add">
   <input type="hidden" name="category" value="{{ category }}">
@@ -44,8 +31,21 @@
   {% if more %}<a href="{{ url_for('new', action='add', category=category, catalog=1, revise=previous, base=base, q=query, folder=folder, page=page+1) }}">Next</a>{% endif %}
 </nav>
 {% else %}
-<h1>{% if correcting or action == 'replace' %}Modify {{ title }}{% elif proposing %}Add a {{ policy.name | lower }} poster{% else %}Add {{ title }}{% endif %}</h1>
+<h1>{% if correcting or action == 'replace' %}Modify {{ title }}{% elif base %}Add a poster based on {{ base.rsplit('/', 1)[-1].removesuffix('.jpg') }}{% elif proposing %}Add {{ 'an' if policy.name[0] | lower in 'aeiou' else 'a' }} {{ policy.name | lower }} poster{% else %}Add {{ title }}{% endif %}</h1>
+{% if proposing and not previous and not base %}
+<p><a href="{{ url_for('new', action='add', category=category, catalog=1) }}">Add artwork to an existing catalog entry</a></p>
+{% endif %}
+{% include '_add_layouts.html' %}
 <div class="split">
+  {% if reference %}
+  <section class="panel">
+    <h2>Published starting point</h2>
+    <figure>
+      <img class="category-example" src="{{ url_for('replacement_thumbnail', category=category, blob=reference.blob) }}" alt="Published starting point">
+      <figcaption><code>{{ base }}</code>{{ preview_background(reference_background) }}</figcaption>
+    </figure>
+  </section>
+  {% endif %}
   {% if source and not proposing %}
   <section class="panel">
     <h2>Published artwork</h2>
@@ -65,19 +65,16 @@
       <label>Transparent PNG logo (optional)
         <input type="file" name="source" accept="image/png">
         {% if correcting %}<small>Leave blank to keep the logo in this revision.</small>
-        {% else %}<small>Leave blank to use the existing logo when one is available.</small>{% endif %}
+        {% elif base %}<small>Leave blank to start with the existing logo.</small>
+        {% elif proposing and category == 'awards' %}<small>Leave blank to use the award logo for this layout.</small>
+        {% endif %}
       </label>
-      {% if not branch %}{% include '_logo_color.html' %}{% else %}<p class="small muted">{{ branch }} variant</p>{% endif %}
+      {% include '_logo_color.html' %}
       {% elif logo_kind == 'poster' %}
       <p>This variant uses its published base poster.</p>
       {% endif %}
       {% if proposing %}
-      <label>{{ code_field or 'Provider name' }}
-        <input name="poster_name" maxlength="{{ 5 if code_field else 120 }}"
-               {% if code_field %}inputmode="{{ 'decimal' if category == 'aspect' else 'numeric' }}" required{% else %}data-logo-filename{% endif %}
-               value="{{ poster_name }}">
-      </label>
-      {% if suffix %}<p>Caption <strong>{{ caption }}</strong></p>{% endif %}
+      {% include '_new_category_fields.html' %}
       {% else %}
       <p>Repository filename <code>{{ path }}</code></p>
       {% if caption %}<p>Catalog caption <strong>{{ caption }}</strong></p>{% endif %}

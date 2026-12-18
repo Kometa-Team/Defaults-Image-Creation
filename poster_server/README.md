@@ -240,8 +240,11 @@ filters. Select rows to open a review list or confirm withdrawing those
 requests from the Studio queue.
 
 The Add, Modify, and Delete galleries share search and page-size controls.
-Choose **Start fresh** or **Start from an existing poster**, then upload a
-logo and choose a background. The uploaded PNG suggests an editable caption for Genre, Seasonal,
+Choose **Start fresh** for the category’s default layout or select a
+published poster under **Start from an existing poster**. Both choices open
+the artwork form directly. The form uses the category’s name, code, caption
+and artwork fields. Use **Add artwork to an existing catalog entry** if the
+catalog already defines the destination. The uploaded PNG suggests an editable caption for Genre, Seasonal,
 and Playlist posters. Genre and Seasonal filenames follow the caption, and
 Playlist filenames use the playlist name and caption. For Franchise, Universe,
 and Studio, the PNG suggests an editable poster name that determines the

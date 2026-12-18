@@ -752,11 +752,17 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         return redirect(location)
 
     def category_editor(guided, action, category, key, previous, prior_item, base, proposing):
-        from . import poster_categories
+        from . import category_add, poster_categories
         from .artwork import identity as artwork_identity, paths as companion_paths
         from .publication_plan import collision_key
         from .replacement import companion_blobs, companion_image, current, current_artwork
 
+        if base:
+            guided.canonical_path(base, category)
+        if (key is None and (base or proposing) and request.args.get('catalog') != '1'
+                and request.method in {'GET', 'HEAD'}):
+            return redirect(url_for('new', action='add', category=category, base=base, propose=1,
+                                    poster=category_add.layout_for(category, base), revise=previous))
         targets = guided.catalog_targets(category)
         definitions, _ = poster_categories.catalog(category)
         resetting = request.args.get('reset') == '1'
@@ -773,11 +779,6 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
 
             return editor(store, action=action, category=category, key=key, previous=previous,
                           prior_item=prior_item, base=base, proposing=proposing, json_response=wants_replace_json())
-        variants = poster_categories.named_variants(category, targets)
-        code_field = poster_categories.CODE_FIELDS.get(category)
-        code_layout = guided.template_example(category) if code_field else None
-        if base:
-            guided.canonical_path(base, category)
         if key is None:
             if request.method == 'POST':
                 raise Invalid('Choose a catalog poster or layout.')
@@ -806,26 +807,24 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             options.sort(key=lambda row: (query.casefold() not in {row[1].casefold(), row[2].casefold(),
                                                                   PurePosixPath(row[2]).stem.casefold()},
                                           row[2].casefold(), row[0]))
-            if paired:
-                variants = {label.removeprefix('color · ') if label != 'color' else 'Base': code
-                            for label, code in variants.items() if label.split(' · ')[0] == 'color'}
             return render_template(
                 'category_editor.html', category=category, policy=guided.CATEGORIES[category],
-                action=action, base=base, previous=previous, variants=variants, code_layout=code_layout,
-                options=options[(page-1)*30:page*30],
+                action=action, base=base, previous=previous, options=options[(page-1)*30:page*30],
                 query=query, folder=folder, folders=folders, page=page, more=len(options)>page*30,
-                unavailable=unavailable, paired=paired,
+                unavailable=unavailable,
             )
 
-        if key not in targets or (proposing and (action != 'add' or (key != code_layout and key not in variants.values()))):
+        if key not in targets or (proposing and action != 'add'):
             abort(404)
         title, path = targets[key]
-        suffix = poster_categories.provider_suffix(category, path) if proposing else ''
         if not correcting and previous and request.method == 'POST':
             raise Invalid('Start a new submission to change its catalog identity.')
         definition = definitions[key]
+        caption_field = category_add.caption_field_for(category, definition)
         logo_kind = poster_categories.logo_kind(definition)
         fixed_background = logo_kind == 'background'
+        if proposing and category == 'separators' and not fixed_background:
+            raise Invalid('Choose a named separator color for the new poster.')
         original_color, caption, catalog_asset = guided.replacement_defaults(category, key)
         inventory = guided.category_snapshot(category)[1] if not proposing or base else {}
         source = inventory.get(collision_key(path))
@@ -837,23 +836,21 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             raise Invalid('This poster is already published. Open it in Modify.')
         if base and base != saved.get('base_poster') and (inventory.get(collision_key(base)) or {}).get('path') != base:
             abort(404)
-        white_branch = path.startswith(tuple(f'{root}/white/' for root in ('network', 'streaming', 'country', 'chart')))
         color_default = artwork_logo_default(guided, category, key)
-        if proposing and white_branch:
-            color_default = 'white'
         stem, shared = guided.mapped_logo(category, key) if not proposing and logo_kind == 'logo' else (None, False)
         family = poster_categories.families_by_poster(category).get(path)
         declared = {'csrf', 'expected_revision', 'published_blob'}
         if not fixed_background:
             declared.add('background')
-        color_branch = path.startswith(tuple(f'{root}/color/' for root in ('network', 'streaming', 'country', 'chart')))
-        if logo_kind == 'logo' and not (white_branch or color_branch):
+        if logo_kind == 'logo':
             declared.add('logo_color')
         if proposing:
             declared.add('poster_name')
+            if caption_field:
+                declared.add('caption')
         if request.method in {'GET', 'HEAD'}:
             color = saved.get('background') if correcting and not resetting else None
-            if proposing or (base and not fixed_background):
+            if (proposing or base) and not fixed_background:
                 seed = (guided.catalog_backgrounds_by_path(category).get(base) if base else None) or original_color
                 occupied = guided.catalog_backgrounds() | store.draft_backgrounds(previous)
                 if not color or color in occupied:
@@ -861,13 +858,18 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             return render_template(
                 'category_editor.html', category=category, policy=guided.CATEGORIES[category],
                 key=key, source=source, action=action, previous=previous, title=title, path=path,
-                base=base, proposing=proposing, original_background=catalog_background(path),
-                caption=caption, logo_kind=logo_kind, color=color or original_color,
+                base=base, reference=inventory.get(collision_key(base)) if base else None,
+                reference_background=catalog_background(base), proposing=proposing,
+                original_background=catalog_background(path), caption=caption, logo_kind=logo_kind,
+                color=color or original_color,
                 logo_color=saved.get('logo_color', color_default) if correcting and not resetting else color_default,
-                branch='White' if white_branch else 'Color' if color_branch else None,
-                fixed_background=fixed_background, shared=shared, family=family, suffix=suffix, code_field=code_field,
-                poster_name=PurePosixPath(saved['destination']).stem.removesuffix(suffix) if proposing and correcting else '',
+                fixed_background=fixed_background, shared=shared, family=family,
+                identity_field=category_add.IDENTITY_FIELDS.get(category),
+                caption_field=caption_field,
+                caption_value=saved.get('caption_input', '') if correcting else '',
+                poster_name=PurePosixPath(saved['destination']).stem if proposing and correcting else '',
                 correcting=correcting and not resetting, revision=prior_item['revision'] if prior_item else None,
+                layouts=category_add.layouts(category) if proposing and not base and not previous else (),
             )
 
         if (set(request.form) - declared or any(len(request.form.getlist(k)) != 1 for k in request.form)
@@ -882,30 +884,29 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         background = request.form.get('background', original_color).upper()
         if not re.fullmatch(r'#[0-9A-Fa-f]{6}', background):
             raise Invalid('Enter a background color in #RRGGBB format.')
-        color_mode = request.form.get('logo_color', color_default if proposing or not white_branch else None)
-        if upload and white_branch:
-            color_mode = 'white'
+        color_mode = request.form.get('logo_color', color_default)
         if color_mode is not None and color_mode not in LOGO_COLOR_LABELS:
             raise Invalid('Choose a logo color treatment.')
         proposed_caption = ''
-        if proposing and code_field:
-            code = request.form.get('poster_name', '').strip()
-            if not poster_categories.valid_new_code(category, code):
-                raise Invalid(f'Enter a valid {code_field.lower()} using the catalog format.')
-            path = str(PurePosixPath(path).with_name(code + '.jpg'))
-            require_unmapped_destination(guided, category, path)
-            title = code
-            if logo_kind == 'text':
-                proposed_caption = code
-        elif proposing:
-            provider = PurePosixPath(guided.named_poster_path(
-                category, request.form.get('poster_name', ''), upload,
-                directory=PurePosixPath(path).parent.as_posix(),
-            ))
-            stem = provider.stem
-            path = str(provider.with_name(stem + suffix + '.jpg'))
-            require_unmapped_destination(guided, category, path)
-            title = stem + (f' ({suffix[1:].title()})' if suffix else '')
+        caption_settings = {}
+        dependency_id = None
+        if proposing:
+            entered_caption = request.form.get('caption', '')
+            title, path = category_add.destination(category, path, request.form.get('poster_name', ''),
+                                                   entered_caption, upload)
+            category_add.require_available(category, path)
+            proposed_caption, caption_settings = category_add.caption_for(category, key, entered_caption, title)
+            if category in {'year', 'decade'}:
+                if logo_kind == 'poster':
+                    parent_path = f'{category}/{title}.jpg'
+                    dependency_id = next((key for key, (_, target) in targets.items() if target == parent_path), None)
+                    if dependency_id is None:
+                        raise Invalid(f'Add the base poster {parent_path} before creating its Best Of variant.')
+                    catalog_asset = 'defaults-en/' + parent_path
+                else:
+                    proposed_caption = title
+            if fixed_background:
+                background = original_color
         observed = current(path)
         if action == 'add' and observed is not None:
             raise Invalid('The destination already exists. Open it in Modify.')
@@ -920,7 +921,12 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         if family:
             details['catalog_family'] = family
         if proposing:
-            details['poster_name_only'] = not (suffix or proposed_caption)
+            details.update(caption_settings)
+            details['poster_name_only'] = not (
+                proposed_caption or caption_field or dependency_id
+            )
+            if dependency_id:
+                details['catalog_dependency_id'] = dependency_id
         images = companion_paths(path, logo_stem=stem, logo_kind=logo_kind)
         try:
             with ExitStack() as sources:
@@ -944,8 +950,17 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                     details['reuse_assets'] = ['standard', 'bigger']
                     details.pop('logo_color', None)
                 if not upload:
-                    if proposing and logo_kind == 'logo':
+                    if proposing and logo_kind == 'logo' and not (base or category in category_add.USES_CATALOG_LOGO):
                         raise Invalid('Upload a transparent PNG logo for the new poster.')
+                    if proposing and base and logo_kind == 'logo':
+                        base_key = next((key for key, (_, path) in targets.items() if path == base), None)
+                        if base_key:
+                            base_stem, _ = guided.mapped_logo(category, base_key)
+                            logo_path = companion_paths(base, logo_stem=base_stem).get('logo')
+                            existing = companion_blobs({'logo': logo_path})['logo'] if logo_path else None
+                            if existing:
+                                raw = companion_image(existing, logo_path)
+                                upload = FileStorage(BytesIO(raw), filename='reference-logo.png')
                     if logo_kind == 'poster':
                         if not catalog_asset.startswith('defaults-en/'):
                             raise Invalid('This catalog input cannot be loaded as a published poster.')
@@ -955,7 +970,7 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                             raise Invalid('Publish the source poster before editing this variant.')
                         details['dependency'], raw = parent
                         upload = FileStorage(BytesIO(raw), filename=PurePosixPath(dependency).name)
-                    else:
+                    elif not upload:
                         asset = guided.catalog_logo(category, key)
                         if asset is None:
                             raise Invalid('The catalog artwork is unavailable.')

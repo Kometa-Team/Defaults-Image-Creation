@@ -25,12 +25,20 @@ def test_catalog_category_entry_points(studio, category):
     path = poster_categories.EXAMPLES[category][1]
     key = next(key for key, (_, target) in guided.catalog_targets(category).items() if target == path)
     add = f'/posters/new?action=add&category={category}&propose=1'
-    page = studio.author.get(add, base_url=ORIGIN)
+    page = studio.author.get(add, base_url=ORIGIN, follow_redirects=True)
     assert page.status_code == 200
-    page = studio.author.get(add + '&' + urlencode({'q': path}), base_url=ORIGIN)
+    assert b'Artwork settings' in page.data or b'Save and preview both' in page.data
+    assert b'Find a catalog poster' not in page.data
+    catalog = f'/posters/new?action=add&category={category}&catalog=1'
+    page = studio.author.get(catalog + '&' + urlencode({'q': path}), base_url=ORIGIN)
     assert path.encode() in page.data
     studio.remote.put(path, image_bytes('JPEG', (10, 20, 30)))
     guided.invalidate_replacement_inventory()
+    reference = studio.author.get('/posters/new?' + urlencode({'action': 'add', 'category': category, 'base': path}),
+                                  base_url=ORIGIN, follow_redirects=True)
+    assert reference.status_code == 200, reference.text
+    assert b'Published starting point' in reference.data
+    assert b'Find a catalog poster' not in reference.data
     for action in ('replace', 'delete'):
         page = studio.author.get(f'/posters/new?action={action}&category={category}', base_url=ORIGIN)
         assert page.status_code == 200
@@ -146,18 +154,21 @@ def test_add_from_existing_uses_the_same_branch_and_a_distinct_background(studio
     category = 'chart'
     base = 'chart/color/Simkl Trending Today.jpg'
     studio.remote.put(base, image_bytes('JPEG'))
-    picker = studio.author.get('/posters/new?' + urlencode({'action': 'add', 'category': category, 'base': base}),
-                              base_url=ORIGIN)
-    assert picker.status_code == 200, picker.text
-    assert b'<option selected>chart/color</option>' in picker.data
-    key = next(key for key, (_, path) in guided.catalog_targets(category).items()
-               if path.startswith('chart/color/') and path != base)
-    endpoint = '/posters/new?' + urlencode({'action': 'add', 'category': category, 'base': base, 'poster': key})
-    form = studio.author.get(endpoint, base_url=ORIGIN)
+    form = studio.author.get('/posters/new?' + urlencode({'action': 'add', 'category': category, 'base': base}),
+                             base_url=ORIGIN, follow_redirects=True)
+    assert form.status_code == 200, form.text
+    assert b'Published starting point' in form.data
+    assert b'Find a catalog poster' not in form.data
     color = field(form, 'background')
     assert color not in guided.catalog_backgrounds()
-    response = studio.author.post(endpoint, base_url=ORIGIN, data={'csrf': field(form, 'csrf'), 'background': color})
+    response = studio.author.post(form.request.path + '?' + form.request.query_string.decode(), base_url=ORIGIN, data={
+        'csrf': field(form, 'csrf'), 'background': color, 'white_background': field(form, 'white_background'),
+        'poster_name': 'A New Chart',
+    })
     assert response.status_code == 302, response.text
+    item = studio.store.inspect(response.location.rsplit('/', 1)[1])
+    assert item['request']['guided']['destination'] == 'chart/color/A New Chart.jpg'
+    assert item['request'][WHITE]['guided']['destination'] == 'chart/white/A New Chart.jpg'
 
 
 def test_adding_new_year_stores_the_year_as_filename_and_caption(studio):
@@ -308,3 +319,78 @@ def test_publication_keeps_new_color_and_white_in_one_catalog_and_artwork_draft(
     studio.due()
     assert run_once(studio.store, studio.remote, dic)
     assert receipts(studio.store)[0]['state'] == 'published'
+
+
+
+@pytest.mark.parametrize(('category', 'name', 'caption', 'path'), [
+    ('aspect', '2.55', '', 'aspect/2.55.jpg'),
+    ('audiolanguage', 'qaa', 'English', 'audio_language/qaa.jpg'),
+    ('awards', '2085', '', 'award/pca/2085.jpg'),
+    ('based', 'Novel', 'Based on a Novel', 'based/Novel.jpg'),
+    ('chart', 'A Custom Chart', '', 'chart/color/A Custom Chart.jpg'),
+    ('contentrating', 'TV-STUDIO', '', 'content_rating/us/TV-STUDIO.jpg'),
+    ('country', '', 'New Region', 'country/color/New Region.jpg'),
+    ('decade', '2060', '', 'decade/2060.jpg'),
+    ('network', 'New Channel', '', 'network/color/New Channel.jpg'),
+    ('resolution', '2160p-hdr', '', 'resolution/2160p-hdr.jpg'),
+    ('separators', '', 'Independent Releases', 'separators/amethyst/Independent Releases.jpg'),
+    ('streaming', 'New Service', '', 'streaming/color/New Service.jpg'),
+    ('subtitlelanguage', 'qab', 'English', 'subtitle_language/qab.jpg'),
+    ('videoformat', 'web-pro', '', 'video_format/web-pro.jpg'),
+    ('year', '2060', '', 'year/2060.jpg'),
+])
+def test_start_fresh_creates_new_destination_with_a_full_catalog(studio, category, name, caption, path):
+    for _, existing in guided.catalog_targets(category).values():
+        studio.remote.default_files[existing] = 'a' * 40
+    url = f'/posters/new?action=add&category={category}&propose=1'
+    page = studio.author.get(url, base_url=ORIGIN, follow_redirects=True)
+    assert b'Find a catalog poster' not in page.data
+    data = {'csrf': field(page, 'csrf')}
+    if name:
+        data['poster_name'] = name
+    if caption:
+        data['caption'] = caption
+    if b'name="source"' in page.data and category != 'awards':
+        data['source'] = logo()
+    for background in ('background', 'white_background'):
+        if f'name="{background}"'.encode() in page.data:
+            data[background] = field(page, background)
+    response = studio.author.post(page.request.path + '?' + page.request.query_string.decode(),
+                                  base_url=ORIGIN, data=data)
+    assert response.status_code == 302, response.text
+    item = studio.store.inspect(response.location.rsplit('/', 1)[1])
+    assert item['request']['guided']['destination'] == path
+    if category in BRANCHED:
+        assert item['request'][WHITE]['guided']['destination'] == source_path(path, 'white')
+    if category == 'audiolanguage':
+        assert item['request']['caption'] == 'ENGLISH AUDIO'
+        assert item['request']['guided']['catalog_caption']['template_key'] == 'collections.audio_language.name'
+    if category == 'separators':
+        assert item['request']['guided']['background'] == guided.catalog_backgrounds_by_path(category)[
+            'separators/amethyst/collectionless.jpg']
+    if category in {'audiolanguage', 'separators'}:
+        identity = studio.submit(response.location, render=True)
+        assert studio.decision(response.location).status_code == 302
+        approved = approved_member(studio.store, studio.store.inspect(identity))
+        assert approved['catalog_add']['composer']['logo'] == (
+            'transparent.png' if category == 'audiolanguage' else '@base/amethyst.png')
+
+
+
+def test_start_from_existing_aspect_text_layout_preserves_editable_caption(studio):
+    base = 'aspect/other.jpg'
+    studio.remote.put(base, image_bytes('JPEG', 'green'))
+    form = studio.author.get('/posters/new?' + urlencode({'action': 'add', 'category': 'aspect', 'base': base}),
+                             base_url=ORIGIN, follow_redirects=True)
+    assert b'Published starting point' in form.data
+    assert b'name="source"' not in form.data
+    assert b'name="caption"' in form.data
+    response = studio.author.post(form.request.path + '?' + form.request.query_string.decode(), base_url=ORIGIN, data={
+        'csrf': field(form, 'csrf'), 'background': field(form, 'background'),
+        'poster_name': '2.55', 'caption': 'Wide Screen',
+    })
+    assert response.status_code == 302, response.text
+    item = studio.store.inspect(response.location.rsplit('/', 1)[1])
+    assert item['request']['guided']['destination'] == 'aspect/2.55.jpg'
+    assert item['request']['guided']['logo_kind'] == 'text'
+    assert item['request']['caption'] == 'WIDE SCREEN'
