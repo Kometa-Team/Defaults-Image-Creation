@@ -32,9 +32,6 @@
 </nav>
 {% else %}
 <h1>{% if correcting or action == 'replace' %}Modify {{ title }}{% elif base %}Add a poster based on {{ base.rsplit('/', 1)[-1].removesuffix('.jpg') }}{% elif proposing %}Add {{ 'an' if policy.name[0] | lower in 'aeiou' else 'a' }} {{ policy.name | lower }} poster{% else %}Add {{ title }}{% endif %}</h1>
-{% if proposing and not previous and not base %}
-<p><a href="{{ url_for('new', action='add', category=category, catalog=1) }}">Add artwork to an existing catalog entry</a></p>
-{% endif %}
 {% include '_add_layouts.html' %}
 <div class="split">
   {% if action == 'add' and not reference %}

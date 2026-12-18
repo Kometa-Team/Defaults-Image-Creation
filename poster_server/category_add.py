@@ -26,8 +26,6 @@ CAPTION_FILENAMES = frozenset({'country', 'separators'})
 USES_CATALOG_LOGO = frozenset({'awards'})
 COMPOSED_CAPTIONS = frozenset({'audiolanguage', 'subtitlelanguage', 'separators'})
 CODES = {
-    'audiolanguage': r'[a-z]{2,3}(?:-[a-z0-9]{2,8}){0,2}',
-    'subtitlelanguage': r'[a-z]{2,3}(?:-[a-z0-9]{2,8}){0,2}',
     'contentrating': r'[A-Za-z0-9][A-Za-z0-9+-]{0,23}',
     'resolution': r'[A-Za-z0-9][A-Za-z0-9-]{0,23}',
     'videoformat': r'[A-Za-z0-9][A-Za-z0-9_-]{0,31}',
@@ -125,6 +123,12 @@ def destination(category, template_path, name, caption, upload):
     if stem.lower().endswith('.jpg'):
         stem = stem[:-4]
     suffix = poster_categories.provider_suffix(category, template_path)
+    if category in {'audiolanguage', 'subtitlelanguage'}:
+        from .language_codes import name_for
+
+        stem = stem.lower()
+        name_for(stem)
+        return stem, guided.canonical_path(f'{directory}/{stem}.jpg', category)
     if category in poster_categories.CODE_FIELDS or category in CODES:
         if category in poster_categories.CODE_FIELDS:
             valid = poster_categories.valid_new_code(category, stem)
