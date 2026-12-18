@@ -48,9 +48,13 @@ def test_catalog_category_entry_points(studio, category):
     page = studio.author.get(f'/posters/new?action=replace&category={category}&poster={key}', base_url=ORIGIN)
     assert page.status_code == 200
     assert path.encode() in page.data
-    target = studio.author.post(f'/posters/new?action=replace&category={category}&poster={key}', base_url=ORIGIN, data={
-        'csrf': field(page, 'csrf'), 'published_blob': field(page, 'published_blob'),
-    })
+    data = {'csrf': field(page, 'csrf')}
+    if category in {'year', 'decade'}:
+        data.update(background='#123456', font=poster_categories.catalog(category)[0][key].data['composer']['font'])
+    else:
+        data['published_blob'] = field(page, 'published_blob')
+    target = studio.author.post(f'/posters/new?action=replace&category={category}&poster={key}',
+                                base_url=ORIGIN, data=data)
     assert target.status_code == 302, target.text
     item = studio.store.inspect(target.headers['Location'].rsplit('/', 1)[1])
     assert item['request']['guided']['destination'] == path

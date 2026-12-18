@@ -7,7 +7,17 @@
 {% endmacro %}
 {% block content %}
 <a class="back" href="{{ url_for('new', revise=previous, action=action, per_page=page_size) }}">Choose another category</a>
-<h1>{{ {'replace': 'Modify a', 'add': ('Add an' if policy.name[0] | lower in 'aeiou' else 'Add a'), 'delete': 'Delete'}[action] }} {{ policy.name | lower }} {{ 'posters' if action == 'delete' else 'poster' }}</h1>
+{% set group = grouped_category(category) %}
+<h1>{{ {'replace': 'Modify a', 'add': ('Add an' if policy.name[0] | lower in 'aeiou' else 'Add a'), 'delete': 'Delete'}[action] }} {{ (group_labels[group] if group == 'language' and action != 'delete' else policy.name) | lower }} {{ 'posters' if action == 'delete' else 'poster' }}</h1>
+{% if group == 'calendar' or (group == 'language' and action == 'delete') %}
+<nav class="actions submission-filters" aria-label="{{ group_labels[group] }}">
+  {% for value in category_groups[group] %}
+  <a class="button quiet" href="{{ url_for('new', action=action, category=value, per_page=page_size, revise=previous) }}"{% if value == category %} aria-current="page"{% endif %}>
+    {{ 'Decades' if value == 'decade' else ('Years' if value == 'year' else ('Audio Language' if value == 'audiolanguage' else 'Subtitle Language')) }}
+  </a>
+  {% endfor %}
+</nav>
+{% endif %}
 {% if action == 'add' %}
 <p><a class="button" href="{{ url_for('new', action='add', category=category, propose=1, revise=previous) }}">Start fresh</a></p>
 <h2>Start from an existing poster</h2>

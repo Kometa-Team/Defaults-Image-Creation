@@ -12,8 +12,8 @@
 <h1>{{ actions[action] }}</h1>
 <h2>Choose a category</h2>
 <div class="actions">
-  {% for key,policy in categories.items() %}
-  <a class="button" data-category-loading href="{{ url_for('new', revise=previous, action=action, category=key, per_page=request.args.get('per_page')) }}">{{ policy.name }}<span class="preview-spinner" aria-hidden="true" hidden></span></a>
+  {% for key,label in category_choices.items() %}
+  <a class="button" data-category-loading href="{{ url_for('new', revise=previous, action=action, category=key, per_page=request.args.get('per_page')) }}">{{ label }}<span class="preview-spinner" aria-hidden="true" hidden></span></a>
   {% endfor %}
 </div>
 <p class="small muted" role="status" data-category-status></p>

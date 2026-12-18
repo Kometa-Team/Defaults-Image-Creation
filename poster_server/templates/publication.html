@@ -28,7 +28,7 @@
   <h2>{{ result.plan.batches|length }} planned GitHub pull requests</h2>
   {% if catalog_drafts %}<p>Up to {{ catalog_drafts }} additional DIC {{ 'draft' if catalog_drafts == 1 else 'drafts' }} for catalog changes. Studio verifies those merges before drafting the corresponding artwork changes.</p>{% endif %}
   {% for batch in result.plan.batches %}
-    <h3>{{ batch.members|length }} posters ? {{ (batch.bytes / 1048576)|round(1) }} MiB</h3>
+    <h3>{{ batch.members|length }} posters ? {{ 'Render at publication' if batch.members|selectattr('era_artwork', 'defined')|list else ((batch.bytes / 1048576)|round(1) ~ ' MiB') }}</h3>
     <ul>
       {% for member in batch.members %}
       <li><a href="{{ url_for('detail',identity=member.id,revision=member.revision) }}">{{ member.destination }}</a>
@@ -36,6 +36,10 @@
         {% if member.catalog_add %}<p>Studio prepares the catalog {{ ('entries' if member.catalog_add.composer.logo == 'transparent.png' else 'entries and logos') if member.white_variant else 'entry and logo' }} before drafting the artwork pull request.</p>{% endif %}
         {% if member.rename %}
         <p>Rename <code>{{ member.rename.original.path }}</code> and its existing logo and overlays.</p>
+        {% endif %}
+        {% if member.era_settings %}
+        <p>Update the shared calendar catalog settings and {{ member.era_artwork|length + 1 }} related artwork files.</p>
+        <ul>{% for row in member.era_artwork %}<li>{{ row.destination }}</li>{% endfor %}</ul>
         {% endif %}
         {% if member.companions or member.white_variant %}
         <ul>

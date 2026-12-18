@@ -76,6 +76,9 @@ def approved_member(store, item, *, require_pair=True):
     rename = intent.get('rename')
     if item['status'] != 'approved' or item['artifact'] != ('source' if deleting or rename else 'poster.jpg'):
         raise Invalid('Current revision is not an approved JPEG')
+    if require_pair:
+        from .era_groups import require_group
+        require_group(item['request'])
     try:
         validate_pair(item['request'], required_pair=require_pair)
     except ValueError as error:
@@ -133,6 +136,15 @@ def approved_member(store, item, *, require_pair=True):
             from .catalog_addition import binding
             white_member['catalog_add'] = binding(white, white_member['companions'].get('logo'), white=True)
         member[WHITE] = white_member
+    if item['request'].get('era_group'):
+        from .era_groups import member_artwork
+
+        group = item['request']['era_group']
+        member['era_artwork'] = member_artwork(item)
+        member['era_settings'] = dict(scope=group['scope'], updates=group['updates'],
+                                      paths=[row['path'] for row in group['targets']])
+        if previous and previous['sha256'] == member['sha256']:
+            member['change'] = 'unchanged'
     if catalog_add:
         from .catalog_addition import binding
 
@@ -165,6 +177,7 @@ def member_files(member, *, prefix=''):
         yield dict(row, id=member['id'], revision=member['revision'], asset=prefix + COMPANIONS[asset])
     if WHITE in member:
         yield from member_files(member[WHITE], prefix='white/')
+    yield from member.get('era_artwork', ())
 
 
 def rename_files(member, original, destination, *, shared=False):
@@ -176,6 +189,9 @@ def rename_files(member, original, destination, *, shared=False):
 
 def member_cost(member):
     changed = [file for file in member_files(member) if file.get('change') != 'unchanged']
+    if any(file.get('deferred') for file in changed):
+        # Reserve a full batch for one approved recipe; enforce actual bytes after rendering.
+        return len(changed), limits()[1]
     return len(changed), sum(file['size'] for file in changed if not file.get('rename_target'))
 
 
@@ -238,7 +254,7 @@ def matches_destination(member, occupied):
 
 
 def catalog_operation(member):
-    return next((key for key in ('retirement', 'rename', 'catalog_add') if member.get(key)), None)
+    return next((key for key in ('retirement', 'rename', 'catalog_add', 'era_settings') if member.get(key)), None)
 
 
 def preview(store, actor, selected=None, *, client=None):
@@ -289,12 +305,12 @@ def preview(store, actor, selected=None, *, client=None):
             reason = ('Approved deletion target changed' if member.get('action') == 'delete' else
                       'Approved replacement preimage changed' if member['previous'] else
                       'Destination already exists or collides with an existing path')
-        elif not count or (WHITE not in member and not member.get('companions') and member.get('action') != 'delete'
+        elif not count or (WHITE not in member and not member.get('era_artwork') and not member.get('companions') and member.get('action') != 'delete'
                            and member['previous'] and member['previous']['sha256'] == member['sha256']):
             reason = 'Current artwork already matches the approved artwork'
         elif count > max_files or size > max_bytes or any(
                 not 0 < file['size'] <= MAX_ARTIFACT_BYTES for file in files
-                if file.get('change') != 'unchanged'):
+                if file.get('change') != 'unchanged' and not file.get('deferred')):
             reason = 'Approved artwork exceeds the configured batch file or byte limit'
         else:
             eligible.append(member)
@@ -307,7 +323,7 @@ def preview(store, actor, selected=None, *, client=None):
     plan = batch_plan(manifest, max_files=max_files, max_bytes=max_bytes, member_cost=member_cost)
     if any(catalog_operation(member) for member in eligible):
         batches = []
-        for change in (None, 'retirement', 'rename', 'catalog_add'):
+        for change in (None, 'retirement', 'rename', 'catalog_add', 'era_settings'):
             group = [member for member in eligible if catalog_operation(member) == change]
             grouped = sealed(dict(kind=manifest['kind'], baseline=manifest['baseline'], members=group))
             batches.extend(batch_plan(grouped, max_files=max_files, max_bytes=max_bytes, member_cost=member_cost)['batches'])

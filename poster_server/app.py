@@ -43,12 +43,13 @@ PREVIEW_FAILURES = {
 }
 
 
-def process(store, identity, *, expected_revision=None):
+def process(store, identity, *, expected_revision=None, claimed=False):
     item = store.item(identity)
     revision = item['revision']
     if expected_revision is not None and revision != expected_revision:
         raise Invalid('This revision changed. Open the current submission to preview it.')
-    store.claim(identity,revision)
+    if not claimed:
+        store.claim(identity,revision)
     folder = store.directory(identity,revision)
     # No dotenv, Python injection variables, credentials, model settings or
     # production paths are inherited by the worker. A fixed trusted script runs.
@@ -63,8 +64,11 @@ def process(store, identity, *, expected_revision=None):
         # the script argument fixed and relative to trusted source, rather than
         # weakening its credential filter to admit an absolute PWD-prefixed path.
         failure = 'worker_unavailable'
-        result = run_process([os.path.abspath(sys.executable),'-I','-B','poster_server/worker.py',str(folder)],
-                             cwd=ROOT,env=env,timeout=90)
+        era = item['request'].get('era_group')
+        script = 'poster_server/era_worker.py' if era else 'poster_server/worker.py'
+        timeout = max(90, len(era.get('preview_paths', era['targets']))*12) if era else 90
+        result = run_process([os.path.abspath(sys.executable),'-I','-B',script,str(folder)],
+                             cwd=ROOT,env=env,timeout=timeout)
         if result.returncode != 0:
             failure = 'memory_limit' if result.returncode == 70 else 'render_failed'
             raise Invalid('Processing failed')
@@ -83,6 +87,8 @@ def process(store, identity, *, expected_revision=None):
         check_companions(item['request'], value['validation'], folder)
         from .variants import verify
         verify(item['request'], value['validation'], folder)
+        from .era_groups import verify as verify_era
+        verify_era(item['request'], value['validation'], folder)
         store.finish(identity,revision,value)
         return
     except DiagnosticError as error:
@@ -279,12 +285,24 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         session.clear()
         return redirect(url_for('login'))
 
-    from .variants import LANGUAGE_PAIRS, WHITE, pair_labels
+    from .variants import pair_labels
     from .guided import ACTION_LABELS, CATEGORIES, LOGO_COLOR_LABELS, NAME_ONLY_CATEGORIES, WHITE_LOGO_CATEGORIES
     app.jinja_env.globals.update(action_labels=ACTION_LABELS, white_logo_categories=WHITE_LOGO_CATEGORIES,
                                  logo_color_labels=LOGO_COLOR_LABELS, name_only_categories=NAME_ONLY_CATEGORIES, pair_labels=pair_labels)
     submission_actions = {'all': 'All actions', **ACTION_LABELS}
-    submission_categories = {'all': 'All categories', **{key: policy['name'] for key, policy in CATEGORIES.items()}}
+    category_groups = {'calendar': ('decade', 'year'), 'language': ('audiolanguage', 'subtitlelanguage')}
+    group_labels = {'calendar': 'Decade / Year', 'language': 'Audio / Subtitle Language'}
+
+    def grouped_category(category):
+        return next((group for group, members in category_groups.items() if category in members), category)
+
+    category_choices = {}
+    for category, policy in CATEGORIES.items():
+        group = grouped_category(category)
+        category_choices[group] = group_labels.get(group, policy['name'])
+    submission_categories = {'all': 'All categories', **category_choices}
+    app.jinja_env.globals.update(category_choices=category_choices, category_groups=category_groups,
+                                 grouped_category=grouped_category, group_labels=group_labels)
 
     def submission_category(metadata):
         intent = metadata.get('guided', {})
@@ -294,9 +312,7 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
 
     def submission_category_label(metadata):
         category = submission_category(metadata)
-        if category in LANGUAGE_PAIRS and WHITE in metadata:
-            return 'Audio Language & Subtitle Language'
-        return submission_categories.get(category)
+        return submission_categories.get(grouped_category(category))
 
     def submission_action(metadata):
         intent = metadata.get('guided', {})
@@ -311,7 +327,7 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
 
     def submission_filters():
         view = request.args.get('action', 'all')
-        category = request.args.get('category', 'all')
+        category = grouped_category(request.args.get('category', 'all'))
         if view not in submission_actions or category not in submission_categories:
             abort(400)
         return view, category
@@ -330,11 +346,10 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             item['action'] = submission_action(item['metadata'])
             item['category'] = submission_category(item['metadata'])
             item['category_label'] = submission_category_label(item['metadata'])
-            item['paired_category'] = submission_category(item['metadata'].get(WHITE, {}))
             item['color_exception'] = logo_color_exception(item['metadata'])
             item['family'] = item['metadata'].get('guided', {}).get('catalog_family')
         matching = [item for item in items if (view == 'all' or item['action'] == view)
-                    and (category == 'all' or category in {item['category'], item['paired_category']})
+                    and (category == 'all' or grouped_category(item['category']) == category)
                     and (not family or item['family'] == family)]
         page_size = 25
         pages = max(1, (len(matching) + page_size - 1) // page_size)
@@ -481,6 +496,11 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         prior_intent = prior_request.get('guided', {})
         action = request.args.get('action')
         category = request.args.get('category')
+        if category in category_groups:
+            if request.method not in {'GET', 'HEAD'} or action not in guided.ACTIONS:
+                abort(404)
+            return redirect(url_for('new', action=action, category=category_groups[category][0],
+                                    revise=previous, per_page=request.args.get('per_page')))
         reset = action == 'replace' and request.args.get('reset') == '1'
         base = request.args.get('base')
         if (action is not None and action not in guided.ACTIONS) or (
@@ -789,6 +809,11 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         from .variants import PAIRED
 
         paired = category in PAIRED
+        if action == 'replace' and category in {'year', 'decade'} and key in targets:
+            from .era_groups import base_path, editor as era_editor
+
+            if base_path(targets[key][1]):
+                return era_editor(store, category, key, previous, prior_item)
         if paired and key is not None:
             from .variant_editor import editor
 
@@ -1343,6 +1368,7 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             abort(404)
         return redirect(url_for('replacement_thumbnail', category=example_category, blob=entry['blob']))
 
+    @app.template_global()
     def background_details(color, label):
         if isinstance(color, str) and re.fullmatch(r'#[0-9A-Fa-f]{6}', color):
             return dict(hex=color.upper(), rgb=tuple(bytes.fromhex(color[1:])), label=label)
@@ -1407,9 +1433,11 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         companions = companion_rows(item) if item['status'] != 'stale' else {}
         from .variants import WHITE, required, white_item
 
+        from .era_groups import required as era_required
+        era_needed = era_required(intent) and not item['request'].get('era_group')
         white = item['request'].get(WHITE)
         white_companions = companion_rows(white_item(item)) if white and WHITE in item['report'] and item['status'] != 'stale' else {}
-        return render_template('detail.html', white=white, pairing_needed=required(intent) and not white,
+        return render_template('detail.html', white=white, era_needed=era_needed, pairing_needed=required(intent) and not white,
                                white_companions=white_companions,
                                white_poster_change=poster_change(white_item(item))
                                if white and WHITE in item['report'] and item['status'] != 'stale' else None,
@@ -1451,7 +1479,16 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         revision = request.form.get('revision', type=int)
         if 'revision' in request.form and revision is None:
             raise Invalid('An exact revision is required.')
-        process(store,identity,expected_revision=revision)
+        if item['request'].get('era_group'):
+            from threading import Thread
+
+            if revision is not None and revision != item['revision']:
+                raise Invalid('This revision changed. Open the current submission to preview it.')
+            store.claim(identity, item['revision'])
+            Thread(target=process, args=(store, identity),
+                   kwargs={'expected_revision': item['revision'], 'claimed': True}, daemon=True).start()
+        else:
+            process(store,identity,expected_revision=revision)
         return redirect(url_for('detail',identity=identity))
 
     def reviewed_destination(item, token):
@@ -1500,11 +1537,17 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
 
     def target_for_review(item, path):
         from .variants import WHITE, validate_pair
+        from .era_groups import require_group
 
+        require_group(item['request'])
         try:
             validate_pair(item['request'], required_pair=True)
         except ValueError as error:
             raise Invalid(str(error)) from error
+        if item['request'].get('era_group'):
+            from .era_groups import review_preimages
+
+            return review_preimages(item['request'])
         if WHITE in item['request']:
             from .variant_editor import review_preimages
 
@@ -1587,7 +1630,29 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
 
     @app.get('/submissions/<identity>/<int:revision>/<asset>')
     def image(identity,revision,asset):
-        item = accessible(identity,revision)
+        era_asset = re.fullmatch(r'era-([0-9]{1,2})(-prior)?', asset)
+        item = accessible(identity,revision,inspect=not era_asset)
+        if era_asset:
+            group = item['request'].get('era_group')
+            if not group or item['status'] in {'stale', 'failed', 'processing'} or not item['artifact']:
+                abort(404)
+            index = int(era_asset[1])
+            if index >= len(group['targets']):
+                abort(404)
+            row = group['targets'][index]
+            proof = next((proof for proof in item['report']['era_group'] if proof['path'] == row['path']), None)
+            if not proof:
+                abort(404)
+            if era_asset[2]:
+                from .replacement import image_from
+                if not row['previous']:
+                    abort(404)
+                return send_file(BytesIO(image_from(row['previous'])), mimetype='image/jpeg',
+                                 conditional=False, etag=False)
+            path = regular(store.directory(identity,revision), row['artifact'])
+            if sha256(path) != proof['sha256']:
+                abort(404)
+            return send_file(path, mimetype='image/jpeg', conditional=False, etag=False)
         from .artwork import COMPANIONS, companion_rows
         from .variants import WHITE, white_item
 
