@@ -279,9 +279,10 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         session.clear()
         return redirect(url_for('login'))
 
+    from .variants import LANGUAGE_PAIRS, WHITE, pair_labels
     from .guided import ACTION_LABELS, CATEGORIES, LOGO_COLOR_LABELS, NAME_ONLY_CATEGORIES, WHITE_LOGO_CATEGORIES
     app.jinja_env.globals.update(action_labels=ACTION_LABELS, white_logo_categories=WHITE_LOGO_CATEGORIES,
-                                 logo_color_labels=LOGO_COLOR_LABELS, name_only_categories=NAME_ONLY_CATEGORIES)
+                                 logo_color_labels=LOGO_COLOR_LABELS, name_only_categories=NAME_ONLY_CATEGORIES, pair_labels=pair_labels)
     submission_actions = {'all': 'All actions', **ACTION_LABELS}
     submission_categories = {'all': 'All categories', **{key: policy['name'] for key, policy in CATEGORIES.items()}}
 
@@ -290,6 +291,12 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         template_category = metadata.get('template_snapshot', {}).get('definition', {}).get('category', '')
         category = intent.get('category') or template_category.lower()
         return category if category in CATEGORIES else None
+
+    def submission_category_label(metadata):
+        category = submission_category(metadata)
+        if category in LANGUAGE_PAIRS and WHITE in metadata:
+            return 'Audio Language & Subtitle Language'
+        return submission_categories.get(category)
 
     def submission_action(metadata):
         intent = metadata.get('guided', {})
@@ -322,10 +329,12 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             item['metadata'] = json.loads(item['request'])
             item['action'] = submission_action(item['metadata'])
             item['category'] = submission_category(item['metadata'])
+            item['category_label'] = submission_category_label(item['metadata'])
+            item['paired_category'] = submission_category(item['metadata'].get(WHITE, {}))
             item['color_exception'] = logo_color_exception(item['metadata'])
             item['family'] = item['metadata'].get('guided', {}).get('catalog_family')
         matching = [item for item in items if (view == 'all' or item['action'] == view)
-                    and (category == 'all' or item['category'] == category)
+                    and (category == 'all' or category in {item['category'], item['paired_category']})
                     and (not family or item['family'] == family)]
         page_size = 25
         pages = max(1, (len(matching) + page_size - 1) // page_size)
@@ -361,6 +370,7 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                 raise Invalid('A selected submission changed. Refresh the queue and select it again.')
             item['action'] = submission_action(item['request'])
             item['category'] = submission_category(item['request'])
+            item['category_label'] = submission_category_label(item['request'])
             item['color_exception'] = logo_color_exception(item['request'])
             items.append(item)
         if action == 'confirm_withdraw':
@@ -776,9 +786,9 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         correcting = bool(prior_item and saved.get('catalog_editor') and saved.get('action') == action
                           and prior['template'] == key and saved.get('base_poster') == base
                           and saved.get('proposed') == proposing)
-        from create_defaults.bulk.poster_destinations import BRANCHED
+        from .variants import PAIRED
 
-        paired = category in BRANCHED
+        paired = category in PAIRED
         if paired and key is not None:
             from .variant_editor import editor
 
@@ -1293,9 +1303,8 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         return send_file(logo, mimetype='image/png', conditional=False, etag=False)
 
     def example_locations(category, layout=None):
-        from create_defaults.bulk.poster_destinations import BRANCHED
         from . import guided
-        from .variants import source_path
+        from .variants import PAIRED, source_path
 
         policy = guided.CATEGORIES[category]
         path = policy['example']
@@ -1304,7 +1313,7 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             if selected is None:
                 abort(404)
             path = selected[1]
-        if category in BRANCHED:
+        if category in PAIRED:
             return {branch: source_path(path, branch) for branch in ('color', 'white')}
         return {'poster': path}
 
@@ -1325,17 +1334,21 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         if 'blob' in policy and path == policy['example']:
             raw = published_example(policy['blob'], path)
             return send_file(BytesIO(raw), mimetype='image/jpeg', conditional=False, etag=False)
-        _, entries = guided.category_snapshot(category, refresh=False)
+        from create_defaults.bulk.poster_destinations import category_for
+
+        example_category = category_for(path)
+        _, entries = guided.category_snapshot(example_category, refresh=False)
         entry = entries.get(collision_key(path))
         if not entry or entry['path'] != path:
             abort(404)
-        return redirect(url_for('replacement_thumbnail', category=category, blob=entry['blob']))
+        return redirect(url_for('replacement_thumbnail', category=example_category, blob=entry['blob']))
 
     def background_details(color, label):
         if isinstance(color, str) and re.fullmatch(r'#[0-9A-Fa-f]{6}', color):
             return dict(hex=color.upper(), rgb=tuple(bytes.fromhex(color[1:])), label=label)
         return None
 
+    @app.template_global()
     def catalog_background(path):
         from .guided import catalog_backgrounds_by_path
 
@@ -1350,7 +1363,8 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
     def category_examples(category, layout=None):
         from .guided import published_url
 
-        return [dict(path=path, label=branch.title() if branch != 'poster' else '',
+        labels = dict(zip(('color', 'white'), pair_labels(category)))
+        return [dict(path=path, label=labels.get(branch, ''),
                      background=catalog_background(path), published_url=published_url(path),
                      image_url=url_for('example', category=category, layout=layout,
                                        variant=branch if branch != 'poster' else None))
@@ -1407,7 +1421,7 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                                dependency=dependency, reviewing=reviewing, retirement=retirement, catalog=catalog,
                                receipt=receipt, translation_issue=issue, weblate=WEBLATE,
                                action_label=ACTION_LABELS[submission_action(item['request'])],
-                               category_label=submission_categories.get(submission_category(item['request'])))
+                               category_label=submission_category_label(item['request']))
 
     def caption_issue(submission):
         try:

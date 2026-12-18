@@ -15,7 +15,7 @@ from .artwork import identity, paths
 from .publication_plan import collision_key
 from .replacement import companion_blobs, companion_image, current_artwork, same_image
 from .storage import Invalid, MAX_UPLOAD
-from .variants import WHITE, source_path
+from .variants import LANGUAGE_PAIRS, WHITE, pair_category, pair_labels, source_path
 
 
 def pair_keys(category, key):
@@ -23,29 +23,35 @@ def pair_keys(category, key):
     if key not in targets:
         abort(404)
     filename = targets[key][1]
-    by_path = {path: selection for selection, (_, path) in targets.items()}
-    keys = {branch: by_path.get(source_path(filename, branch)) for branch in ('color', 'white')}
+    keys = {}
+    for branch in ('color', 'white'):
+        branch_targets = guided.catalog_targets(pair_category(category, branch))
+        keys[branch] = next((selection for selection, (_, path) in branch_targets.items()
+                             if path == source_path(filename, branch)), None)
     if any(value is None for value in keys.values()):
-        raise Invalid('This filename needs matching Color and White catalog entries.')
+        labels = pair_labels(category)
+        raise Invalid(f'This filename needs matching {labels[0]} and {labels[1]} catalog entries.')
     return keys
 
 
 def variants_for(category, keys, saved, proposing, base, store, previous):
-    targets = guided.catalog_targets(category)
     occupied = set()
     if proposing or base:
         occupied.update(guided.catalog_backgrounds() | store.draft_backgrounds(previous))
     variants = {}
     for branch, key in keys.items():
-        title, path = targets[key]
-        original_color, caption, _ = guided.replacement_defaults(category, key)
+        branch_category = pair_category(category, branch)
+        title, path = guided.catalog_targets(branch_category)[key]
+        original_color, caption, _ = guided.replacement_defaults(branch_category, key)
         color = saved.get(branch, {}).get('guided', {}).get('background') or original_color
-        if proposing or base:
+        if category in LANGUAGE_PAIRS and branch == 'white':
+            color = variants['color']['color']
+        elif proposing or base:
             if color in occupied:
-                starting_color = guided.catalog_backgrounds_by_path(category).get(source_path(base, branch)) if base else None
+                starting_color = guided.catalog_backgrounds_by_path(branch_category).get(source_path(base, branch)) if base else None
                 color = guided.nearby_background(starting_color or color, occupied)
             occupied.add(color)
-        variants[branch] = dict(key=key, title=title, path=path, caption=caption,
+        variants[branch] = dict(key=key, category=branch_category, title=title, path=path, caption=caption,
                                 color=color, original_color=original_color)
     return variants
 
@@ -114,7 +120,10 @@ def editor(store, *, action, category, key, previous, prior_item, base, proposin
             saved['white' if prior['template'] == keys['white'] else 'color'] = prior
     variants = variants_for(category, keys, saved, proposing, base, store, previous)
     caption_field = category_add.caption_field_for(category, poster_categories.catalog(category)[0][keys['color']])
+    language_pair = category in LANGUAGE_PAIRS
     inventory = guided.category_snapshot(category)[1] if not proposing or base else {}
+    if language_pair and (not proposing or base):
+        inventory = {**inventory, **guided.category_snapshot(pair_category(category, 'white'))[1]}
     if base and base != prior_intent.get('base_poster') and (inventory.get(collision_key(base)) or {}).get('path') != base:
         abort(404)
     for row in variants.values():
@@ -122,20 +131,20 @@ def editor(store, *, action, category, key, previous, prior_item, base, proposin
         if source and source['path'] != row['path']:
             raise Invalid('The catalog filename conflicts with published artwork.')
         row['published'] = source if not proposing else None
-        row['kind'] = poster_categories.logo_kind(poster_categories.catalog(category)[0][row['key']])
+        row['kind'] = poster_categories.logo_kind(poster_categories.catalog(row['category'])[0][row['key']])
     if not proposing:
         present = [row['published'] for row in variants.values()]
         if action == 'replace' and not any(present):
             abort(404)
         if action == 'add' and all(present):
-            raise Invalid('Both variants are already published. Open the pair in Modify.')
+            raise Invalid('Both posters are already published. Open the pair in Modify.')
     suffix = poster_categories.provider_suffix(category, variants['color']['path']) if proposing else ''
     if request.method in {'GET', 'HEAD'}:
         references = {branch: inventory.get(collision_key(source_path(base, branch)))
                       for branch in variants} if base else {}
         return render_template('variant_editor.html', category=category, policy=guided.CATEGORIES[category],
                                action=action, previous=previous, variants=variants, proposing=proposing, base=base,
-                               references=references, key=keys['color'],
+                               references=references, key=keys['color'], language_pair=language_pair, pair_labels=pair_labels(category),
                                title=variants['color']['title'], correcting=same and not resetting, suffix=suffix,
                                identity_field=category_add.IDENTITY_FIELDS.get(category),
                                caption_field=caption_field,
@@ -173,13 +182,18 @@ def editor(store, *, action, category, key, previous, prior_item, base, proposin
         for branch, row in variants.items():
             row['path'] = source_path(color_path, branch)
             row['title'] = title
-            row['new_caption'], row['caption_settings'] = category_add.caption_for(category, row['key'], caption_input, title)
-        category_add.require_available(category, *(row['path'] for row in variants.values()))
+            row['new_caption'], row['caption_settings'] = category_add.caption_for(row['category'], row['key'], caption_input, title)
+            category_add.require_available(row['category'], row['path'])
     observed = current_artwork([row['path'] for row in variants.values()])
     all_paths = {}
     for branch, row in variants.items():
         form_prefix = 'white_' if branch == 'white' else ''
-        row['color'] = request.form.get(form_prefix + 'background', row['color']).upper()
+        if language_pair and branch == 'white':
+            row['color'] = variants['color']['color']
+            if request.form.get('white_background', row['color']).upper() != row['color']:
+                raise Invalid('Both language posters must use the same background color.')
+        else:
+            row['color'] = request.form.get(form_prefix + 'background', row['color']).upper()
         if not re.fullmatch(r'#[0-9A-Fa-f]{6}', row['color']):
             raise Invalid('Enter a HEX background color for both variants.')
         verified = observed[row['path']]
@@ -206,7 +220,7 @@ def editor(store, *, action, category, key, previous, prior_item, base, proposin
     folder = store.directory(previous, prior_item['revision']) if saved else None
     prepared = {}
     for branch, row in variants.items():
-        details = dict(catalog_editor=True, action=action, category=category, destination=row['path'],
+        details = dict(catalog_editor=True, action=action, category=row['category'], destination=row['path'],
                        previous=row['previous'], proposed=proposing, background=row['color'], logo_kind=row['kind'])
         if base:
             details['base_poster'] = base
@@ -249,7 +263,7 @@ def editor(store, *, action, category, key, previous, prior_item, base, proposin
             elif proposing and not base and row['kind'] == 'logo':
                 raise Invalid('Upload a color PNG logo. Studio can use it to create the White variant.')
             else:
-                raw = catalog_source(category, row['key'])
+                raw = catalog_source(row['category'], row['key'])
                 details['logo_source'] = 'catalog'
         if row['shared'] and any(companions.values()):
             details['shared_catalog_logo'] = True

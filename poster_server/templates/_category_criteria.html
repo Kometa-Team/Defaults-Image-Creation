@@ -8,7 +8,7 @@
     {% for example in examples %}
     <figure>
       <a href="{{ example.published_url }}">
-        <img class="category-example" src="{{ example.image_url }}" alt="Published {{ policy.name }} {{ example.label ~ ' ' if example.label else '' }}poster example">
+        <img class="category-example" src="{{ example.image_url }}" alt="Published {{ example.label or policy.name }} poster example">
       </a>
       <figcaption>{% if example.label %}<strong>{{ example.label }}</strong><br>{% endif %}{{ example.path }} on Default-Images{{ preview_background(example.background) }}</figcaption>
     </figure>
