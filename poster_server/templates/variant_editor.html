@@ -7,9 +7,13 @@
 <p><a href="{{ url_for('new', action='add', category=category, catalog=1) }}">Add artwork to an existing catalog entry</a></p>
 {% endif %}
 {% include '_add_layouts.html' %}
+{% if action == 'add' and not (variants.color.published or variants.white.published or references) %}
+  {% with example_layout=key %}{% include '_category_criteria.html' %}{% endwith %}
+{% endif %}
 {% if variants.color.published or variants.white.published or references %}
 <section class="panel preview">
   <h2>{{ 'Published starting point' if references else 'Published artwork' }}</h2>
+  {% if action == 'add' %}<p>{{ policy.criteria }}</p>{% endif %}
   <div class="poster-comparison">
     {% for branch, variant in variants.items() %}
     <figure>

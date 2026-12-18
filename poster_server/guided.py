@@ -52,7 +52,10 @@ CATEGORIES = {
     'seasonal': {'name': 'Seasonal', 'example': 'seasonal/aapi.jpg'},
     'studio': {'name': 'Studio', 'example': 'studio/101 Studios.jpg'},
 }
-CATEGORIES.update({key: {'name': name, 'example': path} for key, (name, path) in poster_categories.EXAMPLES.items()})
+CATEGORIES.update({
+    key: {'name': name, 'example': path, 'criteria': poster_categories.CRITERIA[key]}
+    for key, (name, path) in poster_categories.EXAMPLES.items()
+})
 DEFINITION_REQUIRED = 'This separate poster needs a catalog entry before publication.'
 
 

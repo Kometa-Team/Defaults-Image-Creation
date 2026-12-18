@@ -1,5 +1,5 @@
 {% extends 'base.html' %}
-{% from '_background_color.html' import preview_background %}{% block content %}
+{% block content %}
 {% if not action %}
 <h1>What do you want to do?</h1>
 <div class="actions">
@@ -22,17 +22,7 @@
 <a class="back" href="{{ url_for('new', revise=previous, action=action, category=category if proposing else none) }}">{{ 'Back to posters' if proposing else 'Choose another category' }}</a>
 <h1>{{ 'Modify ' ~ prior_request.title if correcting else actions[action] }}</h1>
 <div class="split">
-  <section class="panel">
-    <h2>{{ policy.name }} criteria</h2>
-    <p>{{ policy.criteria|default('Use a transparent PNG logo. Studio uses the catalog layout and typography.') }}</p>
-    {% if action == 'delete' %}<p>Check the exact JPEG and explain why it should be deleted. An active DIC catalog or generator reference blocks publication.</p>{% endif %}
-    <figure>
-      <a href="{{ example_url }}">
-        <img class="category-example" src="{{ url_for('example', category=category) }}" alt="Published {{ policy.name }} poster example">
-      </a>
-      <figcaption>{{ policy.example }} on Default-Images{{ preview_background(example_background) }}</figcaption>
-    </figure>
-  </section>
+  {% include '_category_criteria.html' %}
   <section class="panel">
     <h2>{{ 'Artwork settings' if correcting else ('New artwork' if action == 'add' else 'Selected artwork') }}</h2>
     {% if eligible or proposing %}

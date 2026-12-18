@@ -37,9 +37,13 @@
 {% endif %}
 {% include '_add_layouts.html' %}
 <div class="split">
+  {% if action == 'add' and not reference %}
+    {% with example_layout=key %}{% include '_category_criteria.html' %}{% endwith %}
+  {% endif %}
   {% if reference %}
   <section class="panel">
     <h2>Published starting point</h2>
+    {% if action == 'add' %}<p>{{ policy.criteria }}</p>{% endif %}
     <figure>
       <img class="category-example" src="{{ url_for('replacement_thumbnail', category=category, blob=reference.blob) }}" alt="Published starting point">
       <figcaption><code>{{ base }}</code>{{ preview_background(reference_background) }}</figcaption>

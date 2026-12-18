@@ -179,8 +179,8 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             'Content-Security-Policy':"default-src 'self'; img-src 'self'; style-src 'self'; script-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'"})
         return response
 
-    def wants_replace_json():
-        editing = request.endpoint == 'new' and request.args.get('action') == 'replace'
+    def wants_artwork_json():
+        editing = request.endpoint == 'new' and request.args.get('action') in {'add', 'replace'}
         return (request.method == 'POST' and (editing or request.endpoint == 'rename_poster')
                 and request.accept_mimetypes.best == 'application/json')
 
@@ -188,13 +188,13 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
 
     @app.errorhandler(ArtworkUnavailable)
     def artwork_unavailable(error):
-        if wants_replace_json():
+        if wants_artwork_json():
             return jsonify(error=str(error)), 503
         return render_template('error.html', message=str(error)), 503
 
     @app.errorhandler(Invalid)
     def invalid(error):
-        if wants_replace_json():
+        if wants_artwork_json():
             return jsonify(error=str(error)), 409
         return render_template('error.html', message=str(error),
                                translation_url=WEBLATE if isinstance(error, MissingTranslation) else None),409
@@ -212,23 +212,30 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             # An invalid Host has no trusted URL adapter. Do not build links or
             # redirects from that request while rendering its rejection.
             return 'Invalid host.',400
+        headers = {}
         if isinstance(error, TooManyRequests):
             delay = error.retry_after
             retry = f'Try again in {delay} seconds.' if delay else 'Try again shortly.'
             message = f'Discord membership verification is rate limited. {retry}'
-            return render_template('error.html', message=message), 429, dict(error.get_headers())
-        if error.code == 413:
-            if request.content_length is not None and request.content_length > app.config['MAX_CONTENT_LENGTH']:
-                message = 'The upload request is too large. Choose one image up to 8 MiB.'
+            headers = {key: value for key, value in error.get_headers() if key.lower() != 'content-type'}
+        elif error.code == 413:
+            limit = request.max_content_length
+            if request.content_length is not None and limit is not None and request.content_length > limit:
+                message = ('The upload request is too large. Choose PNG images up to 8 MiB each.'
+                           if limit > app.config['MAX_CONTENT_LENGTH']
+                           else 'The upload request is too large. Choose one image up to 8 MiB.')
             else:
                 message = 'The form exceeds a size or field-count limit. Reload the form and try again.'
-            return render_template('error.html', message=message), 413
-        messages = {400:'Invalid or expired request.',401:'Sign in again to continue.',
-                    403:'This account cannot access this workspace or submission.',
-                    503:'Logscan could not verify your Discord membership. Try again shortly.',
-                    404:'Submission not found.',
-                    500:'The request could not be completed. Contact the maintainer.'}
-        return render_template('error.html',message=messages[error.code]),error.code
+        else:
+            messages = {400:'Invalid or expired request.',401:'Sign in again to continue.',
+                        403:'This account cannot access this workspace or submission.',
+                        503:'Logscan could not verify your Discord membership. Try again shortly.',
+                        404:'Submission not found.',
+                        500:'The request could not be completed. Contact the maintainer.'}
+            message = messages[error.code]
+        if wants_artwork_json():
+            return jsonify(error=message), error.code, headers
+        return render_template('error.html', message=message), error.code, headers
 
     def accessible(identity, revision=None, *, inspect=True):
         item = store.item(identity,revision)
@@ -502,9 +509,7 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                                    eligible=eligible, correcting=correcting, prior_request=prior_request,
                                    logo_color=prior_intent.get('logo_color', artwork_logo_default(guided, category)),
                                    revision=prior_item['revision'] if prior_item else None,
-                                   example_url=guided.published_url(guided.CATEGORIES[category]['example']) if category else None,
-                                   color=color, captions=guided.PLAYLIST_CAPTIONS,
-                                   example_background=catalog_background(guided.CATEGORIES[category]['example']) if category else None)
+                                   color=color, captions=guided.PLAYLIST_CAPTIONS)
         if action is None or category is None:
             raise Invalid('Choose an action and category before submitting')
         selection = request.form.get('selection','')
@@ -747,7 +752,7 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             except (ValueError,OSError):
                 raise Invalid('That collection or its rendering resources are unavailable') from None
         location = url_for('detail', identity=identity)
-        if wants_replace_json():
+        if wants_artwork_json():
             return jsonify(location=location), 201
         return redirect(location)
 
@@ -778,7 +783,7 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             from .variant_editor import editor
 
             return editor(store, action=action, category=category, key=key, previous=previous,
-                          prior_item=prior_item, base=base, proposing=proposing, json_response=wants_replace_json())
+                          prior_item=prior_item, base=base, proposing=proposing, json_response=wants_artwork_json())
         if key is None:
             if request.method == 'POST':
                 raise Invalid('Choose a catalog poster or layout.')
@@ -1002,7 +1007,7 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                 raise
             raise Invalid('The catalog artwork or rendering resources are unavailable.') from error
         location = url_for('detail', identity=identity)
-        return (jsonify(location=location), 201) if wants_replace_json() else redirect(location)
+        return (jsonify(location=location), 201) if wants_artwork_json() else redirect(location)
 
     @app.post('/rename/<category>')
     def rename_poster(category):
@@ -1059,7 +1064,7 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                                   companions=companions))
         identity = store.create_rename(g.user, selection, intent, raw, previous, expected_revision=expected_revision)
         location = url_for('detail', identity=identity)
-        if wants_replace_json():
+        if wants_artwork_json():
             return jsonify(location=location), 201
         return redirect(location)
 
@@ -1287,6 +1292,22 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             abort(404)
         return send_file(logo, mimetype='image/png', conditional=False, etag=False)
 
+    def example_locations(category, layout=None):
+        from create_defaults.bulk.poster_destinations import BRANCHED
+        from . import guided
+        from .variants import source_path
+
+        policy = guided.CATEGORIES[category]
+        path = policy['example']
+        if layout:
+            selected = guided.catalog_targets(category).get(layout)
+            if selected is None:
+                abort(404)
+            path = selected[1]
+        if category in BRANCHED:
+            return {branch: source_path(path, branch) for branch in ('color', 'white')}
+        return {'poster': path}
+
     @app.get('/examples/<category>.jpg')
     def example(category):
         from . import guided
@@ -1296,12 +1317,17 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         if not authority or category not in guided.CATEGORIES:
             abort(404)
         policy = guided.CATEGORIES[category]
-        if 'blob' in policy:
-            raw = published_example(policy['blob'], policy['example'])
+        locations = example_locations(category, request.args.get('layout'))
+        variant = request.args.get('variant', next(iter(locations)))
+        path = locations.get(variant)
+        if path is None:
+            abort(404)
+        if 'blob' in policy and path == policy['example']:
+            raw = published_example(policy['blob'], path)
             return send_file(BytesIO(raw), mimetype='image/jpeg', conditional=False, etag=False)
         _, entries = guided.category_snapshot(category, refresh=False)
-        entry = entries.get(collision_key(policy['example']))
-        if not entry or entry['path'] != policy['example']:
+        entry = entries.get(collision_key(path))
+        if not entry or entry['path'] != path:
             abort(404)
         return redirect(url_for('replacement_thumbnail', category=category, blob=entry['blob']))
 
@@ -1319,6 +1345,16 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         if category in CATEGORIES:
             return background_details(catalog_backgrounds_by_path(category).get(path), 'Background color (catalog)')
         return None
+
+    @app.template_global()
+    def category_examples(category, layout=None):
+        from .guided import published_url
+
+        return [dict(path=path, label=branch.title() if branch != 'poster' else '',
+                     background=catalog_background(path), published_url=published_url(path),
+                     image_url=url_for('example', category=category, layout=layout,
+                                       variant=branch if branch != 'poster' else None))
+                for branch, path in example_locations(category, layout).items()]
 
     def published_source(intent):
         original = (intent.get('rename') or {}).get('original')

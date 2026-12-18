@@ -1,0 +1,17 @@
+{% from '_background_color.html' import preview_background %}
+<section class="panel">
+  <h2>{{ policy.name }} criteria</h2>
+  <p>{{ policy.criteria|default('Use a transparent PNG logo. Studio uses the catalog layout and typography.') }}</p>
+  {% if action == 'delete' %}<p>Check the exact JPEG and explain why it should be deleted. An active DIC catalog or generator reference blocks publication.</p>{% endif %}
+  {% set examples = category_examples(category, example_layout|default(none)) %}
+  <div{% if examples|length > 1 %} class="poster-comparison"{% endif %}>
+    {% for example in examples %}
+    <figure>
+      <a href="{{ example.published_url }}">
+        <img class="category-example" src="{{ example.image_url }}" alt="Published {{ policy.name }} {{ example.label ~ ' ' if example.label else '' }}poster example">
+      </a>
+      <figcaption>{% if example.label %}<strong>{{ example.label }}</strong><br>{% endif %}{{ example.path }} on Default-Images{{ preview_background(example.background) }}</figcaption>
+    </figure>
+    {% endfor %}
+  </div>
+</section>

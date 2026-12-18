@@ -1,6 +1,8 @@
 """Exercise the real Studio entry points and public catalog geometry."""
 
+from html import unescape
 from io import BytesIO
+import re
 from urllib.parse import urlencode
 
 from PIL import Image, ImageDraw
@@ -339,12 +341,26 @@ def test_publication_keeps_new_color_and_white_in_one_catalog_and_artwork_draft(
     ('videoformat', 'web-pro', '', 'video_format/web-pro.jpg'),
     ('year', '2060', '', 'year/2060.jpg'),
 ])
-def test_start_fresh_creates_new_destination_with_a_full_catalog(studio, category, name, caption, path):
+@pytest.mark.parametrize('starting', ['fresh', 'existing'])
+def test_add_browser_save_creates_new_destination_with_a_full_catalog(studio, category, name, caption, path, starting):
     for _, existing in guided.catalog_targets(category).values():
         studio.remote.default_files[existing] = 'a' * 40
-    url = f'/posters/new?action=add&category={category}&propose=1'
+    if starting == 'existing':
+        base = poster_categories.EXAMPLES[category][1]
+        studio.remote.put(base, image_bytes('JPEG', 'green'))
+        url = '/posters/new?' + urlencode({'action': 'add', 'category': category, 'base': base})
+    else:
+        url = f'/posters/new?action=add&category={category}&propose=1'
     page = studio.author.get(url, base_url=ORIGIN, follow_redirects=True)
+    assert page.status_code == 200, page.text
     assert b'Find a catalog poster' not in page.data
+    if starting == 'fresh':
+        assert (guided.CATEGORIES[category]['name'] + ' criteria').encode() in page.data
+        assert f'/posters/examples/{category}.jpg'.encode() in page.data
+        if category in BRANCHED:
+            assert b'variant=color' in page.data and b'variant=white' in page.data
+    else:
+        assert b'Published starting point' in page.data
     data = {'csrf': field(page, 'csrf')}
     if name:
         data['poster_name'] = name
@@ -356,9 +372,11 @@ def test_start_fresh_creates_new_destination_with_a_full_catalog(studio, categor
         if f'name="{background}"'.encode() in page.data:
             data[background] = field(page, background)
     response = studio.author.post(page.request.path + '?' + page.request.query_string.decode(),
-                                  base_url=ORIGIN, data=data)
-    assert response.status_code == 302, response.text
-    item = studio.store.inspect(response.location.rsplit('/', 1)[1])
+                                  base_url=ORIGIN, headers={'Accept': 'application/json'}, data=data)
+    assert response.status_code == 201, response.text
+    assert response.mimetype == 'application/json'
+    location = response.json['location']
+    item = studio.store.inspect(location.rsplit('/', 1)[1])
     assert item['request']['guided']['destination'] == path
     if category in BRANCHED:
         assert item['request'][WHITE]['guided']['destination'] == source_path(path, 'white')
@@ -368,9 +386,9 @@ def test_start_fresh_creates_new_destination_with_a_full_catalog(studio, categor
     if category == 'separators':
         assert item['request']['guided']['background'] == guided.catalog_backgrounds_by_path(category)[
             'separators/amethyst/collectionless.jpg']
-    if category in {'audiolanguage', 'separators'}:
-        identity = studio.submit(response.location, render=True)
-        assert studio.decision(response.location).status_code == 302
+    if starting == 'fresh' and category in {'audiolanguage', 'separators'}:
+        identity = studio.submit(location, render=True)
+        assert studio.decision(location).status_code == 302
         approved = approved_member(studio.store, studio.store.inspect(identity))
         assert approved['catalog_add']['composer']['logo'] == (
             'transparent.png' if category == 'audiolanguage' else '@base/amethyst.png')
@@ -394,3 +412,76 @@ def test_start_from_existing_aspect_text_layout_preserves_editable_caption(studi
     assert item['request']['guided']['destination'] == 'aspect/2.55.jpg'
     assert item['request']['guided']['logo_kind'] == 'text'
     assert item['request']['caption'] == 'WIDE SCREEN'
+
+
+
+def test_aspect_add_browser_save_response_opens_the_saved_draft(studio):
+    base = 'aspect/1.78.jpg'
+    studio.remote.put(base, image_bytes('JPEG', 'green'))
+    form = studio.author.get('/posters/new?' + urlencode({'action': 'add', 'category': 'aspect', 'base': base}),
+                             base_url=ORIGIN, follow_redirects=True)
+    response = studio.author.post(form.request.path + '?' + form.request.query_string.decode(),
+                                  base_url=ORIGIN, headers={'Accept': 'application/json'}, data={
+                                      'csrf': field(form, 'csrf'), 'background': field(form, 'background'),
+                                      'poster_name': '1.88', 'logo_color': 'white', 'source': logo(),
+                                  })
+    author = studio.store.logscan_user({'id': '11', 'name': 'Contributor', 'maintainer': False})
+    rows = studio.store.list(author)
+    assert len(rows) == 1
+    assert response.status_code == 201, 'The draft was saved but the browser received a redirect.'
+    assert response.mimetype == 'application/json'
+    href = response.json['location']
+    assert href.endswith(rows[0]['id'])
+    assert studio.store.inspect(rows[0]['id'])['request']['guided']['destination'] == 'aspect/1.88.jpg'
+    assert studio.author.get(href, base_url=ORIGIN).status_code == 200
+
+
+@pytest.mark.parametrize('starting', ['fresh', 'existing'])
+def test_aspect_add_browser_validation_returns_the_actual_error(studio, starting):
+    base = 'aspect/1.78.jpg'
+    studio.remote.put(base, image_bytes('JPEG', 'green'))
+    args = {'action': 'add', 'category': 'aspect'}
+    args.update({'base': base} if starting == 'existing' else {'propose': '1'})
+    page = studio.author.get('/posters/new?' + urlencode(args), base_url=ORIGIN, follow_redirects=True)
+    response = studio.author.post(page.request.path + '?' + page.request.query_string.decode(),
+                                  base_url=ORIGIN, headers={'Accept': 'application/json'}, data={
+                                      'csrf': field(page, 'csrf'), 'background': field(page, 'background'),
+                                      'poster_name': 'not-a-ratio', 'source': logo(),
+                                  })
+    assert response.status_code == 409, response.text
+    assert 'aspect ratio' in response.json['error'].lower()
+    author = studio.store.logscan_user({'id': '11', 'name': 'Contributor', 'maintainer': False})
+    assert not studio.store.list(author)
+
+
+@pytest.mark.parametrize('category', poster_categories.EXAMPLES)
+def test_start_fresh_displays_published_category_examples(studio, category, monkeypatch):
+    from poster_server import category_add, replacement
+
+    key = category_add.layout_for(category)
+    path = guided.catalog_targets(category)[key][1]
+    expected = {}
+    if category in BRANCHED:
+        expected = {source_path(path, 'color'): 'red', source_path(path, 'white'): 'blue'}
+    else:
+        expected = {path: 'green'}
+    for path, color in expected.items():
+        studio.remote.put(path, image_bytes('JPEG', color))
+    monkeypatch.setattr(replacement, 'raw_image', lambda session, path, digest, image_format, head:
+                        studio.remote.blobs[digest])
+
+    page = studio.author.get(f'/posters/new?action=add&category={category}&propose=1',
+                             base_url=ORIGIN, follow_redirects=True)
+    assert page.status_code == 200, page.text
+    assert guided.CATEGORIES[category]['criteria'].encode() in page.data
+    links = [unescape(link) for link in re.findall(r'src="([^"]+/examples/[^"]+)"', page.text)]
+    assert len(links) == len(expected)
+    pixels = []
+    for link in links:
+        response = studio.author.get(link, base_url=ORIGIN, follow_redirects=True)
+        assert response.status_code == 200, response.text if response.status_code != 200 else ''
+        assert response.mimetype == 'image/jpeg'
+        with Image.open(BytesIO(response.data)) as image:
+            pixels.append(image.getpixel((0, 0)))
+    colors = [max(range(3), key=lambda channel: pixel[channel]) for pixel in pixels]
+    assert colors == ([0, 2] if category in BRANCHED else [1])
