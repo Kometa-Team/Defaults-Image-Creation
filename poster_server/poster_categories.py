@@ -18,7 +18,7 @@ EXAMPLES = {
     'awards': ('Awards', 'award/pca/winner.jpg'), 'based': ('Based', 'based/Book.jpg'),
     'chart': ('Chart', 'chart/color/Plex People Watching.jpg'),
     'contentrating': ('Content Rating', 'content_rating/us/G.jpg'),
-    'country': ('Country', 'country/color/Afghanistan.jpg'), 'decade': ('Decade', 'decade/1880.jpg'),
+    'country': ('Country', 'country/color/Canada.jpg'), 'decade': ('Decade', 'decade/1880.jpg'),
     'network': ('Network', 'network/color/#0.jpg'), 'resolution': ('Resolution', 'resolution/4k.jpg'),
     'separators': ('Separators', 'collectionless.jpg'),
     'streaming': ('Streaming', 'streaming/color/All 4.jpg'),
