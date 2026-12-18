@@ -44,6 +44,22 @@ window.addEventListener('popstate', () => window.location.reload());
 
 function initializeStudioPage() {
     const {signal} = studioPage;
+    const eraProcessing = document.querySelector('[data-era-processing]');
+    if (eraProcessing) {
+        const refresh = async () => {
+            if (signal.aborted || !eraProcessing.isConnected) return;
+            if (loadingStudioPage) {
+                setTimeout(refresh, 3000);
+                return;
+            }
+            try {
+                await loadStudioPage(window.location.href);
+            } catch {
+                if (!signal.aborted) setTimeout(refresh, 5000);
+            }
+        };
+        setTimeout(refresh, 3000);
+    }
     for (const name of document.querySelectorAll('[data-logo-filename]')) {
         const upload = name.form.elements.source;
         let suggestion = name.value;

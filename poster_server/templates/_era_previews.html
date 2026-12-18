@@ -1,0 +1,23 @@
+{% from '_background_color.html' import preview_background %}
+{% set group = item.request.era_group %}
+<h2>{{ group.targets|length }} related posters</h2>
+{% if group.scope.color_changed %}<p>Shared background {{ group.scope.color }}</p>{% endif %}
+{% if group.scope.font_changed %}<p>Decade font {{ group.scope.font.rsplit('/',1)[-1] }}</p>{% endif %}
+<div class="era-pairs">
+{% for base in group.targets if not base.parent %}
+  <section class="panel poster-comparison">
+  {% for row in group.targets if row.path == base.path or row.parent == base.path %}
+    <figure>
+      {% set asset = 'era-' ~ group.targets.index(row) %}
+      {% set proposed = url_for('image', identity=item.id, revision=item.revision, asset=asset) %}
+      <a href="{{ proposed }}" data-source-dialog="source-preview" data-preview-title="{{ row.path }}">
+        <img src="{{ proposed }}" alt="{{ row.path }}" loading="lazy">
+      </a>
+      <figcaption><code>{{ row.path }}</code>{{ preview_background(background_details(row.settings.base_color, 'Proposed background')) }}
+        {% if row.previous %}{{ preview_background(background_details(row.original_color, 'Original background')) }}<a href="{{ url_for('image', identity=item.id, revision=item.revision, asset=asset ~ '-prior') }}" data-source-dialog="source-preview" data-preview-title="Current {{ row.path }}">View current</a>{% endif %}
+      </figcaption>
+    </figure>
+  {% endfor %}
+  </section>
+{% endfor %}
+</div>

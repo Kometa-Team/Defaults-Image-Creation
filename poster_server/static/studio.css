@@ -226,3 +226,11 @@ main figcaption { margin-top: 8px; text-align: center; overflow-wrap: anywhere; 
 }
 .studio-color-values > span { white-space: nowrap; }
 .studio-preview-background > .studio-color-values { justify-content: center; }
+
+.era-pairs {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
+  gap: 16px;
+}
+.era-pairs > .panel { padding: 16px; min-width: 0; }
+.era-pairs img { max-height: 340px; }

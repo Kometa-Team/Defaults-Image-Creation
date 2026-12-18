@@ -6,7 +6,9 @@
 {% if dependency %}<p class="notice">{{ dependency }}</p>{% endif %}
 {% include '_deletion_retirement.html' %}
 {% if intent.shared_catalog_logo %}<p class="muted">This request updates the poster. Other posters use the same catalog logo and overlays.</p>{% endif %}
-{% if white %}
+{% if item.request.era_group %}
+<section class="panel preview">{% include '_era_previews.html' %}</section>
+{% elif white %}
 <section class="panel preview">
   <h2>Proposed artwork</h2>
   {% include '_variant_previews.html' %}

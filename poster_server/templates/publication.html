@@ -37,6 +37,10 @@
         {% if member.rename %}
         <p>Rename <code>{{ member.rename.original.path }}</code> and its existing logo and overlays.</p>
         {% endif %}
+        {% if member.era_settings %}
+        <p>Update the shared calendar catalog settings and {{ member.era_artwork|length + 1 }} related artwork files.</p>
+        <ul>{% for row in member.era_artwork %}<li>{{ row.destination }}</li>{% endfor %}</ul>
+        {% endif %}
         {% if member.companions or member.white_variant %}
         <ul>
           {% for poster in (member, member.white_variant) if poster %}

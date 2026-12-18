@@ -154,8 +154,8 @@ class Store:
     def recover(self, db):
         # A restarted instance never approves unfinished work. The fixed lease
         # exceeds the rendering timeout; another live instance isn't interrupted.
-        db.execute("UPDATE revisions SET status='failed',report=? WHERE status='processing' AND updated<?",
-                   (json.dumps({'error':'Processing was interrupted; create a corrected revision.'}), time.time()-150))
+        db.execute("UPDATE revisions SET status='failed',report=? WHERE status='processing' AND updated < ? - CASE WHEN json_type(request,'$.era_group') IS NULL THEN 150 ELSE 900 END",
+                   (json.dumps({'error':'Processing was interrupted; create a corrected revision.'}), time.time()))
 
     def list(self, user, *, kind=None):
         with self.db() as db:
@@ -198,9 +198,12 @@ class Store:
                 check_companions(request, item['report'], folder)
                 from .variants import verify
                 verify(request, item['report'], folder)
+                from .era_groups import verify as verify_era
+                verify_era(request, item['report'], folder)
                 intent = request.get('guided', {})
                 exact = intent.get('action') == 'delete' or 'rename' in intent
-                matching = (fingerprint(request['template_snapshot']) == request['template_hash'] if exact
+                matching = (fingerprint(request['template_snapshot']) == request['template_hash']
+                            if exact or request.get('era_group')
                             else template_matches(request, template(request['kind'],request['template'])))
                 if (json.loads(regular(folder,'request.json').read_bytes()) != item['request']
                         or sha256(regular(folder,'source')) != item['source_hash']
@@ -214,7 +217,7 @@ class Store:
                 item['status'] = 'stale'
         return item
 
-    def create(self, user, metadata, upload, identity=None, *, guided=None, expected_revision=None, white=None):
+    def create(self, user, metadata, upload, identity=None, *, guided=None, expected_revision=None, white=None, era_group=None):
         from .variants import WHITE, validate_pair
 
         request, raw = self._prepare_source(metadata, upload, guided)
@@ -225,6 +228,8 @@ class Store:
             validate_pair(request, required_pair=True)
         except ValueError as error:
             raise Invalid(str(error)) from error
+        if era_group is not None:
+            request['era_group'] = era_group
         return self._save_revision(user, request, raw, identity,
                                    expected_revision=expected_revision, white_raw=white_raw)
 
@@ -529,6 +534,8 @@ class Store:
         if revision != item['revision'] or not re.fullmatch('[0-9a-f]{64}',binding) or not hmac.compare_digest(binding,item['binding']):
             raise Invalid('Revision changed; refresh and inspect the current preview')
         if decision in {'submit', 'approved'}:
+            from .era_groups import require_group
+            require_group(item['request'])
             from .variants import validate_pair
             try:
                 validate_pair(item['request'], required_pair=True)
