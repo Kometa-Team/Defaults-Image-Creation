@@ -9,5 +9,9 @@ from poster_server.era_groups import render
 
 if __name__ == '__main__':
     # Keep the existing worker entry point and its retained template fingerprints.
-    worker.render = render
+    if '--full' in sys.argv[2:]:
+        from functools import partial
+        worker.render = partial(render, full=True)
+    else:
+        worker.render = render
     worker.main()

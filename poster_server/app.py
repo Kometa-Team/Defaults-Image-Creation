@@ -66,7 +66,7 @@ def process(store, identity, *, expected_revision=None, claimed=False):
         failure = 'worker_unavailable'
         era = item['request'].get('era_group')
         script = 'poster_server/era_worker.py' if era else 'poster_server/worker.py'
-        timeout = max(90, len(era['targets'])*12) if era else 90
+        timeout = max(90, len(era.get('preview_paths', era['targets']))*12) if era else 90
         result = run_process([os.path.abspath(sys.executable),'-I','-B',script,str(folder)],
                              cwd=ROOT,env=env,timeout=timeout)
         if result.returncode != 0:
@@ -285,12 +285,24 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         session.clear()
         return redirect(url_for('login'))
 
-    from .variants import LANGUAGE_PAIRS, WHITE, pair_labels
+    from .variants import pair_labels
     from .guided import ACTION_LABELS, CATEGORIES, LOGO_COLOR_LABELS, NAME_ONLY_CATEGORIES, WHITE_LOGO_CATEGORIES
     app.jinja_env.globals.update(action_labels=ACTION_LABELS, white_logo_categories=WHITE_LOGO_CATEGORIES,
                                  logo_color_labels=LOGO_COLOR_LABELS, name_only_categories=NAME_ONLY_CATEGORIES, pair_labels=pair_labels)
     submission_actions = {'all': 'All actions', **ACTION_LABELS}
-    submission_categories = {'all': 'All categories', **{key: policy['name'] for key, policy in CATEGORIES.items()}}
+    category_groups = {'calendar': ('decade', 'year'), 'language': ('audiolanguage', 'subtitlelanguage')}
+    group_labels = {'calendar': 'Decade / Year', 'language': 'Audio / Subtitle Language'}
+
+    def grouped_category(category):
+        return next((group for group, members in category_groups.items() if category in members), category)
+
+    category_choices = {}
+    for category, policy in CATEGORIES.items():
+        group = grouped_category(category)
+        category_choices[group] = group_labels.get(group, policy['name'])
+    submission_categories = {'all': 'All categories', **category_choices}
+    app.jinja_env.globals.update(category_choices=category_choices, category_groups=category_groups,
+                                 grouped_category=grouped_category, group_labels=group_labels)
 
     def submission_category(metadata):
         intent = metadata.get('guided', {})
@@ -300,11 +312,7 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
 
     def submission_category_label(metadata):
         category = submission_category(metadata)
-        if metadata.get('era_group') and metadata['era_group']['scope']['font_changed']:
-            return 'Year & Decade'
-        if category in LANGUAGE_PAIRS and WHITE in metadata:
-            return 'Audio Language & Subtitle Language'
-        return submission_categories.get(category)
+        return submission_categories.get(grouped_category(category))
 
     def submission_action(metadata):
         intent = metadata.get('guided', {})
@@ -319,7 +327,7 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
 
     def submission_filters():
         view = request.args.get('action', 'all')
-        category = request.args.get('category', 'all')
+        category = grouped_category(request.args.get('category', 'all'))
         if view not in submission_actions or category not in submission_categories:
             abort(400)
         return view, category
@@ -338,13 +346,10 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             item['action'] = submission_action(item['metadata'])
             item['category'] = submission_category(item['metadata'])
             item['category_label'] = submission_category_label(item['metadata'])
-            item['paired_category'] = submission_category(item['metadata'].get(WHITE, {}))
-            if item['metadata'].get('era_group') and item['metadata']['era_group']['scope']['font_changed']:
-                item['paired_category'] = 'year' if item['category'] == 'decade' else 'decade'
             item['color_exception'] = logo_color_exception(item['metadata'])
             item['family'] = item['metadata'].get('guided', {}).get('catalog_family')
         matching = [item for item in items if (view == 'all' or item['action'] == view)
-                    and (category == 'all' or category in {item['category'], item['paired_category']})
+                    and (category == 'all' or grouped_category(item['category']) == category)
                     and (not family or item['family'] == family)]
         page_size = 25
         pages = max(1, (len(matching) + page_size - 1) // page_size)
@@ -491,6 +496,11 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         prior_intent = prior_request.get('guided', {})
         action = request.args.get('action')
         category = request.args.get('category')
+        if category in category_groups:
+            if request.method not in {'GET', 'HEAD'} or action not in guided.ACTIONS:
+                abort(404)
+            return redirect(url_for('new', action=action, category=category_groups[category][0],
+                                    revise=previous, per_page=request.args.get('per_page')))
         reset = action == 'replace' and request.args.get('reset') == '1'
         base = request.args.get('base')
         if (action is not None and action not in guided.ACTIONS) or (
@@ -1630,7 +1640,9 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             if index >= len(group['targets']):
                 abort(404)
             row = group['targets'][index]
-            proof = item['report']['era_group'][index]
+            proof = next((proof for proof in item['report']['era_group'] if proof['path'] == row['path']), None)
+            if not proof:
+                abort(404)
             if era_asset[2]:
                 from .replacement import image_from
                 if not row['previous']:

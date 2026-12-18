@@ -2,7 +2,7 @@
 
 from copy import deepcopy
 from io import BytesIO
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 import re
 
 from flask import abort, g, jsonify, redirect, render_template, request, url_for
@@ -101,6 +101,70 @@ def targets_for(records, scope):
     return targets, updates
 
 
+def preview_paths(targets, scope):
+    selected = scope['path']
+    bases = [row['path'] for row in targets if row['parent'] is None]
+    examples = {selected}
+    if scope['font_changed']:
+        era = int(PurePosixPath(selected).stem) // 10 * 10
+        if selected.startswith('year/'):
+            decade = f'decade/{era}.jpg'
+            if decade in bases:
+                examples.add(decade)
+        else:
+            year = next((path for path in bases if path.startswith('year/')
+                         and int(PurePosixPath(path).stem) // 10 * 10 == era), None)
+            if year:
+                examples.add(year)
+    return [row['path'] for row in targets if row['path'] in examples or row['parent'] in examples]
+
+
+def preview_rows(group, *, full=False):
+    # Previously approved calendar revisions already have complete previews.
+    if full or 'preview_paths' not in group:
+        return group['targets']
+    return [row for row in group['targets'] if row['path'] in group['preview_paths']]
+
+
+def inventory(paths):
+    import requests
+    from create_defaults.bulk.common import BulkError
+    from create_defaults.bulk.remote import GitHubError
+    from . import publication_plan
+
+    try:
+        with requests.Session() as session:
+            client = publication_plan.ReadOnlyGitHub(session=session)
+            _, occupied = publication_plan.destinations(client, paths)
+    except (GitHubError, BulkError, KeyError, TypeError, ValueError):
+        raise Invalid('The current calendar artwork could not be verified. Try again shortly.') from None
+    return occupied
+
+
+def capture_preimages(targets, samples):
+    from .publication_plan import collision_key, matches_destination
+
+    observed = current_artwork(samples, max_bytes=MAX_BYTES)
+    occupied = inventory([row['path'] for row in targets])
+    previous = {}
+    for row in targets:
+        path = row['path']
+        key = collision_key(path)
+        entry = occupied.get(key)
+        if key in occupied and (entry is None or entry['path'] != path):
+            raise Invalid('A related calendar filename conflicts with published artwork.')
+        if path in samples:
+            prior = observed[path][0] if observed[path] else None
+            if not matches_destination(dict(destination=path, previous=prior), occupied):
+                raise Invalid('A related calendar poster changed. Reopen the editor.')
+            previous[path] = prior
+        else:
+            # Git blob identity is enough for an unrendered destination. Only
+            # the sample originals need to be downloaded and inspected now.
+            previous[path] = entry
+    return previous
+
+
 def editor(store, category, key, previous, prior_item):
     records = installed()
     selection = guided.catalog_targets(category).get(key)
@@ -153,13 +217,14 @@ def editor(store, category, key, previous, prior_item):
     targets, updates = targets_for(records, scope)
     if len(targets) > MAX_FILES or not targets:
         raise Invalid('This calendar group exceeds the supported publication size.')
-    observed = current_artwork([target['path'] for target in targets], max_bytes=MAX_BYTES)
-    if observed[path] is None and observed.get(selection[1]) is None:
+    samples = preview_paths(targets, scope)
+    previous_by_path = capture_preimages(targets, samples)
+    if previous_by_path[path] is None and previous_by_path.get(selection[1]) is None:
         raise Invalid('The selected published calendar artwork is unavailable. Open the gallery again.')
     for index, target in enumerate(targets):
         selected = template('default', target['key'])
         target['template_hash'] = fingerprint(selected)
-        target['previous'] = observed[target['path']][0] if observed[target['path']] else None
+        target['previous'] = previous_by_path[target['path']]
         target['artifact'] = 'poster.jpg' if target['path'] == path else f'era/{index}.jpg'
         font_path = confined(ROOT/'create_defaults', target['settings']['font'], must_exist=True)
         target['font_sha256'] = sha256(font_path)
@@ -187,14 +252,14 @@ def editor(store, category, key, previous, prior_item):
     if scope['font_changed']:
         titles.append(f'{era}s font')
     metadata = dict(kind='default', template=record['id'], title=' · '.join(titles), caption='')
-    group = dict(scope=scope, targets=targets, updates=updates)
+    group = dict(scope=scope, targets=targets, updates=updates, preview_paths=samples)
     identity = store.create(g.user, metadata, FileStorage(BytesIO(source_path.read_bytes()), filename='transparent.png'),
                             previous, guided=intent, expected_revision=revision, era_group=group)
     location = url_for('detail', identity=identity)
     return (jsonify(location=location), 201) if request.accept_mimetypes.best == 'application/json' else redirect(location)
 
 
-def render(request_, source, folder):
+def render(request_, source, folder, *, full=False):
     """Render every base first, then regenerate Best Of from those exact pixels."""
     from create_defaults.create_poster import PosterOptions, create_poster
     from create_defaults.bulk.planner import effective_parameters
@@ -203,92 +268,166 @@ def render(request_, source, folder):
     from create_defaults.bulk.workers import _check_image
 
     group = request_[ERA]
+    from tempfile import TemporaryDirectory
+    import os
+
     generated = {}
     evidence = []
-    (folder/'era').mkdir(exist_ok=True)
     translations = Translations({'en': ROOT/'create_defaults/fixtures/english/en.yml'})
-    for row in group['targets']:
-        selected = template('default', row['key'])
-        if fingerprint(selected) not in {row['template_hash'], row.get('after_template_hash')}:
-            raise ValueError('A calendar template changed')
-        definition = selected['definition']
-        options = dict(definition['composer'])
-        if row['parent'] is None:
-            options.update(row['settings'])
-        options['text'] = translations.resolve(definition['caption'], 'en').text
-        options = effective_parameters(options)
-        font = confined(ROOT/'create_defaults', options['font'], must_exist=True)
-        if row['parent'] is None and sha256(font) != row['font_sha256']:
-            raise ValueError('The selected font changed')
-        geometry = evaluate(font, sha256(font), options['text'], options['font_size'],
-                            options['text_offset'], fingerprint(selected['version']), proposals=False)
-        if geometry['state'] == 'geometric_failure':
-            raise ValueError('Calendar text does not fit the chosen font')
-        options['font'] = font
-        options['logo'] = generated[row['parent']] if row['parent'] else source
-        artifact = folder / row['artifact']
-        create_poster(PosterOptions(**options), output_path=artifact, asset_dir=ROOT/'create_defaults')
-        _check_image(artifact)
-        generated[row['path']] = artifact
-        evidence.append(dict(path=row['path'], sha256=sha256(artifact), size=artifact.stat().st_size))
+    with TemporaryDirectory(prefix='calendar-render-', dir=folder) as scratch:
+        working = Path(scratch)
+        (working/'era').mkdir()
+        for row in preview_rows(group, full=full):
+            selected = template('default', row['key'])
+            if fingerprint(selected) not in {row['template_hash'], row.get('after_template_hash')}:
+                raise ValueError('A calendar template changed')
+            definition = selected['definition']
+            options = dict(definition['composer'])
+            if row['parent'] is None:
+                options.update(row['settings'])
+            options['text'] = translations.resolve(definition['caption'], 'en').text
+            options = effective_parameters(options)
+            font = confined(ROOT/'create_defaults', options['font'], must_exist=True)
+            if row['parent'] is None and sha256(font) != row['font_sha256']:
+                raise ValueError('The selected font changed')
+            geometry = evaluate(font, sha256(font), options['text'], options['font_size'],
+                                options['text_offset'], fingerprint(selected['version']), proposals=False)
+            if geometry['state'] == 'geometric_failure':
+                raise ValueError('Calendar text does not fit the chosen font')
+            options['font'] = font
+            options['logo'] = generated[row['parent']] if row['parent'] else source
+            artifact = working / row['artifact']
+            create_poster(PosterOptions(**options), output_path=artifact, asset_dir=ROOT/'create_defaults')
+            _check_image(artifact)
+            generated[row['path']] = artifact
+            evidence.append(dict(path=row['path'], sha256=sha256(artifact), size=artifact.stat().st_size))
+        (folder/'era').mkdir(exist_ok=True)
+        for row in preview_rows(group, full=full):
+            os.replace(working / row['artifact'], folder / row['artifact'])
     primary = next(row for row in evidence if row['path'] == group['scope']['path'])
     return dict(artifact='poster.jpg', artifact_hash=primary['sha256'], template_hash=request_['template_hash'],
                 publication_authorized=False, validation={ERA: evidence, 'warnings': []})
 
 
-def verify(request_, report, folder):
+def verify(request_, report, folder, *, full=False):
     group = request_.get(ERA)
     if not group:
         return
     if fingerprint(request_['template_snapshot']) != request_['template_hash']:
         raise ValueError('The original calendar template changed')
     evidence = report.get(ERA, [])
-    if len(evidence) != len(group['targets']):
+    rows = preview_rows(group, full=full)
+    if len(evidence) != len(rows):
         raise ValueError('Incomplete calendar preview')
-    for row, proof in zip(group['targets'], evidence, strict=True):
-        artifact = regular(folder, row['artifact'])
-        if (proof['path'] != row['path'] or proof['size'] != artifact.stat().st_size
-                or proof['sha256'] != sha256(artifact)
-                or fingerprint(template('default', row['key'])) not in {row['template_hash'], row.get('after_template_hash')}):
-            raise ValueError('A calendar preview changed')
+    for row in group['targets']:
+        if fingerprint(template('default', row['key'])) not in {row['template_hash'], row.get('after_template_hash')}:
+            raise ValueError('A calendar template changed')
         if row['parent'] is None and sha256(confined(ROOT/'create_defaults', row['settings']['font'], must_exist=True)) != row['font_sha256']:
             raise ValueError('The selected font changed')
+    for row, proof in zip(rows, evidence, strict=True):
+        artifact = regular(folder, row['artifact'])
+        if (proof['path'] != row['path'] or proof['size'] != artifact.stat().st_size
+                or proof['sha256'] != sha256(artifact)):
+            raise ValueError('A calendar preview changed')
 
 
 def review_preimages(request_):
-    import requests
-    from create_defaults.bulk.common import BulkError
-    from create_defaults.bulk.remote import GitHubError
-    from . import publication_plan
+    from .publication_plan import matches_destination
 
     group = request_[ERA]
-    # Save already verified the complete JPEGs against their immutable Git blobs.
-    # A tree lookup is enough to confirm those exact preimages at review.
-    try:
-        with requests.Session() as session:
-            client = publication_plan.ReadOnlyGitHub(session=session)
-            _, occupied = publication_plan.destinations(client, [row['path'] for row in group['targets']])
-    except (GitHubError, BulkError, KeyError, TypeError, ValueError):
-        raise Invalid('The current calendar artwork could not be verified. Try again shortly.') from None
+    occupied = inventory([row['path'] for row in group['targets']])
     for row in group['targets']:
-        if not publication_plan.matches_destination(
-                dict(destination=row['path'], previous=row['previous']), occupied):
+        if not matches_destination(dict(destination=row['path'], previous=row['previous']), occupied):
             raise Invalid('A related calendar poster changed. Create a corrected revision.')
     return request_['guided']['previous']
-
 
 def member_artwork(item):
     group = item['request'][ERA]
     artifacts = []
-    for row, proof in zip(group['targets'], item['report'][ERA], strict=True):
+    proofs = {proof['path']: proof for proof in item['report'][ERA]}
+    for row in group['targets']:
         if row['path'] == group['scope']['path']:
             continue
         file = dict(id=item['id'], revision=item['revision'], destination=row['path'], previous=row['previous'],
-                    sha256=proof['sha256'], size=proof['size'], asset=row['artifact'])
-        if row['previous'] and row['previous']['sha256'] == proof['sha256']:
-            file['change'] = 'unchanged'
+                    asset=row['artifact'])
+        if proof := proofs.get(row['path']):
+            file.update(sha256=proof['sha256'], size=proof['size'])
+            if row['previous'] and row['previous']['sha256'] == proof['sha256']:
+                file['change'] = 'unchanged'
+        else:
+            file['deferred'] = True
         artifacts.append(file)
     return artifacts
+
+
+def publication_artifacts(lease, member):
+    """Render the full approved recipe locally in the publication worker."""
+    import json
+    import os
+    import shutil
+    import sys
+    from tempfile import TemporaryDirectory
+    from threading import Event, Thread
+    from create_people_posters.people_diagnostics import DiagnosticError
+    from create_people_posters.people_process import run_process
+
+    item = lease.store.inspect(member['id'], member['revision'])
+    request_ = item['request']
+    group = request_[ERA]
+    folder = lease.store.directory(item['id'], item['revision'])
+    output = folder / 'era-publication'
+
+    def verify_result(directory):
+        result = json.loads(regular(directory, 'result.json').read_bytes())
+        if (result['template_hash'] != request_['template_hash'] or result['publication_authorized'] is not False
+                or sha256(regular(directory, 'source')) != item['source_hash']
+                or json.loads(regular(directory, 'request.json').read_bytes()) != request_):
+            raise Invalid('Calendar publication rendering evidence changed.')
+        verify(request_, result['validation'], directory, full=True)
+        proofs = {row['path']: row for row in result['validation'][ERA]}
+        for sample in item['report'][ERA]:
+            if proofs.get(sample['path']) != sample:
+                raise Invalid('A generated calendar poster differs from the approved preview.')
+        return proofs
+
+    if output.is_dir():
+        return verify_result(output)
+    env = {key: value for key, value in os.environ.items() if key.upper() in {
+        'PATH', 'SYSTEMROOT', 'WINDIR', 'TEMP', 'TMP', 'TMPDIR', 'LANG', 'LC_ALL'}}
+    env.update(PYTHONDONTWRITEBYTECODE='1', OPENBLAS_NUM_THREADS='1', OMP_NUM_THREADS='1', MKL_NUM_THREADS='1')
+    with TemporaryDirectory(prefix='era-publication-', dir=folder) as temporary:
+        working = Path(temporary)
+        for name in ('source', 'request.json'):
+            shutil.copyfile(regular(folder, name), working / name)
+        stopped = Event()
+        lost = Event()
+
+        def heartbeat():
+            while not stopped.wait(30):
+                try:
+                    lease.guard()
+                except Invalid:
+                    lost.set()
+                    return
+
+        lease.guard()
+        thread = Thread(target=heartbeat, daemon=True)
+        thread.start()
+        try:
+            result = run_process([os.path.abspath(sys.executable), '-I', '-B', 'poster_server/era_worker.py',
+                                  str(working), '--full'], cwd=ROOT, env=env,
+                                 timeout=max(90, len(group['targets'])*12))
+        except DiagnosticError as error:
+            raise Invalid('The calendar publication renderer did not finish.') from error
+        finally:
+            stopped.set()
+            thread.join()
+        if lost.is_set() or result.returncode != 0:
+            raise Invalid('The calendar publication renderer could not complete the approved group.')
+        proofs = verify_result(working)
+        lease.guard()
+        working.rename(output)
+        return proofs
 
 
 def catalog_changes(github, tree, snapshot, members):

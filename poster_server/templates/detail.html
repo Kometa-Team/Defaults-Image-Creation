@@ -50,7 +50,7 @@
 {% set comparing = intent.action == 'replace' and (intent.previous or intent.reference) %}
 {% set show_artifact = item.artifact and item.status not in ('stale','failed','processing') %}
 {% if item.request.era_group and item.status == 'processing' %}
-<p role="status" data-era-processing><span class="preview-spinner" aria-hidden="true"></span> Generating {{ item.request.era_group.targets|length }} related posters. This page updates automatically.</p>
+<p role="status" data-era-processing><span class="preview-spinner" aria-hidden="true"></span> Generating the calendar preview samples. This page updates automatically.</p>
 {% elif item.request.era_group and show_artifact %}
 {% include '_era_previews.html' %}
 {% elif white and show_artifact %}

@@ -3,10 +3,13 @@
 <h2>{{ group.targets|length }} related posters</h2>
 {% if group.scope.color_changed %}<p>Shared background {{ group.scope.color }}</p>{% endif %}
 {% if group.scope.font_changed %}<p>Decade font {{ group.scope.font.rsplit('/',1)[-1] }}</p>{% endif %}
+{% if group.preview_paths is defined %}
+<p class="muted">Previewing {{ group.preview_paths|length }} of {{ group.targets|length }} posters. Studio renders the remaining approved artwork during publication.</p>
+{% endif %}
 <div class="era-pairs">
-{% for base in group.targets if not base.parent %}
+{% for base in group.targets if not base.parent and (group.preview_paths is not defined or base.path in group.preview_paths) %}
   <section class="panel poster-comparison">
-  {% for row in group.targets if row.path == base.path or row.parent == base.path %}
+  {% for row in group.targets if (row.path == base.path or row.parent == base.path) and (group.preview_paths is not defined or row.path in group.preview_paths) %}
     <figure>
       {% set asset = 'era-' ~ group.targets.index(row) %}
       {% set proposed = url_for('image', identity=item.id, revision=item.revision, asset=asset) %}

@@ -71,12 +71,21 @@ def test_calendar_group_modify_render_review_and_catalog_publication(studio):
     process(studio.store, identity, expected_revision=1)
     item = studio.store.inspect(identity)
     assert item['status'] == 'preview', item['report']
-    assert len(item['report']['era_group']) == 22
-    image = studio.author.get(href + '/1/era-21', base_url=ORIGIN)
+    group = item['request']['era_group']
+    assert len(item['report']['era_group']) == 4
+    assert set(group['preview_paths']) == {'decade/1990.jpg', 'decade/best/1990.jpg',
+                                          'year/1995.jpg', 'year/best/1995.jpg'}
+    folder = studio.store.directory(identity, 1)
+    assert not (folder/'era-publication').exists()
+    assert len(list(folder.rglob('*.jpg'))) == 4
+    index = next(index for index, row in enumerate(group['targets']) if row['path'] == 'year/best/1995.jpg')
+    image = studio.author.get(href + f'/1/era-{index}', base_url=ORIGIN)
     assert image.status_code == 200
     with Image.open(BytesIO(image.data)) as poster:
         assert poster.size == (2000, 3000)
-    assert b'22 related posters' in studio.author.get(href, base_url=ORIGIN).data
+    detail = studio.author.get(href, base_url=ORIGIN)
+    assert b'22 related posters' in detail.data and b'Previewing 4 of 22 posters' in detail.data
+    assert detail.text.count('loading="lazy"') == 4
     studio.submit(href)
     review = studio.reviewer.get(href + '/destination', base_url=ORIGIN)
     assert b'22 related posters' in review.data
@@ -84,7 +93,11 @@ def test_calendar_group_modify_render_review_and_catalog_publication(studio):
     approved = approved_member(studio.store, studio.store.inspect(identity))
     files = {row['destination'] for row in member_files(approved)}
     assert files == {row['path'] for row in targets}
+    deferred = [row for row in member_files(approved) if row.get('deferred')]
+    assert len(deferred) == 18
+    assert all('sha256' not in row['previous'] for row in deferred)
     studio.confirm(studio.plan(identity))
+    assert not (folder/'era-publication').exists()
 
     dic = CatalogGitHubFixture()
     for catalog_file in (*guided.CATALOG.glob('*.yml'), guided.CATALOG / 'index-v1.json'):
@@ -92,6 +105,9 @@ def test_calendar_group_modify_render_review_and_catalog_publication(studio):
     dic.put(catalog_retirement.LEDGER, LEDGER_PATH.read_bytes())
     assert run_once(studio.store, studio.remote, dic)
     assert dic.pr_writes == 1 and studio.remote.pr_writes == 0, receipts(studio.store)
+    import json
+    manifest = json.loads((folder/'era-publication/result.json').read_text())
+    assert len(manifest['validation']['era_group']) == 22
     assert {catalog_retirement.PREFIX + 'year.yml', catalog_retirement.PREFIX + 'decade.yml'} == dic.files.keys()
     dic.default_files.update(dic.files)
     dic.default = MERGE
@@ -100,6 +116,13 @@ def test_calendar_group_modify_render_review_and_catalog_publication(studio):
     assert run_once(studio.store, studio.remote, dic)
     assert studio.remote.pr_writes == 1, receipts(studio.store)
     assert studio.remote.files.keys() == files
+    studio.remote.default_files.update(studio.remote.files)
+    studio.remote.default = MERGE
+    studio.remote.pull.update(state='closed', merged=True, merged_at='2026-12-17T12:00:00Z', merge_commit_sha=MERGE)
+    studio.due()
+    assert run_once(studio.store, studio.remote, dic)
+    assert receipts(studio.store)[0]['state'] == 'published'
+    assert studio.remote.pr_writes == 1
 
 
 def test_year_color_group_previews_automatically_and_persists_palette(studio):
@@ -135,8 +158,14 @@ def test_year_color_group_previews_automatically_and_persists_palette(studio):
         time.sleep(1)
     item = studio.store.inspect(identity)
     assert item['status'] == 'preview', item['report']
-    assert len(item['report']['era_group']) == 30
+    assert len(item['report']['era_group']) == 2
     group = item['request']['era_group']
+    assert group['preview_paths'] == ['year/1995.jpg', 'year/best/1995.jpg']
+    detail = studio.author.get(href, base_url=ORIGIN)
+    assert b'Previewing 2 of 30 posters' in detail.data
+    assert detail.text.count('loading="lazy"') == 2
+    folder = studio.store.directory(identity, 1)
+    assert not (folder/'era-publication').exists()
     assert all(row['settings']['base_color'] == color for row in group['targets'])
     studio.submit(href)
     assert studio.decision(href).status_code == 302
@@ -149,6 +178,7 @@ def test_year_color_group_previews_automatically_and_persists_palette(studio):
     _, tree = dic.head('main')
     edits = era_groups.catalog_changes(dic, tree, catalog_retirement.snapshot(dic, tree), [approved])
     assert set(edits) == {catalog_retirement.PREFIX + 'year.yml'}
+    assert len([row for row in member_files(approved) if row.get('deferred')]) == 28
     changed = yaml.safe_load(edits[catalog_retirement.PREFIX + 'year.yml'][1])
     for row in changed['definitions']:
         name = row['composer'].get('out_name')
@@ -177,3 +207,72 @@ def test_calendar_review_checks_all_blobs_without_downloading_images(studio, mon
     studio.remote.put(paths[-1], image_bytes('JPEG', 'red'))
     with pytest.raises(Invalid, match='related calendar poster changed'):
         era_groups.review_preimages(group)
+
+
+def test_grouped_category_choices_and_filters(studio):
+    import json
+    from uuid import uuid4
+
+    start = studio.author.get('/posters/new?action=add', base_url=ORIGIN)
+    assert b'>Decade / Year<' in start.data and b'>Audio / Subtitle Language<' in start.data
+    for category in ('year', 'decade', 'audiolanguage', 'subtitlelanguage'):
+        assert f'category={category}"'.encode() not in start.data
+    language = studio.author.get('/posters/new?action=add&category=language', base_url=ORIGIN, follow_redirects=True)
+    assert language.status_code == 200 and b'Start fresh' in language.data
+    assert b'category=audiolanguage' in language.data
+    calendar = studio.author.get('/posters/new?action=replace&category=calendar', base_url=ORIGIN, follow_redirects=True)
+    assert calendar.status_code == 200
+    assert b'category=year' in calendar.data and b'category=decade' in calendar.data
+
+    owner = studio.store.logscan_user({'id': '11', 'name': 'Contributor', 'maintainer': False})
+    with studio.store.db() as db:
+        for category in ('audiolanguage', 'subtitlelanguage', 'year', 'decade', 'genre'):
+            identity = uuid4().hex
+            db.execute('INSERT INTO submissions VALUES(?,?,1)', (identity, owner['id']))
+            request = dict(kind='default', title='Test ' + category, guided=dict(action='add', category=category))
+            db.execute("INSERT INTO revisions VALUES(?,1,?,'test',NULL,NULL,NULL,'ready_for_review',0)",
+                       (identity, json.dumps(request)))
+    for group, members in [('language', ('audiolanguage', 'subtitlelanguage')), ('calendar', ('year', 'decade'))]:
+        page = studio.author.get('/posters/?category=' + group, base_url=ORIGIN)
+        for category in members:
+            assert ('Test ' + category).encode() in page.data
+        assert b'Test genre' not in page.data
+    old = studio.author.get('/posters/?category=year', base_url=ORIGIN)
+    assert b'Test year' in old.data and b'Test decade' in old.data
+
+
+def test_deferred_publication_only_includes_changed_artwork(tmp_path, monkeypatch):
+    import hashlib
+    from types import SimpleNamespace
+    from create_people_posters.github_inventory_core import blob_sha
+    from poster_server.adapters import fingerprint
+    from poster_server.publication_plan import BRANCH, REPOSITORY, limits
+    from poster_server.publisher import files_for
+
+    def artwork(path, color):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with Image.new('RGB', (2000, 3000), color) as image:
+            image.save(path, format='JPEG')
+        data = path.read_bytes()
+        return dict(size=len(data), sha256=hashlib.sha256(data).hexdigest(), blob=blob_sha(data))
+
+    primary = artwork(tmp_path/'poster.jpg', 'green')
+    unchanged = artwork(tmp_path/'era-publication/era/0.jpg', 'blue')
+    changed = artwork(tmp_path/'era-publication/era/1.jpg', 'red')
+    identity = 'a' * 32
+    member = dict(id=identity, revision=1, destination='year/1995.jpg', previous=None,
+                  size=primary['size'], sha256=primary['sha256'], era_artwork=[
+        dict(id=identity, revision=1, destination='year/2005.jpg', deferred=True, asset='era/0.jpg',
+             previous=dict(path='year/2005.jpg', blob=unchanged['blob'])),
+        dict(id=identity, revision=1, destination='year/2015.jpg', deferred=True, asset='era/1.jpg',
+             previous=dict(path='year/2015.jpg', blob='b' * 40)),
+    ])
+    members = [member]
+    batch = dict(members=members, bytes=limits()[1], membership_sha256=fingerprint(members))
+    lease = SimpleNamespace(batch=batch, id=fingerprint(dict(repository=REPOSITORY, branch=BRANCH, members=members)),
+                            store=SimpleNamespace(directory=lambda *args: tmp_path))
+    monkeypatch.setattr(era_groups, 'publication_artifacts', lambda *args: {
+        'year/2005.jpg': unchanged, 'year/2015.jpg': changed})
+    expected = files_for(lease)
+    assert set(expected) == {'year/1995.jpg', 'year/2015.jpg'}
+    assert expected['year/2015.jpg'][2] == changed['blob']

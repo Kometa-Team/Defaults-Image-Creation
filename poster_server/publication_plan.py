@@ -189,6 +189,9 @@ def rename_files(member, original, destination, *, shared=False):
 
 def member_cost(member):
     changed = [file for file in member_files(member) if file.get('change') != 'unchanged']
+    if any(file.get('deferred') for file in changed):
+        # Reserve a full batch for one approved recipe; enforce actual bytes after rendering.
+        return len(changed), limits()[1]
     return len(changed), sum(file['size'] for file in changed if not file.get('rename_target'))
 
 
@@ -307,7 +310,7 @@ def preview(store, actor, selected=None, *, client=None):
             reason = 'Current artwork already matches the approved artwork'
         elif count > max_files or size > max_bytes or any(
                 not 0 < file['size'] <= MAX_ARTIFACT_BYTES for file in files
-                if file.get('change') != 'unchanged'):
+                if file.get('change') != 'unchanged' and not file.get('deferred')):
             reason = 'Approved artwork exceeds the configured batch file or byte limit'
         else:
             eligible.append(member)
