@@ -86,8 +86,7 @@ def approved_member(store, item, *, require_pair=True):
     destination = destination_for(item)
     approval = next((row for row in reversed(store.history(item['id']))
                      if row['revision'] == item['revision'] and row['decision'] == 'approved'), None)
-    if (not approval or approval['binding'] != item['binding']
-            or approval['actor'] == item['owner']):
+    if not approval or approval['binding'] != item['binding']:
         raise Invalid('Exact Maintainer approval is unavailable')
     retirement = store.retirement(approval['sequence']) if deleting else None
     catalog_add = intent.get('action') == 'add' and intent.get('proposed')

@@ -14,7 +14,7 @@
       <div>
         <a href="{{ url_for('detail', identity=item.id, revision=item.revision) }}">{{ item.request.title }}</a>
         {% if operation == 'review' and config.POSTER_LOGSCAN_SIGN_IN and g.user.role == 'maintainer'
-              and item.owner != g.user.id and item.status == 'ready_for_review' %}
+              and item.status == 'ready_for_review' %}
         <p><a href="{{ url_for('destination_review', identity=item.id) }}">Review changes</a></p>
         {% endif %}
       </div>

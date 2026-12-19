@@ -572,8 +572,8 @@ class Store:
             status = 'ready_for_review'
         elif decision in {'approved','rejected','changes_requested'}:
             revisiting = decision == 'approved' and retirement and item['status'] == 'approved'
-            if user['role'] != 'maintainer' or user['id'] == item['owner'] or (item['status'] != 'ready_for_review' and not revisiting):
-                raise Invalid('A separate maintainer must review the submitted revision')
+            if user['role'] != 'maintainer' or (item['status'] != 'ready_for_review' and not revisiting):
+                raise Invalid('A maintainer must review the submitted revision')
             if decision != 'approved' and not reason.strip():
                 raise Invalid('A reason is required')
             status = decision

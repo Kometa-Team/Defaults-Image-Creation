@@ -1523,7 +1523,7 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         from .guided import DEFINITION_REQUIRED, deletion_blocker
         intent = item['request'].get('guided', {})
         receipt = store.publication_receipt(identity,item['revision'])
-        reviewing = g.user['role'] == 'maintainer' and item['owner'] != g.user['id']
+        reviewing = g.user['role'] == 'maintainer'
         retirement = (deletion_blocker(intent['destination']) if reviewing and intent.get('action') == 'delete'
                       and (not receipt or receipt['state'] != 'published') else None)
         from .catalog_retirement import plan as catalog_plan
@@ -1614,8 +1614,8 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         catalog = catalog_plan(path) if intent.get('action') == 'delete' else None
         eligible = item['status'] == 'ready_for_review' or (
             item['status'] == 'approved' and catalog and not store.publication_receipt(item['id'], item['revision']))
-        if not eligible or item['owner'] == g.user['id']:
-            raise Invalid('A separate Maintainer must review a submitted revision')
+        if not eligible:
+            raise Invalid('A Maintainer must review a submitted revision')
         previous = target_for_review(item,path)
         signer = URLSafeTimedSerializer(store.secret, salt='poster-studio-destination')
         target = signer.dumps(dict(id=identity,revision=item['revision'],binding=item['binding'],
@@ -1711,7 +1711,7 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         decision, = decisions
         replacement = catalog = None
         if authority and decision == 'approved':
-            if g.user['role'] != 'maintainer' or item['owner'] == g.user['id']:
+            if g.user['role'] != 'maintainer':
                 abort(403)
             from .publication_plan import destination_for
             from .replacement import same_image

@@ -33,8 +33,8 @@ bare-metal Linux or Docker qualification.
 ## What the tests executed
 
 - Separate authenticated contributor/maintainer accounts and real session/CSRF
-  forms, role forgery rejection, ownership protection and rejection of self-review
-  even when the contributor also has a maintainer role.
+  forms, role forgery rejection, ownership protection and exact-revision approval
+  of a maintainer's own submission.
 - Real staged People Transparent and grayscale JPEG rendering; real Default
   Genre rendering; actual production output validators, expected 2000×3000
   dimensions, output modes and exact artifact hashes.

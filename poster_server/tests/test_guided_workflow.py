@@ -146,7 +146,10 @@ def studio(tmp_path,monkeypatch):
 
 
 @pytest.mark.parametrize(('action','category','path'),[('add','genre',ACTION),('replace','playlist',PLAYLIST)])
-def test_guided_render_draft_restart_and_merge(studio,action,category,path):
+@pytest.mark.parametrize('own_submission', [False, True], ids=['contributor', 'maintainer'])
+def test_guided_render_draft_restart_and_merge(studio,action,category,path,own_submission):
+    if own_submission:
+        studio.author = studio.reviewer
     start = studio.author.get('/posters/new',base_url=ORIGIN)
     assert b'What do you want to do?' in start.data
     assert all(label.encode() in start.data for label in guided.ACTIONS.values())
@@ -167,6 +170,13 @@ def test_guided_render_draft_restart_and_merge(studio,action,category,path):
         request = studio.store.inspect(identity)['request']
         assert request['caption'] == 'PROPER VIEWING ORDER'
         assert request['guided']['destination'] == path
+    details = studio.author.get(response.location, base_url=ORIGIN)
+    assert (b'Maintainer decision' in details.data) == own_submission
+    queue = studio.reviewer.get('/posters/', base_url=ORIGIN)
+    selection_page = studio.reviewer.post('/posters/submissions/selection', base_url=ORIGIN, data={
+        'csrf': field(queue, 'csrf'), 'operation': 'review', 'submission': identity + ':1',
+    })
+    assert b'Review changes' in selection_page.data
     review = studio.reviewer.get(response.location+'/destination',base_url=ORIGIN)
     assert (b'Current artwork' in review.data) == (action == 'replace')
     assert b'Proposed artwork' in review.data
@@ -187,6 +197,8 @@ def test_guided_render_draft_restart_and_merge(studio,action,category,path):
     assert b'Choose exactly one review decision' in rejected.data
     assert studio.store.inspect(identity)['status'] == 'ready_for_review'
     assert studio.decision(response.location,page=review).status_code == 302
+    item = studio.store.inspect(identity)
+    assert (studio.store.history(identity)[-1]['actor'] == item['owner']) == own_submission
     with patch.dict('os.environ', {'POSTER_BATCH_MAX_FILES': '3'}):
         assert b'Approved artwork exceeds' in studio.plan(identity).data
     studio.confirm(studio.plan(identity))
@@ -1900,3 +1912,28 @@ def test_delete_disk_error_keeps_the_reason_on_the_review_form(studio, monkeypat
     assert reason.encode() in response.data
     assert b'Submit deletion request' in response.data
     assert not studio.store.list(studio.store.logscan_user(MAINTAINER))
+
+def test_maintainer_approves_own_deletion_and_plans_publication(studio):
+    path = 'genre/1001 Movies You Must See Before You Die.jpg'
+    studio.remote.put(path, image_bytes('JPEG', 'green'))
+    studio.author = studio.reviewer
+    gallery = studio.author.get('/posters/new?action=delete&category=genre', base_url=ORIGIN)
+    outcome = studio.author.post('/posters/delete/genre/selection', base_url=ORIGIN, data={
+        'csrf': field(gallery, 'csrf'), 'target': studio.remote.default_files[path] + ':' + path,
+        'step': 'submit', 'reason': 'Retire this poster.',
+    })
+    assert outcome.status_code == 201, outcome.text
+    item, = studio.store.list(studio.store.logscan_user(MAINTAINER))
+    identity = item['id']
+    url = '/posters/submissions/' + identity
+    detail = studio.author.get(url, base_url=ORIGIN)
+    assert b'Maintainer decision' in detail.data
+    assert b'Catalog retirement included' in detail.data
+    approval = studio.reviewer.get(url + '/destination', base_url=ORIGIN)
+    assert b'Approve catalog retirement and artwork deletion' in approval.data
+    assert studio.decision(url, page=approval).status_code == 302
+    assert studio.store.history(identity)[-1]['actor'] == item['owner']
+    plan = studio.plan(identity)
+    assert b'1 planned GitHub pull requests' in plan.data and b'1 additional DIC' in plan.data
+    studio.confirm(plan)
+    assert studio.remote.pr_writes == 0
