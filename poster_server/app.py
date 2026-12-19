@@ -735,6 +735,9 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                         options = {'propose': 1}
                     else:
                         options = {'catalog': 1}
+                    if intent.get('award_family_new'):
+                        return redirect(url_for('new', revise=previous, action='add', category=category,
+                                                award_new=1, propose=1))
                     if intent.get('catalog_editor'):
                         options = {'catalog': 1, 'poster': saved['template']}
                         if intent.get('base_poster'):
@@ -785,6 +788,11 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         if base is not None and (action != 'add' or category is None):
             abort(404)
         catalog_destinations = action == 'add' and request.args.get('catalog') == '1'
+        if category == 'awards' and (request.args.get('award_new') == '1' or prior_intent.get('award_family_new')):
+            if action != 'add' or base or request.args.get('award_family'):
+                abort(404)
+            from .award_family_add import editor
+            return editor(store, previous, prior_item)
         if (category == 'awards' and request.method in {'GET', 'HEAD'} and not request.args.get('award_family')
                 and not request.args.get('poster') and base is None):
             return award_family_page(guided, action, previous, proposing, catalog_destinations)

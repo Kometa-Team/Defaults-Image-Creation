@@ -151,6 +151,8 @@ def approved_member(store, item, *, require_pair=True):
         member['catalog_add'] = binding(item, companions.get('logo'))
         if intent.get('award_family_source'):
             member['award_source_hash'] = item['source_hash']
+        if family := intent.get('award_family_new'):
+            member['award_family_new'] = family
         if rating := intent.get('rating_system'):
             member['rating_system'] = dict(rating, source_hash=item['source_hash'])
     if intent.get('aspect_color'):
