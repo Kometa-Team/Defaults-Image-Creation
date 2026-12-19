@@ -117,6 +117,19 @@ function initializeStudioPage() {
         }, {signal});
     }
 
+    for (const select of document.querySelectorAll('[data-award-layout]')) {
+        const label = select.form.querySelector('[data-award-year]');
+        const year = label.querySelector('input');
+        const update = () => {
+            const needsYear = select.value === 'year';
+            label.hidden = !needsYear;
+            year.disabled = !needsYear;
+            year.required = needsYear;
+        };
+        select.addEventListener('change', update, {signal});
+        update();
+    }
+
     for (const select of document.querySelectorAll('[data-logo-color-exception]')) {
         const warning = select.form.querySelector('[data-logo-color-warning]');
         const showWarning = () => { warning.hidden = select.value !== 'original'; };

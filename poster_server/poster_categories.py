@@ -42,7 +42,18 @@ def award_family(path):
 
 
 def award_family_name(family):
-    return AWARD_FAMILY_NAMES.get(family, family.replace('_', ' ').title() if family else '')
+    if not family:
+        return ''
+    if family in AWARD_FAMILY_NAMES:
+        return AWARD_FAMILY_NAMES[family]
+    # The first authored entry of a new family keeps its submitted display name.
+    for row in catalog('awards')[0].values():
+        data = row.data
+        if (award_family(data['output']['remote_paths']['en']) == family
+                and data['source']['kind'] == 'authored'
+                and data['color_assignment']['origin'] == 'independent'):
+            return data['display_name']
+    return family.replace('_', ' ').replace('-', ' ').title()
 
 
 def award_sample(paths, family):

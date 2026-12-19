@@ -154,6 +154,9 @@ def validate_caption(request, *, translations=None):
     category = intent.get('category') or definition.get('category', '').lower()
     proposing = intent.get('proposed')
     caption = request.get('caption', '')
+    if proposing and category == 'awards' and intent.get('award_family_new'):
+        from .award_family_add import validate_new_family
+        validate_new_family(request)
     if proposing and category == 'awards' and intent.get('award_year_caption'):
         from .category_add import award_year_caption
         from pathlib import PurePosixPath

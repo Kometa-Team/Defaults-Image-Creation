@@ -432,6 +432,18 @@ class Store:
                     keys.add(collision_key(white['destination']))
                 if keys.intersection(collision_key(path) for path in self._pending_destinations(db, identity)):
                     raise Invalid(f'{destination} is already in another Studio submission. Choose a different poster name.')
+                if family := intent.get('award_family_new'):
+                    from .poster_categories import award_family
+                    pending = db.execute("""SELECT json_extract(r.request,'$.guided.award_family_new.name') AS name
+                        FROM submissions s JOIN revisions r ON r.id=s.id AND r.revision=s.revision
+                        WHERE s.id<>? AND r.status NOT IN ('withdrawn','rejected','superseded')
+                        AND json_type(r.request,'$.guided.award_family_new') IS NOT NULL
+                        AND NOT EXISTS (SELECT 1 FROM poster_batch_members m
+                            WHERE m.submission=s.id AND m.revision=r.revision AND m.state='published')
+                        """, (identity or '',))
+                    if (any(award_family(path) == family['code'] for path in self._pending_destinations(db, identity))
+                            or any(row['name'].casefold() == family['name'].casefold() for row in pending)):
+                        raise Invalid('This award family already has a pending addition.')
                 if intent.get('rating_system', {}).get('new_mode'):
                     from .rating_editor import folder
                     if any(folder(path) == intent['rating_system']['group']

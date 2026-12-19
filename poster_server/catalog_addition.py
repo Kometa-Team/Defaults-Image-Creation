@@ -180,6 +180,28 @@ def changes(github, tree, snapshot, members, store):
                     raise Invalid('The shared catalog logo changed. Create a corrected revision.')
                 related_rating = True
         related_award = False
+        if family := member.get('award_family_new'):
+            from .award_family_add import family_code, family_name, first_destination
+            from .poster_categories import award_family, AWARD_FAMILY_NAMES
+            code = family_code(family_name(family['name']), family['code'])
+            if (record['category'] != 'Awards' or code != family['code']
+                    or record['display_name'] != family['name']
+                    or destination != first_destination(code, family['layout'], family['year'])
+                    or record['composer']['logo'] != f'logos_award/{code}.png'
+                    or record['color_assignment']['origin'] != 'independent'):
+                raise Invalid('The approved award family settings changed.')
+            if not present:
+                for row in (*records, *accepted.values()):
+                    if row['category'] != 'Awards' or row['id'] in retired:
+                        continue
+                    existing = award_family(row['output']['remote_paths'].get('en'))
+                    if not existing:
+                        continue
+                    label = AWARD_FAMILY_NAMES.get(existing)
+                    if label is None and row['color_assignment']['origin'] == 'independent':
+                        label = row['display_name']
+                    if existing.casefold() == code or (label and label.casefold() == family['name'].casefold()):
+                        raise Invalid('This award family already exists. Add a poster to the existing family.')
         if record['category'] == 'Awards' and record['color_assignment']['relationship'] == 'award-family':
             from .award_groups import shared_settings
             from .poster_categories import award_family
