@@ -426,8 +426,14 @@ class Store:
                     keys.add(collision_key(white['destination']))
                 if keys.intersection(collision_key(path) for path in self._pending_destinations(db, identity)):
                     raise Invalid(f'{destination} is already in another Studio submission. Choose a different poster name.')
+                if intent.get('rating_system', {}).get('new_mode'):
+                    from .rating_editor import folder
+                    if any(folder(path) == intent['rating_system']['group']
+                           for path in self._pending_destinations(db, identity)):
+                        raise Invalid('This rating system already has a pending addition.')
             if (intent.get('aspect_color') or
                     (intent.get('action') == 'add' and intent.get('logo_kind') != 'background'
+                     and not any(intent.get('rating_system', {}).get(rule) for rule in ('inherited', 'palette_reuse'))
                      and (intent.get('proposed') or (intent.get('catalog_editor') and intent.get('base_poster'))))):
                 from .guided import catalog_backgrounds, nearby_background
                 occupied = set(catalog_backgrounds()) | self._draft_backgrounds(db, identity)

@@ -1,0 +1,21 @@
+{% extends 'base.html' %}
+{% block content %}
+<a class="back" href="{{ url_for('new', action='add', category=category) }}">Back to Content Rating posters</a>
+<h1>Choose a rating system</h1>
+<section class="panel">
+  <h2>Add a rating to an existing system</h2>
+  <div class="actions">
+  {% for group, key in system_keys.items() %}
+    <a class="button quiet" href="{{ url_for('new', action='add', category=category, propose=1, poster=key, revise=previous) }}">{{ system_name(group) }} ({{ group|upper }})</a>
+  {% endfor %}
+  </div>
+</section>
+<section class="panel">
+  <h2>Create a rating system</h2>
+  <p>Create its first rating, then add more ratings under the same system.</p>
+  <div class="actions">
+    <a class="button" href="{{ url_for('new', action='add', category=category, propose=1, rating_new='provider', revise=previous) }}">New shared-logo system</a>
+    <a class="button" href="{{ url_for('new', action='add', category=category, propose=1, rating_new='country', revise=previous) }}">New country rating system</a>
+  </div>
+</section>
+{% endblock %}

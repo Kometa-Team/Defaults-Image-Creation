@@ -441,6 +441,10 @@ def catalog_edits(github, tree, members, store):
             from .aspect_settings import changes
 
             return changes(github, tree, snapshot, members)
+        if members[0].get('rating_settings'):
+            from .rating_groups import catalog_changes
+
+            return catalog_changes(github, tree, snapshot, members, store)
         if members[0].get('era_settings'):
             from .era_groups import catalog_changes
 
@@ -487,6 +491,7 @@ def stage_catalog(github, lease, branch, head, tree, edits, members):
         'catalog_add': 'Add approved poster catalog entries',
         'era_settings': 'Update approved Year and Decade settings',
         'aspect_color': 'Update approved Aspect background colors',
+        'rating_settings': 'Update approved content rating artwork settings',
     }[catalog_operation(members[0])]
     try:
         branch_head = github.ref(branch)
@@ -539,7 +544,7 @@ def stage_catalog(github, lease, branch, head, tree, edits, members):
 
 
 def update_catalog(github, lease, members):
-    prefix = {'rename': 'rename', 'retirement': 'retire', 'catalog_add': 'add', 'era_settings': 'era', 'aspect_color': 'aspect'}[catalog_operation(members[0])]
+    prefix = {'rename': 'rename', 'retirement': 'retire', 'catalog_add': 'add', 'era_settings': 'era', 'aspect_color': 'aspect', 'rating_settings': 'rating'}[catalog_operation(members[0])]
     branch = f'poster-studio/{prefix}-' + lease.id
     receipt = lease.catalog_receipt()
     pull = github.find_pull(branch, receipt['pr'] if receipt else None)
@@ -576,7 +581,7 @@ def update_catalog(github, lease, members):
     if history['status'] not in {'ahead', 'identical'} or history['merge_base_commit']['sha'] != merge:
         raise Failure('Catalog retirement merge is not reachable from DIC main', retry=True)
     if catalog_edits(github, tree, members, lease.store):
-        if prefix in {'add', 'rename', 'era', 'aspect'}:
+        if prefix in {'add', 'rename', 'era', 'aspect', 'rating'}:
             raise Failure('DIC main does not contain the approved catalog change')
         raise Failure('DIC main still contains a reference to the approved deletion')
     if github.ref(catalog.BRANCH) != head:
@@ -620,7 +625,7 @@ def run_once(store, github, catalog_github=None):
                     raise Failure('DIC main advanced before opening the artwork draft', retry=True)
 
         if pr is None and not expected and catalog_members and all(
-                member.get('era_settings') for member in lease.batch['members']):
+                (member.get('era_settings') or member.get('rating_settings')) for member in lease.batch['members']):
             files = [file for member in catalog_members for file in member_files(member)]
             head, occupied = destinations(github, [file['destination'] for file in files])
             if not all(matches_destination(file, occupied) for file in files):

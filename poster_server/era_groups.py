@@ -30,13 +30,16 @@ def base_path(path):
 
 
 def required(intent):
+    from .rating_groups import required as rating_required
+    if rating_required(intent):
+        return True
     return (intent.get('action') == 'replace' and intent.get('category') in CATEGORIES
             and bool(intent.get('destination') and base_path(intent['destination'])))
 
 
 def require_group(request_):
     if required(request_.get('guided', {})) and not request_.get(ERA):
-        raise Invalid('Create a corrected revision to preview and review the complete calendar group.')
+        raise Invalid('Create a corrected revision to preview and review the complete artwork group.')
 
 
 def installed():
@@ -315,8 +318,12 @@ def render(request_, source, folder, *, full=False):
         for row in preview_rows(group, full=full):
             os.replace(working / row['artifact'], folder / row['artifact'])
     primary = next(row for row in evidence if row['path'] == group['scope']['path'])
+    validation = {ERA: evidence, 'warnings': []}
+    if group.get('kind') == 'rating':
+        from .artwork import render_companions
+        validation['companions'] = render_companions(request_['guided'], source, folder)
     return dict(artifact='poster.jpg', artifact_hash=primary['sha256'], template_hash=request_['template_hash'],
-                publication_authorized=False, validation={ERA: evidence, 'warnings': []})
+                publication_authorized=False, validation=validation)
 
 
 def verify(request_, report, folder, *, full=False):
@@ -348,7 +355,13 @@ def review_preimages(request_):
     occupied = inventory([row['path'] for row in group['targets']])
     for row in group['targets']:
         if not matches_destination(dict(destination=row['path'], previous=row['previous']), occupied):
-            raise Invalid('A related calendar poster changed. Create a corrected revision.')
+            raise Invalid('A related poster changed. Create a corrected revision.')
+    if group.get('kind') == 'rating':
+        from .artwork import paths
+        from .replacement import companion_blobs
+        intent = request_['guided']
+        if companion_blobs(paths(intent['destination'], logo_stem=intent['companion_logo_stem'])) != intent['companions']:
+            raise Invalid('The rating logo or overlays changed. Create a corrected revision.')
     return request_['guided']['previous']
 
 def member_artwork(item):
