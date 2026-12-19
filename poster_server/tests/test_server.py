@@ -281,12 +281,16 @@ def test_symlink_cannot_substitute_identical_reviewed_bytes(review_case,tmp_path
     assert author.get('/submissions/'+identity+'/1/poster').status_code==404
 
 
-def test_even_a_maintainer_cannot_approve_their_own_submission(review_case):
+def test_maintainer_can_approve_their_own_submitted_revision(review_case):
     app,store,author,identity,item=review_case
     with store.db() as db:
         db.execute("UPDATE users SET role='maintainer' WHERE name='author'")
-    assert decision(author,identity,item,'submit').status_code==302
     assert decision(author,identity,item,'approved').status_code==409
+    assert decision(author,identity,item,'submit').status_code==302
+    assert b'Maintainer decision' in author.get('/submissions/'+identity).data
+    assert decision(author,identity,item,'approved').status_code==302
+    assert store.item(identity)['status']=='approved'
+    assert store.history(identity)[-1]['actor']==item['owner']
 
 
 def test_real_renderer_rejects_opaque_cutout_without_approval(setup):

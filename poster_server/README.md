@@ -34,10 +34,10 @@ python -B -m poster_server serve
 
 Passwords are prompted twice; there are no default credentials or public account
 registration. Accounts and roles can only be created by the local operator.
-Use separate contributor/maintainer accounts: self-review is rejected even for a
-maintainer. Open **http://localhost:8000**. Sign in as contributor, save a draft,
-review the automatically generated preview and submit. Sign in as maintainer in a
-separate browser/session to approve, reject or request changes. Correction creates
+Open **http://localhost:8000**. Sign in as a contributor or maintainer, save a draft,
+review the automatically generated preview and submit. Maintainers may approve their
+own submitted revisions and review other submissions. Contributors require a maintainer's
+review. GitHub pull requests retain their independent review and merge process. Correction creates
 a new revision; old decisions remain in history and the old revision is superseded.
 
 `--storage PATH` before the subcommand overrides `POSTER_STORAGE`.
