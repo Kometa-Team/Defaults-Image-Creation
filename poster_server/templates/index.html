@@ -10,17 +10,17 @@
 </div>
 <nav class="actions submission-filters" aria-label="Filter submissions by action">
   {% for value, label in submission_actions.items() %}
-  <a class="button quiet" href="{{ url_for('index', action=value, category=category, issue=issue if issue != 'all' else none) }}" {% if value != 'all' %}data-submission-action="{{ value }}"{% endif %}{% if view == value %} aria-current="page"{% endif %}>{{ label }}</a>
+  <a class="button quiet" href="{{ url_for('index', action=value, category=category, issue=issue if issue != 'all' else none) }}" {% if value != 'all' %}data-submission-action="{{ value }}"{% endif %}{% if view == value %} aria-current="page"{% endif %}>{{ label }} ({{ action_counts[value] }})</a>
   {% endfor %}
 </nav>
 <nav class="actions submission-filters" aria-label="Filter submissions by category">
   {% for value, label in submission_categories.items() %}
-  <a class="button quiet" href="{{ url_for('index', action=view, category=value, issue=issue if issue != 'all' else none) }}"{% if category == value %} aria-current="page"{% endif %}>{{ label }}</a>
+  <a class="button quiet" href="{{ url_for('index', action=view, category=value, issue=issue if issue != 'all' else none) }}"{% if category == value %} aria-current="page"{% endif %}>{{ label }} ({{ category_counts[value] }})</a>
   {% endfor %}
 </nav>
 <nav class="actions submission-filters" aria-label="Filter submissions by check">
   {% for value, label in issue_filters.items() %}
-  <a class="button quiet" href="{{ url_for('index', action=view, category=category, issue=value if value != 'all' else none, family=family or none) }}"{% if issue == value %} aria-current="page"{% endif %}>{{ label }}</a>
+  <a class="button quiet" href="{{ url_for('index', action=view, category=category, issue=value if value != 'all' else none, family=family or none) }}"{% if issue == value %} aria-current="page"{% endif %}>{{ label }} ({{ issue_counts[value] }})</a>
   {% endfor %}
 </nav>
 {% if family %}

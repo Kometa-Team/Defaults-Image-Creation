@@ -1937,3 +1937,42 @@ def test_maintainer_approves_own_deletion_and_plans_publication(studio):
     assert b'1 planned GitHub pull requests' in plan.data and b'1 additional DIC' in plan.data
     studio.confirm(plan)
     assert studio.remote.pr_writes == 0
+
+def test_submission_filter_counts_include_all_pages_and_respect_permissions(studio):
+    from uuid import uuid4
+
+    owner = studio.store.logscan_user({'id': '11', 'name': 'Contributor', 'maintainer': False})
+    reviewer = studio.store.logscan_user(MAINTAINER)
+    # One item has both a failed preview and a warning, plus a color exception.
+    rows = [('add', 'genre', owner, 'failed', {'warnings': ['check preview']}, 'original')]
+    rows.extend(('add', 'genre', owner, 'ready_for_review', {}, 'white') for _ in range(25))
+    rows.extend([
+        ('replace', 'genre', owner, 'failed', {'error': 'render failed'}, 'white'),
+        ('delete', 'playlist', owner, 'ready_for_review', {}, None),
+        ('add', 'genre', reviewer, 'ready_for_review', {}, 'white'),
+    ])
+    with studio.store.db() as db:
+        for index, (action, category, actor, status, report, logo_color) in enumerate(rows):
+            identity = uuid4().hex
+            db.execute('INSERT INTO submissions VALUES(?,?,1)', (identity, actor['id']))
+            metadata = dict(kind='default', title=f'Count submission {index}', guided=dict(
+                action=action, category=category, logo_color=logo_color))
+            db.execute("INSERT INTO revisions VALUES(?,1,?,'test',NULL,NULL,?,?,?)",
+                       (identity, json.dumps(metadata), json.dumps(report), status, index))
+
+    page = studio.author.get('/posters/?page=2', base_url=ORIGIN)
+    for label in ('All actions (28)', 'Add (26)', 'Modify (1)', 'Delete (1)', 'All categories (28)',
+                  'Genre (27)', 'Playlist (1)', 'Studio (0)', 'All checks (28)', 'Needs attention (2)',
+                  'Color exceptions (1)', 'Validation issues (2)', 'Translation issues (0)'):
+        assert label.encode() in page.data, label
+    assert b'Page 2 of 2' in page.data
+
+    filtered = studio.author.get('/posters/?action=add&category=genre&issue=validation', base_url=ORIGIN)
+    for label in ('All actions (2)', 'Add (1)', 'Modify (1)', 'Delete (0)', 'All categories (1)',
+                  'Genre (1)', 'Playlist (0)', 'All checks (26)', 'Needs attention (1)',
+                  'Color exceptions (1)', 'Validation issues (1)'):
+        assert label.encode() in filtered.data, label
+    assert b'Count submission 0' in filtered.data and b'Count submission 26' not in filtered.data
+
+    maintainer = studio.reviewer.get('/posters/', base_url=ORIGIN)
+    assert b'All actions (29)' in maintainer.data and b'Genre (28)' in maintainer.data
