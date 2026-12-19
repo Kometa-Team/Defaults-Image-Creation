@@ -205,6 +205,9 @@ class Store:
                 matching = (fingerprint(request['template_snapshot']) == request['template_hash']
                             if exact or request.get('era_group')
                             else template_matches(request, template(request['kind'],request['template'])))
+                if not matching and intent.get('aspect_color'):
+                    from .aspect_settings import matches_updated_template
+                    matching = matches_updated_template(request, template(request['kind'], request['template']))
                 if (json.loads(regular(folder,'request.json').read_bytes()) != item['request']
                         or sha256(regular(folder,'source')) != item['source_hash']
                         or sha256(regular(folder,item['artifact'])) != item['artifact_hash']
@@ -421,8 +424,9 @@ class Store:
                     keys.add(collision_key(white['destination']))
                 if keys.intersection(collision_key(path) for path in self._pending_destinations(db, identity)):
                     raise Invalid(f'{destination} is already in another Studio submission. Choose a different poster name.')
-            if (intent.get('action') == 'add' and intent.get('logo_kind') != 'background'
-                    and (intent.get('proposed') or (intent.get('catalog_editor') and intent.get('base_poster')))):
+            if (intent.get('aspect_color') or
+                    (intent.get('action') == 'add' and intent.get('logo_kind') != 'background'
+                     and (intent.get('proposed') or (intent.get('catalog_editor') and intent.get('base_poster'))))):
                 from .guided import catalog_backgrounds, nearby_background
                 occupied = set(catalog_backgrounds()) | self._draft_backgrounds(db, identity)
                 from .variants import LANGUAGE_PAIRS
