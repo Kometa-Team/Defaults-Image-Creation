@@ -85,7 +85,7 @@
 {% endif %}
 </section>
 <section class="panel"><h2>Revision details</h2><dl><dt>Source</dt><dd>
-{% set source_title = {'catalog': 'Catalog logo', 'published': 'Published logo'}.get(intent.logo_source, 'Published poster' if intent.rename else 'Original upload') %}
+{% set source_title = {'catalog': 'Catalog logo', 'published': 'Published logo', 'generated': 'Generated aspect logo'}.get(intent.logo_source, 'Published poster' if intent.rename else 'Original upload') %}
 <a href="{{ url_for('image',identity=item.id,revision=item.revision,asset='source') }}" data-source-dialog="source-preview" data-preview-title="{{ source_title }}">Inspect {{ source_title|lower }}</a>
 {% include '_artwork_dialog.html' %}
 </dd><dt>Source SHA-256</dt><dd><code>{{ item.source_hash }}</code></dd><dt>Artifact SHA-256</dt><dd><code>{{ item.artifact_hash or 'Not generated' }}</code></dd>{% if intent.destination %}<dt>Repository path</dt><dd><code>{{ intent.destination }}</code></dd>{% if intent.reason %}<dt>Deletion reason</dt><dd>{{ intent.reason }}</dd>{% endif %}

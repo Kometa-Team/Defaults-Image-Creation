@@ -27,8 +27,9 @@ EXAMPLES = {
 }
 CRITERIA = {
     'aspect': (
-        'Enter the decimal aspect ratio, such as 1.78. This determines the filename. '
-        'Use a transparent PNG ratio icon. White logos are standard. Studio can retain original colors for review.'
+        'Enter an aspect ratio such as 1.78. Studio creates the correctly proportioned white television, '
+        'stand and Comfortaa decimal lettering automatically. The ratio determines the filename. '
+        'Choose a background color for the poster.'
     ),
     'audiolanguage': (
         'Choose an available ISO 639 language. Studio supplies its English name. Studio creates matching Audio Language and Subtitle Language posters with the same background color and their respective text captions.'
@@ -149,7 +150,13 @@ def named_variants(category, targets):
 
 def valid_new_code(category, code):
     if category == 'aspect':
-        return re.fullmatch(r'[1-9][0-9]?[.][0-9]{1,2}', code) is not None
+        from .aspect_icon import normalize_ratio
+
+        try:
+            normalize_ratio(code)
+            return True
+        except ValueError:
+            return False
     return (re.fullmatch(r'[12][0-9]{3}', code) is not None
             and (category != 'decade' or code.endswith('0')))
 

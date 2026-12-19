@@ -39,6 +39,8 @@ def layout_for(category, base=None):
         key = next((key for key, (_, path) in targets.items() if path == base), None)
         if key:
             path = PurePosixPath(base)
+            if category == 'aspect' and path.stem == 'other':
+                return guided.template_example(category)
             if category != 'separators' or path.parent.name:
                 return key
     if category == 'separators':
@@ -128,6 +130,14 @@ def destination(category, template_path, name, caption, upload):
             raise Invalid('The Based On source type determines the filename.')
         return PurePosixPath(path).stem, path
     directory = PurePosixPath(template_path).parent.as_posix()
+    if category == 'aspect':
+        from .aspect_icon import normalize_ratio
+
+        try:
+            stem = normalize_ratio(name.strip())
+        except ValueError as error:
+            raise Invalid(str(error)) from error
+        return stem, guided.canonical_path(f'{directory}/{stem}.jpg', category)
     stem = unicodedata.normalize('NFC', name.strip()) or guided.logo_filename_stem(upload, 120)
     if category in CAPTION_FILENAMES:
         stem = caption.strip() or stem

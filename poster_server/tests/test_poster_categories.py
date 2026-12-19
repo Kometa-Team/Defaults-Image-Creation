@@ -423,23 +423,25 @@ def test_add_browser_save_creates_new_destination_with_a_full_catalog(studio, ca
 
 
 
-def test_start_from_existing_aspect_text_layout_preserves_editable_caption(studio):
+def test_start_from_existing_aspect_text_layout_generates_numeric_logo(studio):
     base = 'aspect/other.jpg'
     studio.remote.put(base, image_bytes('JPEG', 'green'))
     form = studio.author.get('/posters/new?' + urlencode({'action': 'add', 'category': 'aspect', 'base': base}),
                              base_url=ORIGIN, follow_redirects=True)
     assert b'Published starting point' in form.data
     assert b'name="source"' not in form.data
-    assert b'name="caption"' in form.data
+    assert b'name="caption"' not in form.data
+    assert b'name="logo_color"' not in form.data
     response = studio.author.post(form.request.path + '?' + form.request.query_string.decode(), base_url=ORIGIN, data={
         'csrf': field(form, 'csrf'), 'background': field(form, 'background'),
-        'poster_name': '2.55', 'caption': 'Wide Screen',
+        'poster_name': '2.55',
     })
     assert response.status_code == 302, response.text
     item = studio.store.inspect(response.location.rsplit('/', 1)[1])
     assert item['request']['guided']['destination'] == 'aspect/2.55.jpg'
-    assert item['request']['guided']['logo_kind'] == 'text'
-    assert item['request']['caption'] == 'WIDE SCREEN'
+    assert item['request']['guided']['logo_kind'] == 'logo'
+    assert item['request']['guided']['logo_source'] == 'generated'
+    assert item['request']['caption'] == ''
 
 
 
@@ -451,7 +453,7 @@ def test_aspect_add_browser_save_response_opens_the_saved_draft(studio):
     response = studio.author.post(form.request.path + '?' + form.request.query_string.decode(),
                                   base_url=ORIGIN, headers={'Accept': 'application/json'}, data={
                                       'csrf': field(form, 'csrf'), 'background': field(form, 'background'),
-                                      'poster_name': '1.88', 'logo_color': 'white', 'source': logo(),
+                                      'poster_name': '1.88',
                                   })
     author = studio.store.logscan_user({'id': '11', 'name': 'Contributor', 'maintainer': False})
     rows = studio.store.list(author)
@@ -462,6 +464,12 @@ def test_aspect_add_browser_save_response_opens_the_saved_draft(studio):
     assert href.endswith(rows[0]['id'])
     assert studio.store.inspect(rows[0]['id'])['request']['guided']['destination'] == 'aspect/1.88.jpg'
     assert studio.author.get(href, base_url=ORIGIN).status_code == 200
+    identity = studio.submit(href, render=True)
+    item = studio.store.inspect(identity)
+    assert item['request']['guided']['logo_source'] == 'generated'
+    assert set(item['report']['companions']) == {'logo', 'standard', 'bigger'}
+    assert studio.decision(href).status_code == 302
+    assert approved_member(studio.store, studio.store.inspect(identity))['catalog_add']['composer']['logo'] == 'logos_aspect/1.88.png'
 
 
 @pytest.mark.parametrize('starting', ['fresh', 'existing'])
@@ -474,7 +482,7 @@ def test_aspect_add_browser_validation_returns_the_actual_error(studio, starting
     response = studio.author.post(page.request.path + '?' + page.request.query_string.decode(),
                                   base_url=ORIGIN, headers={'Accept': 'application/json'}, data={
                                       'csrf': field(page, 'csrf'), 'background': field(page, 'background'),
-                                      'poster_name': 'not-a-ratio', 'source': logo(),
+                                      'poster_name': 'not-a-ratio',
                                   })
     assert response.status_code == 409, response.text
     assert 'aspect ratio' in response.json['error'].lower()
@@ -598,3 +606,96 @@ def test_iso_language_registry_and_available_dropdown(studio):
     assert b'name="caption"' not in page.data
     for code in ('en', 'eng', 'fil', 'other', 'qaa', 'und'):
         assert f'value="{code}"'.encode() not in page.data
+
+
+@pytest.mark.parametrize('ratio', ['0.56', '1.0', '1.88', '2.39', '4.0'])
+def test_generated_aspect_icon_geometry(ratio):
+    from poster_server.aspect_icon import render
+
+    image = Image.open(BytesIO(render(ratio)))
+    alpha = image.getchannel('A')
+    left, _, right, _ = alpha.crop((0, 0, image.width, 1)).getbbox()
+    height = alpha.crop((left, 0, left + 1, image.height)).getbbox()[3]
+    assert abs((right - left) - float(ratio) * height) <= 2
+    assert image.height * 1800 / image.width <= 1510
+    assert image.getpixel((left, 0)) == (255, 255, 255, 255)
+    assert image.getpixel((left + 60, 60))[3] == 0
+
+
+def test_aspect_rejects_duplicate_ratio_and_manual_logo(studio):
+    page = studio.author.get('/posters/new?action=add&category=aspect&propose=1',
+                             base_url=ORIGIN, follow_redirects=True)
+    assert b'name="source"' not in page.data and b'name="logo_color"' not in page.data
+    url = page.request.path + '?' + page.request.query_string.decode()
+    data = {'csrf': field(page, 'csrf'), 'background': field(page, 'background')}
+    for value in ('2.20', '0.49', '4.01', '1.888', '1.88.jpg'):
+        response = studio.author.post(url, base_url=ORIGIN, headers={'Accept': 'application/json'},
+                                      data={**data, 'poster_name': value})
+        assert response.status_code == 409, response.text
+        assert 'aspect ratio' in response.json['error'].lower()
+    response = studio.author.post(url, base_url=ORIGIN, headers={'Accept': 'application/json'},
+                                  data={**data, 'poster_name': '1.88', 'source': logo()})
+    assert response.status_code == 409
+
+def test_aspect_modify_publishes_only_color_and_updates_catalog(studio):
+    from copy import deepcopy
+    from create_defaults.bulk.retirement import LEDGER_PATH
+    from poster_server import catalog_retirement
+    from poster_server.adapters import fingerprint
+    from poster_server.aspect_settings import matches_updated_template
+    from poster_server.publication_queue import receipts
+    from poster_server.publisher import run_once
+
+    path = 'aspect/1.33.jpg'
+    key = next(key for key, (_, destination) in guided.catalog_targets('aspect').items()
+               if destination == path)
+    original_logo = guided.catalog_logo('aspect', key).read_bytes()
+    studio.remote.put(path, image_bytes('JPEG', 'green'))
+    for companion in paths(path).values():
+        studio.remote.put(companion, original_logo)
+    url = f'/posters/new?action=replace&category=aspect&poster={key}'
+    page = studio.author.get(url, base_url=ORIGIN)
+    assert page.status_code == 200
+    for field_name in ('source', 'poster_name', 'caption', 'logo_color'):
+        assert f'name="{field_name}"'.encode() not in page.data
+    color = guided.nearby_background('#123456', guided.catalog_backgrounds())
+    response = studio.author.post(url, base_url=ORIGIN, data={
+        'csrf': field(page, 'csrf'), 'published_blob': field(page, 'published_blob'), 'background': color,
+    })
+    assert response.status_code == 302, response.text
+    identity = studio.submit(response.location, render=True)
+    item = studio.store.inspect(identity)
+    assert (studio.store.directory(identity, item['revision']) / 'source').read_bytes() == original_logo
+    assert item['report']['companions'] == dict(logo=None, standard=None, bigger=None)
+    updated = deepcopy(item['request']['template_snapshot'])
+    updated['definition']['composer']['base_color'] = color
+    updated['definition_sha256'] = fingerprint(updated['definition'])
+    assert matches_updated_template(item['request'], updated)
+    updated['definition']['composer']['base_color'] = '#000001'
+    assert not matches_updated_template(item['request'], updated)
+    assert studio.decision(response.location).status_code == 302
+    approved = approved_member(studio.store, studio.store.inspect(identity))
+    assert approved['aspect_color']['color'] == color
+    assert {row['destination'] for row in member_files(approved) if row.get('change') != 'unchanged'} == {path}
+    studio.confirm(studio.plan(identity))
+
+    dic = CatalogGitHubFixture()
+    for file in (*guided.CATALOG.glob('*.yml'), guided.CATALOG / 'index-v1.json'):
+        dic.put(catalog_retirement.PREFIX + file.name, file.read_bytes())
+    dic.put(catalog_retirement.LEDGER, LEDGER_PATH.read_bytes())
+    assert run_once(studio.store, studio.remote, dic)
+    assert dic.pr_writes == 1 and studio.remote.pr_writes == 0
+    assert set(dic.files) == {catalog_retirement.PREFIX + 'aspect.yml'}
+    dic.default_files.update(dic.files)
+    dic.default = MERGE
+    dic.pull.update(state='closed', merged=True, merged_at='2026-12-17T12:00:00Z', merge_commit_sha=MERGE)
+    studio.due()
+    assert run_once(studio.store, studio.remote, dic)
+    assert studio.remote.pr_writes == 1
+    assert set(studio.remote.files) == {path}
+    studio.remote.default_files.update(studio.remote.files)
+    studio.remote.default = MERGE
+    studio.remote.pull.update(state='closed', merged=True, merged_at='2026-12-17T12:00:00Z', merge_commit_sha=MERGE)
+    studio.due()
+    assert run_once(studio.store, studio.remote, dic)
+    assert receipts(studio.store)[0]['state'] == 'published'

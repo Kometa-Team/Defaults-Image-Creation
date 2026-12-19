@@ -149,6 +149,10 @@ def approved_member(store, item, *, require_pair=True):
         from .catalog_addition import binding
 
         member['catalog_add'] = binding(item, companions.get('logo'))
+    if intent.get('aspect_color'):
+        from .aspect_settings import binding as aspect_binding
+
+        member['aspect_color'] = aspect_binding(item['request'])
     if deleting:
         if not previous or size != previous['size'] or item['artifact_hash'] != previous['sha256']:
             raise Invalid('The approved deletion target no longer matches its exact JPEG')
@@ -254,7 +258,7 @@ def matches_destination(member, occupied):
 
 
 def catalog_operation(member):
-    return next((key for key in ('retirement', 'rename', 'catalog_add', 'era_settings') if member.get(key)), None)
+    return next((key for key in ('retirement', 'rename', 'catalog_add', 'era_settings', 'aspect_color') if member.get(key)), None)
 
 
 def preview(store, actor, selected=None, *, client=None):
@@ -323,7 +327,7 @@ def preview(store, actor, selected=None, *, client=None):
     plan = batch_plan(manifest, max_files=max_files, max_bytes=max_bytes, member_cost=member_cost)
     if any(catalog_operation(member) for member in eligible):
         batches = []
-        for change in (None, 'retirement', 'rename', 'catalog_add', 'era_settings'):
+        for change in (None, 'retirement', 'rename', 'catalog_add', 'era_settings', 'aspect_color'):
             group = [member for member in eligible if catalog_operation(member) == change]
             grouped = sealed(dict(kind=manifest['kind'], baseline=manifest['baseline'], members=group))
             batches.extend(batch_plan(grouped, max_files=max_files, max_bytes=max_bytes, member_cost=member_cost)['batches'])

@@ -37,6 +37,7 @@
         {% if member.rename %}
         <p>Rename <code>{{ member.rename.original.path }}</code> and its existing logo and overlays.</p>
         {% endif %}
+        {% if member.aspect_color %}<p>Update the catalog background color before drafting the artwork change.</p>{% endif %}
         {% if member.era_settings %}
         <p>Update the shared calendar catalog settings and {{ member.era_artwork|length + 1 }} related artwork files.</p>
         <ul>{% for row in member.era_artwork %}<li>{{ row.destination }}</li>{% endfor %}</ul>
