@@ -1499,7 +1499,18 @@ def test_bulk_delete_gallery_submits_exact_independent_requests(studio):
         assert studio.store.history(item['id'])[-1]['binding'] == item['binding']
     first = '/posters/submissions/' + items[path_a]['id']
     assert studio.author.get(first + '/destination', base_url=ORIGIN).status_code == 403
+    with patch('poster_server.publication_plan.destinations', side_effect=AssertionError('queue should not query GitHub')):
+        awaiting = studio.reviewer.get('/posters/publication', base_url=ORIGIN)
+        assert awaiting.status_code == 200
+        assert b'Awaiting approval (2)' in awaiting.data and b'Ready for approval (2)' in awaiting.data
+        assert first.encode() in awaiting.data
+        assert ('/posters/submissions/' + items[path_b]['id']).encode() in awaiting.data
     assert studio.decision(first).status_code == 302
+    with patch('poster_server.publication_plan.destinations', side_effect=AssertionError('queue should not query GitHub')):
+        approved = studio.reviewer.get('/posters/publication', base_url=ORIGIN)
+        assert b'Awaiting approval (1)' in approved.data
+        assert b'Approved, awaiting publication (1)' in approved.data
+        assert b'Preview all eligible (1)' in approved.data
     assert studio.plan(items[path_a]['id']).status_code == 200
     assert studio.store.inspect(items[path_b]['id'])['status'] == 'ready_for_review'
     assert studio.remote.pr_writes == 0
@@ -1508,8 +1519,20 @@ def test_bulk_delete_gallery_submits_exact_independent_requests(studio):
     publication_url = '/posters/publication'
     page = studio.reviewer.get(publication_url, base_url=ORIGIN)
     studio.fields = dict(csrf=field(page, 'csrf'), scope='all')
+    with patch('poster_server.publication_plan.destinations', side_effect=GitHubError('inventory unavailable')):
+        blocked_plan = studio.reviewer.post(publication_url, base_url=ORIGIN, data=studio.fields)
+        assert blocked_plan.status_code == 409
+        assert b'Cannot verify the current Default-Images destination' in blocked_plan.data
+        assert b'Approved, awaiting publication (2)' in blocked_plan.data
     plan = studio.reviewer.post(publication_url, base_url=ORIGIN, data=studio.fields)
+    assert b'2 approved submissions included' in plan.data
+    assert b'1 planned GitHub pull requests' in plan.data
     studio.confirm(plan)
+    queued = studio.reviewer.get(publication_url, base_url=ORIGIN)
+    assert b'Approved, awaiting publication (0)' in queued.data
+    assert b'Publication in progress (1 batches)' in queued.data
+    assert b'2 submissions' in queued.data
+    assert b'name="poster" value=' not in queued.data
     assert run_once(studio.store, studio.remote)
     studio.due()
     studio.store = Store(studio.store.root)
@@ -1521,6 +1544,10 @@ def test_bulk_delete_gallery_submits_exact_independent_requests(studio):
         del studio.remote.default_files[path]
     studio.merge()
     assert {row['state'] for row in receipts(studio.store)} == {'published'}
+    published = studio.reviewer.get(publication_url, base_url=ORIGIN)
+    assert b'Approved, awaiting publication (0)' in published.data
+    assert b'Publication history (1 completed batches)' in published.data
+    assert published.data.count(b'Pull request #3') == 1
 
 
 @pytest.mark.parametrize('action', ['add', 'delete'])

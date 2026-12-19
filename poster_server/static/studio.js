@@ -322,14 +322,16 @@ function initializeStudioPage() {
         signal.addEventListener('abort', () => window.clearInterval(timer), {once: true});
     }
 
-    for (const form of document.querySelectorAll('[data-submission-select]')) {
-        const boxes = [...form.querySelectorAll('input[name="submission"]')];
+    for (const form of document.querySelectorAll('[data-submission-select], [data-publication-select]')) {
+        const publication = form.hasAttribute('data-publication-select');
+        const boxes = [...form.querySelectorAll(publication ? 'input[name="poster"]' : 'input[name="submission"]')];
         const selectAll = form.querySelector('[data-select-all] input');
         const count = form.querySelector('[data-submission-count]');
-        const actions = form.querySelectorAll('button[name="operation"]');
+        if (!selectAll || !count) continue;
+        const actions = form.querySelectorAll(publication ? 'button[name="scope"][value="selected"]' : 'button[name="operation"]');
         function update() {
             const selected = boxes.filter(box => box.checked).length;
-            selectAll.checked = selected === boxes.length;
+            selectAll.checked = selected > 0 && selected === boxes.length;
             selectAll.indeterminate = selected > 0 && selected < boxes.length;
             count.textContent = selected + ' selected';
             for (const button of actions) button.disabled = selected === 0;

@@ -23,6 +23,11 @@
   <a class="button quiet" href="{{ url_for('index', action=view, category=category, issue=value if value != 'all' else none, family=family or none) }}"{% if issue == value %} aria-current="page"{% endif %}>{{ label }} ({{ issue_counts[value] }})</a>
   {% endfor %}
 </nav>
+{% if issue != 'ready' %}
+<p class="small muted">No issues includes clean submissions in every status. <a href="{{ url_for('index', action=view, category=category, issue='ready', family=family or none) }}">Ready for approval ({{ issue_counts.ready }})</a> shows those awaiting a maintainer decision.</p>
+{% elif issue == 'ready' %}
+<p class="small muted">These submissions have passed the listed checks and are awaiting a maintainer decision.</p>
+{% endif %}
 {% if family %}
 <p>Catalog family{% if family_label %} <strong>{{ family_label }}</strong>{% endif %} · <a href="{{ url_for('index', action=view, category=category, issue=issue if issue != 'all' else none) }}">Show all families</a></p>
 {% endif %}
