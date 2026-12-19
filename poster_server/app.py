@@ -491,11 +491,18 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         store.withdraw(identity, g.user, request.form.get('revision', type=int))
         return redirect(url_for('index'))
 
-    def bulk_approve(tokens):
+    def bulk_decide(tokens, decision, reason):
         from .bulk_review import expected_artwork, verify_artwork
         from .catalog_retirement import plan as catalog_plan
         from .guided import validate_filename_choice
         from .publication_plan import collision_key, live_inventory
+
+        if decision not in {'approved', 'changes_requested', 'rejected'}:
+            raise Invalid('Choose a bulk review decision.')
+        if decision != 'approved' and not reason.strip():
+            raise Invalid('A shared reason is required for Request changes or Reject.')
+        if len(reason) > 1000:
+            raise Invalid('Keep the explanation under 1000 characters.')
 
         selected = {}
         for value in tokens:
@@ -504,9 +511,9 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                 raise Invalid('Choose each current submission once.')
             selected[identity] = token
         if not selected:
-            raise Invalid('Select submissions to approve.')
+            raise Invalid('Select submissions to review.')
 
-        failures, candidates, approved = [], [], []
+        failures, candidates, decided = [], [], []
         for identity, token in selected.items():
             title = 'Submission'
             try:
@@ -515,6 +522,10 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                 if item['request']['kind'] != 'default' or item['status'] != 'ready_for_review':
                     raise Invalid('This submission is no longer awaiting approval.')
                 target = reviewed_destination(item, token)
+                if decision != 'approved':
+                    store.decide(item['id'], g.user, decision, item['revision'], item['binding'], reason)
+                    decided.append(item['id'])
+                    continue
                 intent = item['request'].get('guided', {})
                 if 'previous' not in intent or target['previous'] != intent['previous']:
                     raise Invalid('Review the exact destination on the submission.')
@@ -538,12 +549,12 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                     if duplicates[collision_key(item['request']['guided']['destination'])] > 1:
                         raise Invalid('Multiple selected submissions target this poster. Select one revision to approve.')
                     verify_artwork(checks, occupied)
-                    store.decide(item['id'], g.user, 'approved', item['revision'], item['binding'],
+                    store.decide(item['id'], g.user, decision, item['revision'], item['binding'], reason,
                                  replacement=item['request']['guided']['previous'], retirement=catalog)
-                    approved.append(item['id'])
+                    decided.append(item['id'])
                 except Invalid as error:
                     failures.append(dict(id=item['id'], title=item['request']['title'], reason=str(error)))
-        return dict(approved=approved, failures=failures)
+        return dict(decided=decided, decision=decision, failures=failures)
 
     @app.route('/publication', methods=['GET', 'POST'])
     def publication():
@@ -558,6 +569,10 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         plan_error = None
         approval_outcome = None
         inline_feedback = None
+        bulk_reason = ''
+        bulk_error = None
+        retry_selection = {}
+        retry_approval = {}
         if request.method == 'POST':
             if 'retry' in request.form:
                 if not publish_enabled:
@@ -584,14 +599,26 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                 except Invalid as error:
                     inline_feedback['error'] = str(error)
             elif 'approval' in request.form:
+                mode = request.form.get('approval')
+                approving = mode in {'approve', 'preview'}
+                tokens = request.form.getlist('approve_selection' if approving else 'review_selection')
+                reason = request.form.get('reason', '')
+                retry_selection = dict(value.split(':', 1) for value in request.form.getlist('review_selection') if ':' in value)
+                retry_approval = dict(value.split(':', 1) for value in request.form.getlist('approve_selection') if ':' in value)
                 try:
-                    if request.form['approval'] not in {'approve', 'preview'}:
-                        raise Invalid('Choose a bulk approval action.')
-                    approval_outcome = bulk_approve(request.form.getlist('review_selection'))
-                    if request.form['approval'] == 'preview' and approval_outcome['approved']:
-                        result = preview(store, g.user, approval_outcome['approved'])
+                    if len(request.form.getlist('approval')) != 1 or mode not in {'approve', 'preview', 'changes_requested', 'rejected'}:
+                        raise Invalid('Choose a bulk review decision.')
+                    if approving and not tokens:
+                        raise Invalid('Expand each submission and mark it reviewed for approval before approving the batch.')
+                    decision = 'approved' if approving else mode
+                    approval_outcome = bulk_decide(tokens, decision, reason)
+                    if mode == 'preview' and approval_outcome['decided']:
+                        result = preview(store, g.user, approval_outcome['decided'])
                 except Invalid as error:
                     plan_error = str(error)
+                    if approval_outcome is None:
+                        bulk_reason = reason
+                        bulk_error = str(error)
             else:
                 scope = request.form.get('scope')
                 if scope not in {'all', 'selected'}:
@@ -638,6 +665,14 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                     item['catalog_retirement'] = catalog_plan(intent['destination']) if intent.get('action') == 'delete' else None
                     item['review_token'] = review_target(current, intent['previous'], item['catalog_retirement'])
                 item['bulk_eligible'] = bool(item.get('review_token') and not item['issues'])
+                item['selection_token'] = item.get('review_token') or review_target(current, None, None)
+                for tokens, key in ((retry_selection, 'selected'), (retry_approval, 'reviewed')):
+                    if item['id'] in tokens:
+                        try:
+                            reviewed_destination(current, tokens[item['id']])
+                            item[key] = True
+                        except Invalid:
+                            pass
                 (review_attention if item['issues'] else ready).append(item)
             else:
                 try:
@@ -668,7 +703,7 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                                active=active, attention=attention, published=published, eligible_count=eligible_count,
                                result=result, plan_error=plan_error, catalog_drafts=catalog_drafts,
                                approval_outcome=approval_outcome, bulk_ready_count=bulk_ready_count,
-                               inline_feedback=inline_feedback, weblate=WEBLATE,
+                               inline_feedback=inline_feedback, weblate=WEBLATE, bulk_reason=bulk_reason, bulk_error=bulk_error,
                                submission_actions=submission_actions, publish_enabled=publish_enabled,
                                approved_titles={item['id']: item['metadata']['title'] for item in approved}), 409 if plan_error or (inline_feedback and inline_feedback.get('error')) else 200
 
