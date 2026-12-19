@@ -1,3 +1,12 @@
+{% if category == 'based' %}
+<label>Based on
+  <input name="caption" maxlength="104" list="based-source-types" value="{{ based_input }}" placeholder="A Biography" required>
+  <datalist id="based-source-types">
+    {% for phrase in based_choices %}<option value="{{ phrase }}">{% endfor %}
+  </datalist>
+  <small>Choose a suggested source or enter your own, for example A Biography, An Anime or True Events. Studio adds the heading and uses the source type for the filename.</small>
+</label>
+{% else %}
 {% if identity_field %}
 <label>{{ identity_field }}
   <input name="poster_name" maxlength="120" value="{{ poster_name }}"{% if logo_kind == 'logo' %} data-logo-filename{% else %} required{% endif %}>
@@ -9,4 +18,5 @@
   {% if not identity_field %}<small>The caption determines the filename.</small>{% endif %}
   {% if category in ('awards', 'chart') and caption %}<small>Leave blank to use {{ caption }}.</small>{% endif %}
 </label>
+{% endif %}
 {% endif %}

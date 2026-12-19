@@ -276,3 +276,20 @@ def test_deferred_publication_only_includes_changed_artwork(tmp_path, monkeypatc
     expected = files_for(lease)
     assert set(expected) == {'year/1995.jpg', 'year/2015.jpg'}
     assert expected['year/2015.jpg'][2] == changed['blob']
+
+def test_calendar_template_accepts_the_pre_based_on_adapter_only():
+    from copy import deepcopy
+    from poster_server.adapters import BASED_LAYOUT_PREDECESSOR, fingerprint, template, template_matches
+    from poster_server.era_groups import matches_calendar_template
+    from poster_server.guided import template_example
+
+    selected = template('default', template_example('decade'))
+    previous = deepcopy(selected)
+    previous['application']['adapters.py'] = BASED_LAYOUT_PREDECESSOR
+    old_hash = fingerprint(previous)
+    row = {'template_hash': old_hash}
+    assert matches_calendar_template(selected, row)
+    assert template_matches({'template_snapshot': previous, 'template_hash': old_hash}, selected)
+    changed = deepcopy(selected)
+    changed['definition']['composer']['base_color'] = '#012345'
+    assert not matches_calendar_template(changed, row)
