@@ -18,11 +18,11 @@
 {% if dependency %}<p class="notice">{{ dependency }}</p>{% endif %}
 {% if intent.shared_catalog_logo %}<p class="muted">This request updates the poster. Other posters use the same catalog logo and overlays.</p>{% endif %}
 {% if reviewing %}{% include '_deletion_retirement.html' %}{% endif %}
-{% if reviewing and catalog and not receipt and item.status == 'approved' %}
-<p><a href="{{ url_for('destination_review', identity=item.id) }}">Review catalog retirement</a></p>
-{% endif %}
 {% if intent.rename %}
 <p class="notice">Rename <code>{{ intent.rename.original.path }}</code> to <code>{{ intent.destination }}</code> with the existing artwork.</p>
+<ul>{% for row in intent.rename.companions.values() if row.blob %}
+  <li><code>{{ row.source }}</code> to <code>{{ row.destination }}</code>{% if row.shared %} (copy of shared artwork){% endif %}</li>
+{% endfor %}</ul>
 {% elif intent.reference %}
 <p class="notice">Separate poster at <code>{{ intent.destination }}</code>. The published <code>{{ intent.reference.path }}</code> stays in place.</p>
 {% elif intent.filename_action == 'keep' %}
@@ -31,7 +31,7 @@
 {% include '_translation_notice.html' %}
 {% if item.status == 'stale' %}<p class="notice">Source, artifact, request or template changed. This revision is no longer approved or eligible for review. Create a new revision.</p>{% endif %}<div class="{{ 'paired-revision' if white or item.request.era_group else 'split' }}">
 <section class="panel preview">
-{% set comparing = intent.action == 'replace' and (intent.previous or intent.reference) %}
+{% set comparing = canonical_previous or (intent.action == 'replace' and (intent.previous or intent.reference)) %}
 {% set show_artifact = item.artifact and item.status not in ('stale','failed','processing') %}
 {% if item.request.era_group and item.status == 'processing' %}
 <p role="status" data-era-processing><span class="preview-spinner" aria-hidden="true"></span> Generating the artwork preview samples. This page updates automatically.</p>
@@ -39,10 +39,14 @@
 {% include '_era_previews.html' %}
 {% elif white and show_artifact %}
 {% include '_variant_previews.html' %}
+<div class="actions">
+  {% if intent.previous or intent.reference %}<a href="{{ url_for('image', identity=item.id, revision=item.revision, asset='prior') }}" data-source-dialog="source-preview" data-preview-title="Current {{ pair_labels(intent.category)[0] }} artwork">View current {{ pair_labels(intent.category)[0] }}</a>{% endif %}
+  {% if white.guided.previous or white.guided.reference %}<a href="{{ url_for('image', identity=item.id, revision=item.revision, asset='white-prior') }}" data-source-dialog="source-preview" data-preview-title="Current {{ pair_labels(intent.category)[1] }} artwork">View current {{ pair_labels(intent.category)[1] }}</a>{% endif %}
+</div>
 {% else %}
 <div class="{{ 'poster-comparison' if comparing else '' }}">
   {% if comparing %}
-  {% set current_url = url_for('image',identity=item.id,revision=item.revision,asset='prior') %}
+  {% set current_url = url_for('canonical_preview',identity=item.id,target=target) if canonical_previous else url_for('image',identity=item.id,revision=item.revision,asset='prior') %}
   <figure>
     <a href="{{ current_url }}" data-source-dialog="source-preview" data-preview-title="Current artwork">
       <img src="{{ current_url }}" alt="Current artwork">
@@ -92,9 +96,15 @@
     <p><a href="{{ url_for('new', revise=item.id) }}">Create a corrected revision →</a></p>
   {% endif %}
 {% endif %}{% endif %}
-{% if g.user.role == 'maintainer' and item.status == 'ready_for_review' %}<hr><h2>Maintainer decision</h2><p>Review this exact revision. Publication requires a separate confirmation.</p><form action="{{ url_for('decide',identity=item.id) }}" method="post" data-form-progress="Saving submission…"><input type="hidden" name="csrf" value="{{ session.csrf }}"><input type="hidden" name="revision" value="{{ item.revision }}"><input type="hidden" name="binding" value="{{ item.binding }}"><label>Review explanation<textarea name="reason" maxlength="1000" rows="3"></textarea></label><div class="actions">{% if config.POSTER_LOGSCAN_SIGN_IN %}<a class="button" href="{{ url_for('destination_review',identity=item.id) }}">Review destination</a>{% else %}<button name="decision" value="approved">Approve</button>{% endif %}<button class="quiet" name="decision" value="changes_requested">Request changes</button><button class="danger" name="decision" value="rejected">Reject</button></div><p class="small muted studio-action-status" role="status" data-form-progress-status></p></form>{% endif %}</section></div>{% with variant_title=pair_labels(intent.category)[0] ~ ' artwork files' if white else 'Artwork files' %}{% include '_companion_artwork.html' %}{% endwith %}
+</section></div>{% with variant_title=pair_labels(intent.category)[0] ~ ' artwork files' if white else 'Artwork files' %}{% include '_companion_artwork.html' %}{% endwith %}
 {% if white_companions %}
   {% with variant_title=pair_labels(intent.category)[1] ~ ' artwork files', companions=white_companions, asset_prefix='white-', intent=white.guided, poster_change=white_poster_change %}
     {% include '_companion_artwork.html' %}
   {% endwith %}
-{% endif %}<section class="panel history"><h2>Review history</h2>{% for event in history %}<p><a href="{{ url_for('detail',identity=item.id,revision=event.revision) }}">Revision {{ event.revision }}</a> · {{ event.actor_name }} · <strong>{{ event.decision|replace('_',' ') }}</strong> · {{ event.created|timestamp }}</p><p>{{ event.reason }}</p>{% else %}<p class="muted">No decisions yet.</p>{% endfor %}</section>{% endblock %}
+{% endif %}
+{% if can_review %}
+<section class="panel" id="review-decision">
+  {% include '_review_decision.html' %}
+</section>
+{% endif %}
+<section class="panel history"><h2>Review history</h2>{% for event in history %}<p><a href="{{ url_for('detail',identity=item.id,revision=event.revision) }}">Revision {{ event.revision }}</a> · {{ event.actor_name }} · <strong>{{ event.decision|replace('_',' ') }}</strong> · {{ event.created|timestamp }}</p><p>{{ event.reason }}</p>{% else %}<p class="muted">No decisions yet.</p>{% endfor %}</section>{% endblock %}
