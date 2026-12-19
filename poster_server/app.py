@@ -1,4 +1,5 @@
 """Server-rendered authenticated contributor and maintainer interface."""
+from collections import Counter
 from contextlib import ExitStack
 from datetime import datetime, timedelta, timezone
 import hashlib
@@ -391,22 +392,41 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         family = request.args.get('family', '')
         if family and not re.fullmatch(r'[a-z0-9.-]{1,160}', family):
             abort(400)
+        action_counts, category_counts, issue_counts = Counter(), Counter(), Counter()
+        matching = []
         for item in items:
             item['metadata'] = json.loads(item['request'])
             item['action'] = submission_action(item['metadata'])
             item['category'] = submission_category(item['metadata'])
             item['category_label'] = submission_category_label(item['metadata'])
             item['family'] = item['metadata'].get('guided', {}).get('catalog_family')
-        matching = [item for item in items if (view == 'all' or item['action'] == view)
-                    and (category == 'all' or grouped_category(item['category']) == category)
-                    and (not family or item['family'] == family)]
-        for item in matching:
-            item['issues'] = submission_issues(item['metadata'], item['status'],
-                                               json.loads(item['report']) if item['report'] else {},
-                                               item['publication_state'])
-        if issue != 'all':
-            matching = [item for item in matching if any(issue == 'attention' or kind == issue
-                                                         for kind, _ in item['issues'])]
+            group = grouped_category(item['category'])
+            action_matches = view == 'all' or item['action'] == view
+            category_matches = category == 'all' or group == category
+            in_scope = action_matches and category_matches and (not family or item['family'] == family)
+
+            # Checks are needed for visible candidates and alternative filters
+            # when a check filter is active. Count each submission once per check.
+            issue_kinds = set()
+            if in_scope or (issue != 'all' and (action_matches or category_matches)):
+                item['issues'] = submission_issues(item['metadata'], item['status'],
+                                                   json.loads(item['report']) if item['report'] else {},
+                                                   item['publication_state'])
+                issue_kinds = {kind for kind, _ in item['issues']}
+                if issue_kinds:
+                    issue_kinds.add('attention')
+            issue_matches = issue == 'all' or issue in issue_kinds
+
+            # Action and category links clear the family filter, as before.
+            if category_matches and issue_matches:
+                action_counts.update(('all', item['action']))
+            if action_matches and issue_matches:
+                category_counts.update(('all', group))
+            if in_scope:
+                issue_counts.update(issue_kinds)
+                issue_counts['all'] += 1
+                if issue_matches:
+                    matching.append(item)
         page_size = 25
         pages = max(1, (len(matching) + page_size - 1) // page_size)
         page = max(1, min(pages, request.args.get('page', 1, type=int)))
@@ -417,6 +437,7 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         return render_template('index.html', items=matching[start:start+page_size], page=page, pages=pages,
                                view=view, category=category, family=family, family_label=family_label,
                                issue=issue, issue_filters=issue_filters,
+                               action_counts=action_counts, category_counts=category_counts, issue_counts=issue_counts,
                                submission_actions=submission_actions,
                                submission_categories=submission_categories)
 

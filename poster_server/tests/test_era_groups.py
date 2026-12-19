@@ -236,6 +236,8 @@ def test_grouped_category_choices_and_filters(studio):
         page = studio.author.get('/posters/?category=' + group, base_url=ORIGIN)
         for category in members:
             assert ('Test ' + category).encode() in page.data
+        assert b'Decade / Year (2)' in page.data and b'Audio / Subtitle Language (2)' in page.data
+        assert b'Add (2)' in page.data
         assert b'Test genre' not in page.data
     old = studio.author.get('/posters/?category=year', base_url=ORIGIN)
     assert b'Test year' in old.data and b'Test decade' in old.data
