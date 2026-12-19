@@ -137,6 +137,13 @@ def validate_caption(request):
                 or intent['destination'] != identity_for(rating['group'], code)):
             raise Invalid('The rating code and caption must match the selected system.')
         return
+    if intent.get('proposed') and intent.get('category') == 'country' and intent.get('country_pair'):
+        from pathlib import PurePosixPath
+        stem = PurePosixPath(intent['destination']).stem
+        if (caption != unicodedata.normalize('NFC', stem.upper()) or request['title'] != stem
+                or 'TRANSLATION NOT FOUND' in caption or '<<' in caption or '>>' in caption):
+            raise Invalid('The Country caption and filename must match the geographic name.')
+        return
     if intent.get('proposed') and intent.get('category') == 'genre':
         caption = request['title'].upper()
     if not caption:

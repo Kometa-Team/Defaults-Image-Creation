@@ -37,6 +37,7 @@
         {% if member.rename %}
         <p>Rename <code>{{ member.rename.original.path }}</code> and its existing logo and overlays.</p>
         {% endif %}
+        {% if member.country_settings %}<p>Update the Country pair’s catalog map and shared background before drafting the artworks.</p>{% endif %}
         {% if member.aspect_color %}<p>Update the catalog background color before drafting the artwork change.</p>{% endif %}
         {% if member.rating_settings %}<p>Update the rating system catalog settings and {{ member.era_artwork|length + 1 }} related posters with applicable shared artwork.</p>{% endif %}
         {% if member.era_settings %}

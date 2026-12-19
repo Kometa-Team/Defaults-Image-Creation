@@ -49,6 +49,14 @@ def validate_pair(request, *, required_pair=False):
     color_path = intent.get('destination')
     white_intent = white.get('guided', {})
     category = intent.get('category')
+    if category == 'country' and (required_pair or intent.get('country_pair')):
+        if (not intent.get('country_pair') or not white_intent.get('country_pair')
+                or request['source_hash'] != white['source_hash']
+                or intent.get('background') != white_intent.get('background')
+                or intent.get('country_layout') != white_intent.get('country_layout')
+                or intent.get('country_logo_stem') != white_intent.get('country_logo_stem')
+                or intent.get('logo_kind') != white_intent.get('logo_kind')):
+            raise ValueError('Save a corrected Country revision with one color map, layout and background for both posters.')
     if (not required(intent) or white.get('kind') != 'default' or WHITE in white
             or white_intent.get('category') != pair_category(category, 'white') or white_intent.get('action') != intent['action']
             or white_intent.get('proposed') != intent.get('proposed')
@@ -72,11 +80,17 @@ def verify(request, report, directory):
         if evidence is not None:
             raise ValueError('Unexpected paired artwork')
         return
+    selected = template(variant['kind'], variant['template'])
+    matching = template_matches(variant, selected)
+    if not matching and variant['guided'].get('country_settings'):
+        from .country_settings import matches_updated_template
+
+        matching = matches_updated_template(variant, selected)
     if (not evidence or evidence['artifact'] != 'poster.jpg' or evidence['publication_authorized'] is not False
             or evidence['template_hash'] != variant['template_hash']
             or sha256(regular(directory, 'white/source')) != variant['source_hash']
             or sha256(regular(directory, 'white/poster.jpg')) != evidence['artifact_hash']
-            or not template_matches(variant, template(variant['kind'], variant['template']))):
+            or not matching):
         raise ValueError('The paired preview or its source changed.')
     _check_image(regular(directory, 'white/poster.jpg'))
     check_companions(variant, evidence['validation'], directory / 'white')

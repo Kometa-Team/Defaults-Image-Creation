@@ -20,7 +20,7 @@ IDENTITY_FIELDS = {
 CAPTION_FIELDS = {
     'audiolanguage': 'English language name', 'subtitlelanguage': 'English language name',
     'awards': 'English caption', 'based': 'Based on', 'chart': 'English caption',
-    'country': 'English country name', 'separators': 'English caption',
+    'country': 'Country, continent or geographic area', 'separators': 'English caption',
 }
 CAPTION_FILENAMES = frozenset({'country', 'separators'})
 USES_CATALOG_LOGO = frozenset({'awards'})

@@ -44,7 +44,7 @@ def variants_for(category, keys, saved, proposing, base, store, previous):
         title, path = guided.catalog_targets(branch_category)[key]
         original_color, caption, _ = guided.replacement_defaults(branch_category, key)
         color = saved.get(branch, {}).get('guided', {}).get('background') or original_color
-        if category in LANGUAGE_PAIRS and branch == 'white':
+        if category in LANGUAGE_PAIRS | {'country'} and branch == 'white':
             color = variants['color']['color']
         elif proposing or base:
             if color in occupied:
@@ -105,6 +105,11 @@ def review_preimages(request):
 
 
 def editor(store, *, action, category, key, previous, prior_item, base, proposing, json_response):
+    if category == 'country':
+        from .country_editor import editor as country_editor
+
+        return country_editor(store, action=action, key=key, previous=previous, prior_item=prior_item,
+                              base=base, proposing=proposing, json_response=json_response)
     keys = pair_keys(category, key)
     prior = prior_item['request'] if prior_item else {}
     prior_intent = prior.get('guided', {})
@@ -222,11 +227,9 @@ def editor(store, *, action, category, key, previous, prior_item, base, proposin
         mapped_stem, shared = guided.mapped_logo(category, row['key']) if row['kind'] == 'logo' and not proposing else (None, False)
         row['stem'] = stem if proposing else mapped_stem
         row['shared'] = shared
-        # Country's two variants share one published flag and one overlay set.
-        row['companions'] = ({} if category == 'country' and branch == 'white'
-                             else paths(row['path'], logo_stem=row['stem'], logo_kind=row['kind']))
+        row['companions'] = paths(row['path'], logo_stem=row['stem'], logo_kind=row['kind'])
         all_paths.update((branch + '/' + asset, path) for asset, path in row['companions'].items())
-        if proposing and base and row['kind'] == 'logo' and (category != 'country' or branch == 'color'):
+        if proposing and base and row['kind'] == 'logo':
             origin = source_path(base, branch)
             template = next((key for key, (_, path) in guided.catalog_targets(category).items() if path == origin), None)
             if template:

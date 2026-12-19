@@ -208,6 +208,9 @@ class Store:
                 if not matching and intent.get('aspect_color'):
                     from .aspect_settings import matches_updated_template
                     matching = matches_updated_template(request, template(request['kind'], request['template']))
+                if not matching and intent.get('country_settings'):
+                    from .country_settings import matches_updated_template
+                    matching = matches_updated_template(request, template(request['kind'], request['template']))
                 if (json.loads(regular(folder,'request.json').read_bytes()) != item['request']
                         or sha256(regular(folder,'source')) != item['source_hash']
                         or sha256(regular(folder,item['artifact'])) != item['artifact_hash']
@@ -431,14 +434,14 @@ class Store:
                     if any(folder(path) == intent['rating_system']['group']
                            for path in self._pending_destinations(db, identity)):
                         raise Invalid('This rating system already has a pending addition.')
-            if (intent.get('aspect_color') or
+            if (intent.get('aspect_color') or intent.get('country_color_changed') or
                     (intent.get('action') == 'add' and intent.get('logo_kind') != 'background'
                      and not any(intent.get('rating_system', {}).get(rule) for rule in ('inherited', 'palette_reuse'))
                      and (intent.get('proposed') or (intent.get('catalog_editor') and intent.get('base_poster'))))):
                 from .guided import catalog_backgrounds, nearby_background
                 occupied = set(catalog_backgrounds()) | self._draft_backgrounds(db, identity)
                 from .variants import LANGUAGE_PAIRS
-                distinct = white and intent['category'] not in LANGUAGE_PAIRS
+                distinct = white and intent['category'] not in LANGUAGE_PAIRS | {'country'}
                 for settings in (intent, white) if distinct else (intent,):
                     color = settings['background']
                     if not color:
