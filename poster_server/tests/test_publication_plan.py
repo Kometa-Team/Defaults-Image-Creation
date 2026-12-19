@@ -87,3 +87,13 @@ class PublicationPlanTests(unittest.TestCase):
             self.assertEqual(report['plan']['batches'][0]['members'][0]['destination'], 'genre/Allowed.jpg')
             with self.assertRaisesRegex(Invalid, 'Only a Maintainer'):
                 preview(store, {'id': 12, 'role': 'contributor'}, client=GitHubFixture())
+
+    def test_preview_all_excludes_already_queued_or_published_revisions(self):
+        with tempfile.TemporaryDirectory() as folder:
+            store = ApprovalFixture(folder, 'genre/Queued.jpg', 'genre/Published.jpg', 'genre/Ready.jpg')
+            first, second, third = store.entries
+            store.entries[first]['publication_state'] = 'queued'
+            store.entries[second]['publication_state'] = 'published'
+            planned = preview(store, self.maintainer, client=GitHubFixture())
+            members = [member for batch in planned['plan']['batches'] for member in batch['members']]
+            self.assertEqual([member['id'] for member in members], [third])

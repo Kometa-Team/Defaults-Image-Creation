@@ -233,3 +233,24 @@ a[aria-busy='true'] > .preview-spinner, button[aria-busy='true'] > .preview-spin
 }
 .era-pairs > .panel { padding: 16px; min-width: 0; }
 .era-pairs img { max-height: 340px; }
+
+/* Publication overview and queue lists remain readable on mobile. */
+.publication-overview {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  gap: .75rem;
+  margin-bottom: 1rem;
+}
+.publication-overview .button, .submission-filters .button {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.publication-section { margin-top: 1rem; scroll-margin-top: 1rem; }
+.publication-batch { padding: .75rem 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.publication-blocker { color: #efa1a8; }
+
+@media (max-width: 600px) {
+  .publication-overview { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .publication-overview .button { padding: .6rem .5rem; text-align: center; }
+}

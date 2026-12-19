@@ -119,10 +119,16 @@ def test_based_on_translation_appears_in_queue_and_blocks_publication(studio, mo
     assert b'TRANSLATION NOT FOUND' in review.data
     assert b'key_names-&gt;based_on_a_biography' in review.data
     assert studio.decision(saved.location).status_code == 302
+    queue = studio.reviewer.get('/posters/publication', base_url=ORIGIN)
+    assert b'Approved, awaiting publication (1)' in queue.data
+    assert b'0 ready to plan' in queue.data and b'Missing translation' in queue.data
+    assert b'TRANSLATION NOT FOUND' in queue.data
     assert b'TRANSLATION NOT FOUND' in studio.plan(identity).data
     names['based_on_a_biography'] = 'BASED ON A BIOGRAPHY'
     assert studio.author.get(saved.location + '/1/caption-status', base_url=ORIGIN).json == {'state': 'ready'}
     assert b'name="confirm"' in studio.plan(identity).data
+    queue = studio.reviewer.get('/posters/publication', base_url=ORIGIN)
+    assert b'Preview all eligible (1)' in queue.data
     assert saved.location.encode() not in studio.reviewer.get('/posters/?issue=translation', base_url=ORIGIN).data
     clear = studio.reviewer.get('/posters/?issue=none', base_url=ORIGIN)
     assert saved.location.encode() in clear.data and b'No issues (1)' in clear.data

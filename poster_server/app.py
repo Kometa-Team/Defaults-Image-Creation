@@ -336,7 +336,7 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                 and metadata.get('guided', {}).get('logo_color') == 'original')
 
     issue_filters = {
-        'all': 'All checks', 'none': 'No issues', 'ready': 'Ready for approval',
+        'all': 'All checks', 'ready': 'Ready for approval', 'none': 'No issues',
         'attention': 'Needs attention', 'translation': 'Translation issues',
         'color': 'Color exceptions', 'validation': 'Validation issues', 'catalog': 'Catalog issues',
         'publication': 'Publication issues',
@@ -497,32 +497,76 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             abort(404)
         if g.user['role'] != 'maintainer':
             abort(403)
-        from .publication_plan import preview
+        from .publication_plan import catalog_operation, checked_approved_member, limits, local_publication_blocker, preview
         from .publication_queue import confirm, receipts, retry
+
         result = None
+        plan_error = None
         if request.method == 'POST':
             if 'retry' in request.form:
                 if not publish_enabled:
                     abort(403)
-                retry(store,g.user,request.form['retry'])
+                retry(store, g.user, request.form['retry'])
                 return redirect(url_for('publication'))
             scope = request.form.get('scope')
             if scope not in {'all', 'selected'}:
-                raise Invalid('Choose Publish selected or Publish all eligible')
+                raise Invalid('Choose Preview selected or Preview all eligible')
             selected = None if scope == 'all' else request.form.getlist('poster')
-            result = preview(store, g.user, selected)
-            if 'confirm' in request.form:
-                if not publish_enabled:
-                    abort(403)
-                confirm(store, g.user, result['plan'], request.form['confirm'])
-                return redirect(url_for('publication'))
-        items = [item for item in store.list(g.user, kind='default') if item['status'] == 'approved']
-        from .publication_plan import catalog_operation
+            try:
+                if selected is not None and 'confirm' not in request.form:
+                    pending = {item['id'] for item in store.list(g.user, kind='default')
+                               if item['status'] == 'approved' and item['publication_state'] is None}
+                    if set(selected) - pending:
+                        raise Invalid('A selected submission is no longer waiting for publication. Review the current queue.')
+                result = preview(store, g.user, selected)
+                if 'confirm' in request.form:
+                    if not publish_enabled:
+                        abort(403)
+                    confirm(store, g.user, result['plan'], request.form['confirm'])
+                    return redirect(url_for('publication'))
+            except Invalid as error:
+                plan_error = str(error)
 
+        approved, ready, review_attention = [], [], []
+        for item in store.list(g.user, kind='default'):
+            if item['status'] not in {'ready_for_review', 'approved'} or item['publication_state'] is not None:
+                continue
+            item['metadata'] = json.loads(item['request'])
+            item['action'] = submission_action(item['metadata'])
+            item['category_label'] = submission_category_label(item['metadata'])
+            item['issues'] = submission_issues(item['metadata'], item['status'],
+                                               json.loads(item['report']) if item['report'] else {}, None)
+            if item['status'] == 'ready_for_review':
+                (review_attention if item['issues'] else ready).append(item)
+            else:
+                try:
+                    # The queue is read from local approvals. Full artifact and
+                    # live destination checks run when preparing the actual plan.
+                    member = checked_approved_member(store, store.item(item['id'], item['revision']))
+                    item['blocker'] = local_publication_blocker(member, *limits())
+                except Invalid as error:
+                    item['blocker'] = str(error)
+                except (ValueError, OSError, KeyError, TypeError):
+                    app.logger.warning('Unable to read approved artwork for %s', item['id'], exc_info=True)
+                    item['blocker'] = 'Approved artwork or metadata is unavailable. Open the submission to review it.'
+                approved.append(item)
+
+        # Group history by publication batch, with a single PR/retry control.
+        batches = {}
+        for receipt in receipts(store):
+            batch = batches.setdefault(receipt['batch'], dict(receipt, members=[]))
+            batch['members'].append(receipt)
+        active = [batch for batch in batches.values() if batch['batch_state'] in {'queued', 'publishing', 'pr_open'}]
+        attention = [batch for batch in batches.values() if batch['batch_state'] == 'needs_attention']
+        published = [batch for batch in batches.values() if batch['batch_state'] == 'published']
+        eligible_count = sum(not item['blocker'] for item in approved)
         catalog_drafts = sum(any(catalog_operation(member) for member in batch['members'])
                              for batch in result['plan']['batches']) if result else 0
-        return render_template('publication.html', items=items, result=result, catalog_drafts=catalog_drafts,
-                               receipts=receipts(store), publish_enabled=publish_enabled)
+        return render_template('publication.html', items=approved, ready=ready, review_attention=review_attention,
+                               active=active, attention=attention, published=published, eligible_count=eligible_count,
+                               result=result, plan_error=plan_error, catalog_drafts=catalog_drafts,
+                               submission_actions=submission_actions, publish_enabled=publish_enabled,
+                               approved_titles={item['id']: item['metadata']['title'] for item in approved}), 409 if plan_error else 200
 
     @app.route('/new',methods=['GET','POST'])
     def new():
