@@ -26,14 +26,15 @@
 </section>
 {% endif %}
 <form method="post" enctype="multipart/form-data" data-replace-form class="panel">
+  {% if category == 'country' %}<h2>Shared map settings</h2><p>Both posters use the same map and background. Studio creates the white silhouette automatically.</p>{% endif %}
   {% if language_pair %}<h2>Language settings</h2><p>Both posters use the same language code, English name, and background color.</p>{% endif %}
   <input type="hidden" name="csrf" value="{{ session.csrf }}">
   {% if previous %}<input type="hidden" name="expected_revision" value="{{ revision }}">{% endif %}
   {% if variants.color.published %}<input type="hidden" name="published_blob" value="{{ variants.color.published.blob }}">{% endif %}
   {% if variants.white.published %}<input type="hidden" name="white_published_blob" value="{{ variants.white.published.blob }}">{% endif %}
   {% if variants.color.kind == 'logo' %}
-  <label>Color logo (transparent PNG)<input type="file" name="source" accept="image/png">
-    <small>{% if correcting %}Leave blank to keep the saved Color logo.{% elif base %}Leave blank to start with the existing Color logo.{% else %}Studio can use this logo to generate the White version.{% endif %}</small>
+  <label>{{ 'Color map (transparent PNG)' if category == 'country' else 'Color logo (transparent PNG)' }}<input type="file" name="source" accept="image/png"{% if country_upload_required %} required{% endif %}>
+    <small>{% if category == 'country' %}{% if country_upload_required %}Upload the flag-filled geographic outline.{% else %}Leave blank to keep the current color map.{% endif %}{% elif correcting %}Leave blank to keep the saved Color logo.{% elif base %}Leave blank to start with the existing Color logo.{% else %}Studio can use this logo to generate the White version.{% endif %}</small>
   </label>
   {% endif %}
   {% if proposing %}
@@ -52,14 +53,14 @@
     {% include '_new_category_fields.html' %}
     {% endif %}
   {% endif %}
-  {% if variants.white.kind == 'logo' %}
+  {% if category != 'country' and variants.white.kind == 'logo' %}
   <label>Separate White logo (optional transparent PNG)<input type="file" name="white_source" accept="image/png">
     <small>Upload an alternate logo if the Color logo is hard to read in white.</small>
   </label>
   <label class="submission-check"><input type="checkbox" name="use_color_logo" value="1"> Generate White from the Color logo</label>
   {% endif %}
   {% if variants.color.caption and not (proposing and caption_field) %}<p>Catalog caption <strong>{{ variants.color.caption }}</strong></p>{% endif %}
-  {% if language_pair %}
+  {% if language_pair or category == 'country' %}
     {% with color=variants.color.color, background_label='Shared background color' %}{% include '_poster_color.html' %}{% endwith %}
   {% else %}
   <div class="split">

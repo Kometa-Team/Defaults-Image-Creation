@@ -14,7 +14,7 @@
 {% endif %}
 {% if caption_field %}
 <label>{{ caption_field }}
-  <input name="caption" maxlength="160" value="{{ caption_value }}"{% if logo_kind == 'logo' and not identity_field %} data-logo-filename{% elif category not in ('awards', 'chart') %} required{% endif %}>
+  <input name="caption" maxlength="160" value="{{ caption_value }}"{% if logo_kind == 'logo' and not identity_field %} data-logo-filename{% if category == 'country' %} required{% endif %}{% elif category not in ('awards', 'chart') %} required{% endif %}>
   {% if not identity_field %}<small>The caption determines the filename.</small>{% endif %}
   {% if category in ('awards', 'chart') and caption %}<small>Leave blank to use {{ caption }}.</small>{% endif %}
 </label>

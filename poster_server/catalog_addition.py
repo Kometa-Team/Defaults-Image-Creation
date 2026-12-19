@@ -27,8 +27,9 @@ def binding(item, logo, *, white=False):
     intent = request['guided']
     dependency_id = intent.get('catalog_dependency_id')
     inherited_rating = intent.get('rating_system', {}).get('inherited')
+    country_pair = intent.get('category') == 'country' and intent.get('country_pair')
     uses_template_source = (intent.get('logo_kind') in {'text', 'background'} or dependency_id is not None
-                            or inherited_rating)
+                            or inherited_rating or (country_pair and white))
     if not uses_template_source and (not logo or not logo.get('sha256')
                           or (logo['previous'] is not None and logo['change'] != 'unchanged')):
         raise Invalid('Save and preview a new revision to include the catalog logo.')
@@ -49,6 +50,8 @@ def binding(item, logo, *, white=False):
         if destination.parent.name == 'white':
             logo_folder += '/white'
         catalog_logo = f'{logo_folder}/{PurePosixPath(logo_path).name}'
+    if country_pair and intent['logo_kind'] == 'logo':
+        catalog_logo = f"logos_country/{intent['country_logo_stem']}.png"
     record.update(
         id=identity, display_name=request['title'],
         source=dict(kind='authored', path=f'catalog/{category}.yml', line=None, row_sha256=None),
@@ -68,6 +71,10 @@ def binding(item, logo, *, white=False):
         composer['base_color'] = intent['background']
     if category == 'based' and 'based_font_size' in intent:
         composer['font_size'] = intent['based_font_size']
+    if country_pair:
+        composer.update(intent['country_layout'])
+        composer['white_wash'] = white or intent['logo_kind'] == 'text'
+
     if intent.get('logo_color') is not None or intent.get('genre_frame'):
         composer['white_wash'] = False
     text = request['title'].upper() if category == 'genre' else request['caption']
@@ -79,6 +86,9 @@ def binding(item, logo, *, white=False):
     if inherited_rating:
         record['color_assignment'].update(origin='inherited', parent=request['template'],
                                           relationship='rating-system')
+    if country_pair and white:
+        record['color_assignment'].update(origin='inherited', parent=f"country.{item['id']}",
+                                          relationship='country-pair')
     if language_pair and white:
         parent = f"{pair_category(category, 'white')}.{item['id']}"
         record['color_assignment'].update(origin='inherited', parent=parent, relationship='language-pair')
@@ -166,9 +176,19 @@ def changes(github, tree, snapshot, members, store):
                 if hashlib.sha256(source).hexdigest() != rating['source_hash']:
                     raise Invalid('The shared catalog logo changed. Create a corrected revision.')
                 related_rating = True
+        related_country = False
         related_language = False
         category = record['category'].lower()
         assignment = record['color_assignment']
+        if category == 'country' and assignment['relationship'] == 'country-pair':
+            parent = accepted.get(assignment['parent'])
+            related_country = bool(parent and parent['category'] == 'Country'
+                and parent['output']['remote_paths']['en'] == source_path(destination, 'color')
+                and all(parent['composer'][key] == record['composer'][key] for key in
+                        ('base_color', 'logo', 'logo_resize', 'logo_offset', 'font', 'font_size', 'text_offset'))
+                and record['composer']['white_wash'] and not parent['composer']['white_wash'])
+            if not related_country:
+                raise Invalid('Both Country posters must share one map, background and layout.')
         if category in LANGUAGE_PAIRS and assignment['relationship'] == 'language-pair':
             parent = accepted.get(assignment['parent'])
             related_language = bool(
@@ -184,14 +204,14 @@ def changes(github, tree, snapshot, members, store):
         else:
             if identity in entries or references.get(collision_key(destination)):
                 raise Invalid(f'{destination} is already reserved in the live DIC catalog.')
-            if color in occupied_colors and not (palette_source or related_language or related_rating or rating_palette):
+            if color in occupied_colors and not (palette_source or related_language or related_rating or rating_palette or related_country):
                 raise Invalid(f'Background color {color} is already used. Save a corrected revision with an available color.')
             entries[identity] = index_entry
             occupied_colors.add(color)
             additions.setdefault(record['category'].lower(), []).append(record)
 
         accepted[identity] = record
-        if record['composer']['logo'] == 'transparent.png' or palette_source or dependencies or related_rating:
+        if record['composer']['logo'] == 'transparent.png' or palette_source or dependencies or related_rating or related_country:
             continue
         logo = member['companions']['logo']
         folder = store.directory(member['id'], member['revision'])

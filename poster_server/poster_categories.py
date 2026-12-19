@@ -52,8 +52,9 @@ CRITERIA = {
         'Provider ratings share one white logo and background; country ratings use their official white rating symbols.'
     ),
     'country': (
-        'Enter the English country or territory name and use its official flag artwork. '
-        'The caption determines the filename. Studio creates both Color and White posters and their applicable companions.'
+        'Upload a transparent PNG showing the geographic outline filled with its flag. '
+        'Enter the English country, continent or geographic area name; it determines the caption and filename. '
+        'Studio fits the map to the standard layout and creates both posters with one shared background and the appropriate overlays.'
     ),
     'decade': (
         'Enter the first year of the decade, such as 1990. Studio uses the catalog era typography. '

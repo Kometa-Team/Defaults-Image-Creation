@@ -13,7 +13,7 @@ from create_defaults.bulk.definitions import Definition
 from create_defaults.regular_files import regular
 
 from . import guided, poster_categories
-from .adapters import BASED_LAYOUT_PREDECESSOR, ROOT, template
+from .adapters import BASED_LAYOUT_PREDECESSOR, COUNTRY_LAYOUT_PREDECESSORS, ROOT, template
 from .publication_plan import MAX_BYTES, MAX_FILES
 from .replacement import current_artwork
 from .storage import Invalid
@@ -266,10 +266,13 @@ def matches_calendar_template(selected, row):
     expected = {row['template_hash'], row.get('after_template_hash')}
     if fingerprint(selected) in expected:
         return True
-    # The Based On font fit only changes that category's adapter path.
+    # The Based On and Country fit changes affect only their own adapter paths.
     previous = deepcopy(selected)
-    previous['application']['adapters.py'] = BASED_LAYOUT_PREDECESSOR
-    return fingerprint(previous) in expected
+    for digest in COUNTRY_LAYOUT_PREDECESSORS | {BASED_LAYOUT_PREDECESSOR}:
+        previous['application']['adapters.py'] = digest
+        if fingerprint(previous) in expected:
+            return True
+    return False
 
 
 def render(request_, source, folder, *, full=False):
