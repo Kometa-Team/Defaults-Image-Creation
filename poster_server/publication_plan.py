@@ -293,6 +293,16 @@ def local_publication_blocker(member, max_files, max_bytes):
     return None
 
 
+def live_inventory(paths, *, client=None):
+    try:
+        if client is not None:
+            return destinations(client, paths)
+        with requests.Session() as session:
+            return destinations(ReadOnlyGitHub(session=session, max_bytes=4 * 1024**2), paths)
+    except (GitHubError, BulkError, KeyError, TypeError, ValueError):
+        raise Invalid('Cannot verify the current Default-Images destination. Try again later.') from None
+
+
 def preview(store, actor, selected=None, *, client=None):
     if actor['role'] != 'maintainer':
         raise Invalid('Only a Maintainer can plan publication')
@@ -312,15 +322,8 @@ def preview(store, actor, selected=None, *, client=None):
             continue
         members.append(member)
     if members:
-        try:
-            paths = [file['destination'] for member in members for file in member_files(member)]
-            if client is not None:
-                head, occupied = destinations(client, paths)
-            else:
-                with requests.Session() as session:
-                    head, occupied = destinations(ReadOnlyGitHub(session=session, max_bytes=4 * 1024**2), paths)
-        except (GitHubError, BulkError, KeyError, TypeError, ValueError):
-            raise Invalid('Cannot verify the current Default-Images destination. Try again later.') from None
+        paths = [file['destination'] for member in members for file in member_files(member)]
+        head, occupied = live_inventory(paths, client=client)
     else:
         head, occupied = None, {}
 

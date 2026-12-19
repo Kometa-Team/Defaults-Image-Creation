@@ -491,6 +491,60 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         store.withdraw(identity, g.user, request.form.get('revision', type=int))
         return redirect(url_for('index'))
 
+    def bulk_approve(tokens):
+        from .bulk_review import expected_artwork, verify_artwork
+        from .catalog_retirement import plan as catalog_plan
+        from .guided import validate_filename_choice
+        from .publication_plan import collision_key, live_inventory
+
+        selected = {}
+        for value in tokens:
+            identity, separator, token = value.partition(':')
+            if not separator or not re.fullmatch('[a-f0-9]{32}', identity) or identity in selected:
+                raise Invalid('Choose each current submission once.')
+            selected[identity] = token
+        if not selected:
+            raise Invalid('Select submissions to approve.')
+
+        failures, candidates, approved = [], [], []
+        for identity, token in selected.items():
+            title = 'Submission'
+            try:
+                item = store.item(identity)
+                title = item['request']['title']
+                if item['request']['kind'] != 'default' or item['status'] != 'ready_for_review':
+                    raise Invalid('This submission is no longer awaiting approval.')
+                target = reviewed_destination(item, token)
+                intent = item['request'].get('guided', {})
+                if 'previous' not in intent or target['previous'] != intent['previous']:
+                    raise Invalid('Review the exact destination on the submission.')
+                if submission_issues(item['request'], item['status'], item['report'], None):
+                    raise Invalid('This submission needs individual review because it has flagged issues.')
+                validate_filename_choice(item['request'])
+                catalog = catalog_plan(intent['destination']) if intent.get('action') == 'delete' else None
+                if catalog != target['catalog']:
+                    raise Invalid('The catalog scope changed. Review the deletion again.')
+                checks = expected_artwork(item)
+                candidates.append((item, catalog, checks))
+            except Invalid as error:
+                failures.append(dict(id=identity, title=title, reason=str(error)))
+
+        duplicates = Counter(collision_key(item['request']['guided']['destination']) for item, _, _ in candidates)
+        if candidates:
+            _, occupied = live_inventory(list(dict.fromkeys(
+                check['destination'] for _, _, checks in candidates for check in checks)))
+            for item, catalog, checks in candidates:
+                try:
+                    if duplicates[collision_key(item['request']['guided']['destination'])] > 1:
+                        raise Invalid('Multiple selected submissions target this poster. Select one revision to approve.')
+                    verify_artwork(checks, occupied)
+                    store.decide(item['id'], g.user, 'approved', item['revision'], item['binding'],
+                                 replacement=item['request']['guided']['previous'], retirement=catalog)
+                    approved.append(item['id'])
+                except Invalid as error:
+                    failures.append(dict(id=item['id'], title=item['request']['title'], reason=str(error)))
+        return dict(approved=approved, failures=failures)
+
     @app.route('/publication', methods=['GET', 'POST'])
     def publication():
         if not authority:
@@ -502,30 +556,61 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
 
         result = None
         plan_error = None
+        approval_outcome = None
+        inline_feedback = None
         if request.method == 'POST':
             if 'retry' in request.form:
                 if not publish_enabled:
                     abort(403)
                 retry(store, g.user, request.form['retry'])
                 return redirect(url_for('publication'))
-            scope = request.form.get('scope')
-            if scope not in {'all', 'selected'}:
-                raise Invalid('Choose Preview selected or Preview all eligible')
-            selected = None if scope == 'all' else request.form.getlist('poster')
-            try:
-                if selected is not None and 'confirm' not in request.form:
-                    pending = {item['id'] for item in store.list(g.user, kind='default')
-                               if item['status'] == 'approved' and item['publication_state'] is None}
-                    if set(selected) - pending:
-                        raise Invalid('A selected submission is no longer waiting for publication. Review the current queue.')
-                result = preview(store, g.user, selected)
-                if 'confirm' in request.form:
-                    if not publish_enabled:
-                        abort(403)
-                    confirm(store, g.user, result['plan'], request.form['confirm'])
-                    return redirect(url_for('publication'))
-            except Invalid as error:
-                plan_error = str(error)
+            if 'decision' in request.form:
+                identity = request.form.get('review_id', '')
+                if not re.fullmatch('[a-f0-9]{32}', identity):
+                    raise Invalid('Select a current submission to review.')
+                item = accessible(identity)
+                decision = request.form.get('decision')
+                reason = request.form.get('reason', '')
+                inline_feedback = dict(id=identity, title=item['request']['title'], reason=reason,
+                                       decision=decision)
+                try:
+                    if len(request.form.getlist('decision')) != 1 or decision not in {'approved', 'changes_requested', 'rejected'}:
+                        raise Invalid('Choose exactly one review decision.')
+                    revision = request.form.get('revision', type=int)
+                    if revision is None:
+                        raise Invalid('An exact revision is required.')
+                    record_decision(item, decision, revision, request.form.get('binding', ''),
+                                    reason, request.form.get('target', ''))
+                except Invalid as error:
+                    inline_feedback['error'] = str(error)
+            elif 'approval' in request.form:
+                try:
+                    if request.form['approval'] not in {'approve', 'preview'}:
+                        raise Invalid('Choose a bulk approval action.')
+                    approval_outcome = bulk_approve(request.form.getlist('review_selection'))
+                    if request.form['approval'] == 'preview' and approval_outcome['approved']:
+                        result = preview(store, g.user, approval_outcome['approved'])
+                except Invalid as error:
+                    plan_error = str(error)
+            else:
+                scope = request.form.get('scope')
+                if scope not in {'all', 'selected'}:
+                    raise Invalid('Choose Preview selected or Preview all eligible')
+                selected = None if scope == 'all' else request.form.getlist('poster')
+                try:
+                    if selected is not None and 'confirm' not in request.form:
+                        pending = {item['id'] for item in store.list(g.user, kind='default')
+                                   if item['status'] == 'approved' and item['publication_state'] is None}
+                        if set(selected) - pending:
+                            raise Invalid('A selected submission is no longer waiting for publication. Review the current queue.')
+                    result = preview(store, g.user, selected)
+                    if 'confirm' in request.form:
+                        if not publish_enabled:
+                            abort(403)
+                        confirm(store, g.user, result['plan'], request.form['confirm'])
+                        return redirect(url_for('publication'))
+                except Invalid as error:
+                    plan_error = str(error)
 
         approved, ready, review_attention = [], [], []
         for item in store.list(g.user, kind='default'):
@@ -537,6 +622,22 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             item['issues'] = submission_issues(item['metadata'], item['status'],
                                                json.loads(item['report']) if item['report'] else {}, None)
             if item['status'] == 'ready_for_review':
+                from .catalog_retirement import plan as catalog_plan
+
+                intent = item['metadata'].get('guided', {})
+                current = store.item(item['id'], item['revision'])
+                item['binding'] = current['binding']
+                item['settings'] = artwork_settings(item['metadata'])
+                if white := item['metadata'].get('white_variant'):
+                    item['white_background'] = artwork_settings(white)['background']
+                    item['original_white_background'] = catalog_background(published_source(white.get('guided', {})).get('path'))
+                item['validation_warnings'] = current['report'].get('warnings', []) + current['report'].get('white_variant', {}).get('validation', {}).get('warnings', [])
+                item['original_background'] = catalog_background(published_source(intent).get('path'))
+                item['translation_issue'] = caption_issue(item['metadata'])
+                if 'previous' in intent:
+                    item['catalog_retirement'] = catalog_plan(intent['destination']) if intent.get('action') == 'delete' else None
+                    item['review_token'] = review_target(current, intent['previous'], item['catalog_retirement'])
+                item['bulk_eligible'] = bool(item.get('review_token') and not item['issues'])
                 (review_attention if item['issues'] else ready).append(item)
             else:
                 try:
@@ -560,13 +661,16 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         attention = [batch for batch in batches.values() if batch['batch_state'] == 'needs_attention']
         published = [batch for batch in batches.values() if batch['batch_state'] == 'published']
         eligible_count = sum(not item['blocker'] for item in approved)
+        bulk_ready_count = sum(item['bulk_eligible'] for item in ready)
         catalog_drafts = sum(any(catalog_operation(member) for member in batch['members'])
                              for batch in result['plan']['batches']) if result else 0
         return render_template('publication.html', items=approved, ready=ready, review_attention=review_attention,
                                active=active, attention=attention, published=published, eligible_count=eligible_count,
                                result=result, plan_error=plan_error, catalog_drafts=catalog_drafts,
+                               approval_outcome=approval_outcome, bulk_ready_count=bulk_ready_count,
+                               inline_feedback=inline_feedback, weblate=WEBLATE,
                                submission_actions=submission_actions, publish_enabled=publish_enabled,
-                               approved_titles={item['id']: item['metadata']['title'] for item in approved}), 409 if plan_error else 200
+                               approved_titles={item['id']: item['metadata']['title'] for item in approved}), 409 if plan_error or (inline_feedback and inline_feedback.get('error')) else 200
 
     @app.route('/new',methods=['GET','POST'])
     def new():
@@ -1808,6 +1912,11 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                 and revision == item['revision']
                 and request.form.get('binding', '') == item['binding']):
             return render_detail(item, review_error='A reason is required for Request changes or Reject.'), 409
+        record_decision(item, decision, revision, request.form.get('binding', ''),
+                        reason, request.form.get('target', ''))
+        return redirect(url_for('detail',identity=identity))
+
+    def record_decision(item, decision, revision, binding, reason, token):
         replacement = catalog = None
         if authority and decision == 'approved':
             if g.user['role'] != 'maintainer':
@@ -1815,7 +1924,7 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             from .publication_plan import destination_for
             from .replacement import same_image
             from .catalog_retirement import plan as catalog_plan
-            target = reviewed_destination(item,request.form.get('target',''))
+            target = reviewed_destination(item, token)
             replacement = target['previous']
             path = destination_for(item)
             observed = target_for_review(item,path)
@@ -1825,9 +1934,8 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                     raise Invalid('The catalog scope changed. Review the deletion again.')
             if (replacement is None and observed is not None) or (replacement and not same_image(replacement,observed)):
                 raise Invalid('The canonical destination changed. Review it again.')
-        store.decide(identity,g.user,decision,revision,request.form.get('binding',''),
+        store.decide(item['id'],g.user,decision,revision,binding,
                      reason,replacement=replacement,retirement=catalog)
-        return redirect(url_for('detail',identity=identity))
 
     @app.get('/submissions/<identity>/<int:revision>/<asset>')
     def image(identity,revision,asset):

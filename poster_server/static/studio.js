@@ -322,27 +322,73 @@ function initializeStudioPage() {
         signal.addEventListener('abort', () => window.clearInterval(timer), {once: true});
     }
 
-    for (const form of document.querySelectorAll('[data-submission-select], [data-publication-select]')) {
-        const publication = form.hasAttribute('data-publication-select');
-        const boxes = [...form.querySelectorAll(publication ? 'input[name="poster"]' : 'input[name="submission"]')];
+    for (const details of document.querySelectorAll('.publication-inline-preview')) {
+        const showImages = () => {
+            if (!details.open) return;
+            for (const img of details.querySelectorAll('[data-review-src]')) {
+                img.src = img.dataset.reviewSrc;
+                img.removeAttribute('data-review-src');
+            }
+        };
+        details.addEventListener('toggle', showImages, {signal});
+        showImages();
+    }
+
+    for (const form of document.querySelectorAll('[data-submission-select], [data-publication-select], [data-bulk-review-select]')) {
+        const boxes = [...form.elements].filter(input => input.type === "checkbox" && input.name);
         const selectAll = form.querySelector('[data-select-all] input');
         const count = form.querySelector('[data-submission-count]');
         if (!selectAll || !count) continue;
-        const actions = form.querySelectorAll(publication ? 'button[name="scope"][value="selected"]' : 'button[name="operation"]');
+        const actions = form.querySelectorAll('button[name="operation"], button[name="scope"][value="selected"], button[name="approval"]');
+        const available = () => boxes.filter(box => !box.closest('[data-review-row]')?.hidden);
         function update() {
-            const selected = boxes.filter(box => box.checked).length;
-            selectAll.checked = selected > 0 && selected === boxes.length;
-            selectAll.indeterminate = selected > 0 && selected < boxes.length;
+            const visible = available();
+            const selected = visible.filter(box => box.checked).length;
+            selectAll.checked = selected > 0 && selected === visible.length;
+            selectAll.indeterminate = selected > 0 && selected < visible.length;
             count.textContent = selected + ' selected';
             for (const button of actions) button.disabled = selected === 0;
         }
         selectAll.closest('label').hidden = false;
         selectAll.addEventListener('change', () => {
-            for (const box of boxes) box.checked = selectAll.checked;
+            for (const box of available()) box.checked = selectAll.checked;
             update();
         });
         for (const box of boxes) box.addEventListener('change', update);
         update();
+    }
+
+    const reviewFilters = document.querySelector('[data-publication-review-filters]');
+    if (reviewFilters) {
+        const search = reviewFilters.querySelector('[data-review-search]');
+        const action = reviewFilters.querySelector('[data-review-action]');
+        const filterCount = reviewFilters.querySelector('[data-review-filter-count]');
+        const eligibleCount = document.querySelector('[data-review-eligible-count]');
+        const rows = [...document.querySelectorAll('[data-review-row]')];
+        const filter = () => {
+            const query = search.value.trim().toLowerCase();
+            for (const row of rows) {
+                row.hidden = (action.value !== 'all' && row.dataset.action !== action.value)
+                    || !row.dataset.reviewText.toLowerCase().includes(query);
+                if (row.hidden) {
+                    const box = row.querySelector('input[name="review_selection"]');
+                    if (box && box.checked) {
+                        box.checked = false;
+                        box.dispatchEvent(new Event('change'));
+                    }
+                }
+            }
+            filterCount.textContent = rows.filter(row => !row.hidden).length + ' matching';
+            const available = rows.filter(row => !row.hidden)
+                .flatMap(row => [...row.querySelectorAll('input[name="review_selection"]')]);
+            if (eligibleCount) eligibleCount.textContent = available.length;
+            // Recalculate visible selection after all rows have changed.
+            document.querySelector('input[name="review_selection"]')?.dispatchEvent(new Event('change'));
+        };
+        reviewFilters.hidden = false;
+        search.addEventListener('input', filter, {signal});
+        action.addEventListener('change', filter, {signal});
+        filter();
     }
 
     for (const result of document.querySelectorAll('[data-clear-delete-selection]')) {
