@@ -12,7 +12,7 @@ import yaml
 
 from create_defaults.bulk.common import BulkError, SafeLoader, load_yaml
 from create_defaults.bulk.languages import CONTRIBUTION
-from create_defaults.bulk.translations import Translations
+from create_defaults.bulk.translations import Translations, legacy_case
 from .adapters import ROOT
 from .storage import Invalid
 
@@ -33,13 +33,17 @@ class TranslationUnavailable(Invalid):
     pass
 
 
+def normalized_text(value):
+    return unicodedata.normalize('NFC', ' '.join(value.split()).upper())
+
+
 def names(document):
     entries = document['key_names']
     if not isinstance(entries, dict):
         raise ValueError('Invalid English translation names')
     resolved = {}
     for key, value in entries.items():
-        caption = unicodedata.normalize('NFC', value.strip().upper()) if isinstance(value, str) else ''
+        caption = normalized_text(value) if isinstance(value, str) else ''
         if '<<' in caption or '>>' in caption or 'TRANSLATION NOT FOUND' in caption:
             caption = ''
         # Keep occupied keys even when their text cannot be rendered.
@@ -116,76 +120,128 @@ def missing_translation(value, occupied):
     return MissingTranslation(f'key_names->{key}', english)
 
 
+@lru_cache(maxsize=1)
+def bundled_translations():
+    return Translations({'en': ENGLISH})
+
+
+def require_translation(value):
+    normalized = normalized_text(value)
+    if not normalized or any(token in normalized for token in ('TRANSLATION NOT FOUND', '<<', '>>')):
+        raise Invalid('Replace unresolved placeholders or the missing-translation label in a corrected revision.')
+    try:
+        bundled = bundled_names()
+    except (BulkError, OSError, ValueError, KeyError, TypeError, yaml.YAMLError) as error:
+        raise TranslationUnavailable('Could not read the bundled English translations. Try again shortly.') from error
+    if normalized not in bundled.values():
+        synced = synced_names()
+        if normalized not in synced.values():
+            raise missing_translation(normalized, bundled.keys() | synced.keys())
+
+
 def validate_caption(request):
-    """Require translated uppercase text at the publication boundary."""
+    """Require translated rendered text at the publication boundary."""
     if request['kind'] != 'default':
         return
     intent = request.get('guided', {})
-    if intent.get('action') == 'delete':
+    if intent.get('action') == 'delete' or intent.get('rename'):
         return
-    caption = request['caption']
-    if intent.get('catalog_editor') and intent.get('proposed') and intent.get('category') == 'based':
+    definition = request.get('template_snapshot', {}).get('definition', {})
+    category = intent.get('category') or definition.get('category', '').lower()
+    proposing = intent.get('proposed')
+    caption = request.get('caption', '')
+    if proposing and category == 'based' and intent.get('catalog_editor'):
         from .based_on import validate
 
         validate(request)
+        # Based On catalog keys translate the entire phrase, including its
+        # article. The layout-only newline must not change the lookup.
+        require_translation(caption)
         return
-    if intent.get('proposed') and intent.get('category') == 'contentrating' and intent.get('rating_system'):
+    if proposing and category == 'contentrating' and intent.get('rating_system'):
         from .rating_editor import rating_code, caption_for, identity_for
         rating = intent['rating_system']
         code = rating_code(request['title'], rating['style'])
         if (caption != caption_for(code, rating['style'])
                 or intent['destination'] != identity_for(rating['group'], code)):
             raise Invalid('The rating code and caption must match the selected system.')
+        # The code is language-independent; the fixed heading is translated.
+        if caption:
+            require_translation('NOT RATED' if caption == 'NOT RATED' else caption.split()[0])
         return
-    if intent.get('proposed') and intent.get('category') == 'country' and intent.get('country_pair'):
+    if proposing and category == 'country' and intent.get('country_pair'):
         from pathlib import PurePosixPath
         stem = PurePosixPath(intent['destination']).stem
-        if (caption != unicodedata.normalize('NFC', stem.upper()) or request['title'] != stem
-                or 'TRANSLATION NOT FOUND' in caption or '<<' in caption or '>>' in caption):
+        if caption != unicodedata.normalize('NFC', stem.upper()) or request['title'] != stem:
             raise Invalid('The Country caption and filename must match the geographic name.')
+        require_translation(caption)
         return
-    if intent.get('proposed') and intent.get('category') == 'genre':
+    if proposing and category == 'genre':
         caption = request['title'].upper()
-    if not caption:
-        return
-    if (intent.get('catalog_editor') and intent.get('proposed') and intent.get('category') in {'year', 'decade'}):
+    if proposing and category in {'year', 'decade'} and intent.get('catalog_editor') and caption:
         from pathlib import PurePosixPath
         from .poster_categories import valid_new_code
 
-        if caption == PurePosixPath(intent['destination']).stem and valid_new_code(intent['category'], caption):
+        if caption == PurePosixPath(intent['destination']).stem and valid_new_code(category, caption):
             return
         raise Invalid('The caption must match the year in the catalog filename.')
     if code := intent.get('iso_language_code'):
         from pathlib import PurePosixPath
         from .language_codes import LANGUAGE_CATEGORIES, english_caption, name_for
 
-        category = intent.get('category')
-        if (not intent.get('catalog_editor') or not intent.get('proposed') or category not in LANGUAGE_CATEGORIES
+        if (not intent.get('catalog_editor') or not proposing or category not in LANGUAGE_CATEGORIES
                 or PurePosixPath(intent['destination']).stem != code
                 or intent.get('caption_input') != name_for(code)
                 or caption != english_caption(code, category)):
             raise Invalid('The language caption must match the selected ISO 639 code.')
-        # A recognized ISO English name is authoritative for an English
-        # addition. Known bundled translation keys remain attached when present.
+        # The code supplies the identity; the English name is rendered text.
+        require_translation(name_for(code))
         return
-    uppercase = caption.strip().upper()
-    normalized = unicodedata.normalize('NFC', intent.get('caption_input', caption).strip().upper())
-    if 'TRANSLATION NOT FOUND' in normalized or '<<' in normalized or '>>' in normalized:
-        raise Invalid('Replace unresolved placeholders or the missing-translation label in a corrected revision.')
-    if caption != uppercase:
-        raise Invalid('Create a corrected revision to render the caption in uppercase.')
-    from .guided import PLAYLIST_CAPTIONS
-    approved_playlist = intent.get('category') == 'playlist' and normalized in PLAYLIST_CAPTIONS
-    bundled = bundled_names()
-    if not approved_playlist and normalized not in bundled.values():
-        definition = request['template_snapshot']['definition']
-        official = ''
-        if not intent.get('proposed'):
+    if not caption and intent.get('poster_name_only'):
+        return
+    if not caption:
+        # An empty override still renders the selected catalog caption.
+        spec = definition.get('caption', {})
+        if spec.get('mode') == 'translation':
             try:
-                official = Translations({'en': ENGLISH}).resolve(definition['caption'], 'en').text
-            except BulkError:
-                pass
-        if normalized != unicodedata.normalize('NFC', official.strip().upper()):
-            synced = synced_names()
-            if normalized not in synced.values():
-                raise missing_translation(normalized, bundled.keys() | synced.keys())
+                official = bundled_translations().resolve(spec, 'en').text
+            except BulkError as error:
+                raise Invalid('The catalog caption translation could not be resolved. Check its translation key.') from error
+            if not official or any(token in official.upper() for token in ('TRANSLATION NOT FOUND', '<<', '>>')):
+                raise Invalid('The catalog caption contains an unresolved translation.')
+        elif spec.get('mode') == 'shared':
+            text = normalized_text(spec.get('text', ''))
+            if not text:
+                return
+            # Existing numeric labels, fixed rating terms and the calendar
+            # years are format data. Authored shared text still needs a key.
+            if category in {'awards', 'year', 'decade'} and re.fullmatch(r'[0-9]+(?:-[0-9]+)?S?', text):
+                return
+            if category == 'contentrating' and re.fullmatch(r'(?:AGE|RATED) [A-Z0-9+.-]+', text):
+                require_translation(text.split()[0])
+                return
+            from .guided import PLAYLIST_CAPTIONS
+            if category == 'playlist' and text in PLAYLIST_CAPTIONS:
+                return
+            if category in {'audiolanguage', 'subtitlelanguage'}:
+                text = text.removesuffix(' AUDIO').removesuffix(' SUBTITLES')
+            if category == 'separators':
+                text = text.removesuffix(' COLLECTIONS')
+            require_translation(text)
+        return
+    if caption != legacy_case(caption.strip(), 'upper'):
+        raise Invalid('Create a corrected revision to render the caption in uppercase.')
+    if any(token in caption for token in ('TRANSLATION NOT FOUND', '<<', '>>')):
+        raise Invalid('Replace unresolved placeholders or the missing-translation label in a corrected revision.')
+    value = intent.get('caption_input', caption)
+    from .guided import PLAYLIST_CAPTIONS
+    if category == 'playlist' and normalized_text(value) in PLAYLIST_CAPTIONS:
+        return
+    if not proposing:
+        try:
+            official = bundled_translations().resolve(definition['caption'], 'en').text
+        except (BulkError, KeyError):
+            official = ''
+        if normalized_text(value) == normalized_text(official):
+            return
+    require_translation(value)

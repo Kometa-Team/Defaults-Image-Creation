@@ -282,7 +282,8 @@ def test_approval_rechecks_both_current_jpegs(studio):
 
 
 @pytest.mark.parametrize('category', ['network', 'audiolanguage'])
-def test_publication_keeps_both_posters_in_one_catalog_and_artwork_draft(studio, category):
+def test_publication_keeps_both_posters_in_one_catalog_and_artwork_draft(studio, category, monkeypatch):
+    monkeypatch.setattr('poster_server.caption_policy.synced_names', lambda: {'cherokee': 'CHEROKEE'})
     from create_defaults.bulk.retirement import LEDGER_PATH
     from poster_server import catalog_retirement
     from poster_server.publication_queue import receipts

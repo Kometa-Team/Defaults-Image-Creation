@@ -4,6 +4,7 @@
 <p><code>{{ path }}</code></p>
 {% if intent.reason %}<p>Deletion reason: {{ intent.reason }}</p>{% endif %}
 {% if dependency %}<p class="notice">{{ dependency }}</p>{% endif %}
+{% include '_translation_notice.html' %}
 {% include '_deletion_retirement.html' %}
 {% if intent.shared_catalog_logo %}<p class="muted">This request updates the poster. Other posters use the same catalog logo and overlays.</p>{% endif %}
 {% if item.request.era_group %}
