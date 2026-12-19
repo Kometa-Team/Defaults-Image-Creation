@@ -100,10 +100,10 @@ class Studio:
     def bulk_approve(self, identity):
         page = self.reviewer.get('/posters/publication', base_url=ORIGIN)
         assert page.status_code == 200, page.text
-        values = re.findall(r'name="review_selection" value="([^"]+)"', page.text)
+        values = re.findall(r'name="approve_selection" value="([^"]+)"', page.text)
         token = next(value for value in values if value.startswith(identity + ':'))
         result = self.reviewer.post('/posters/publication', base_url=ORIGIN,
-                                    data=dict(csrf=field(page, 'csrf'), approval='approve', review_selection=token))
+                                    data=dict(csrf=field(page, 'csrf'), approval='approve', approve_selection=token))
         assert result.status_code == 200 and self.store.item(identity)['status'] == 'approved', result.text
         return result
 
@@ -1493,9 +1493,9 @@ def test_publication_inline_review_and_bulk_approval(studio):
     assert b'Review artwork and decide' in page.data
     assert b'Review this warning' in page.data
     assert b'Awaiting approval with issues (1)' in page.data
-    assert b'data-review-eligible-count>4<' in page.data
+    assert b'data-review-visible-count>5<' in page.data
     tokens = {value.split(':', 1)[0]: value for value in
-              re.findall(r'name="review_selection" value="([^"]+)"', page.text)}
+              re.findall(r'name="approve_selection" value="([^"]+)"', page.text)}
     assert set(tokens) == {first, second, changed, rejected}
     csrf = field(page, 'csrf')
 
@@ -1518,7 +1518,7 @@ def test_publication_inline_review_and_bulk_approval(studio):
 
     author_page = studio.author.get('/posters/', base_url=ORIGIN)
     assert studio.author.post(url, base_url=ORIGIN, data=dict(
-        csrf=field(author_page, 'csrf'), approval='approve', review_selection=[tokens[first]]
+        csrf=field(author_page, 'csrf'), approval='approve', approve_selection=[tokens[first]]
     )).status_code == 403
 
     # A changed destination is left in the queue; the other selected revisions
@@ -1526,12 +1526,12 @@ def test_publication_inline_review_and_bulk_approval(studio):
     studio.remote.put(paths[2], image_bytes('JPEG', 'red'))
     with patch('poster_server.publication_plan.destinations', wraps=publication_plan.destinations) as inventory:
         result = studio.reviewer.post(url, base_url=ORIGIN, data=dict(
-            csrf=csrf, approval='preview', review_selection=[tokens[first], tokens[second], tokens[changed]]
+            csrf=csrf, approval='preview', approve_selection=[tokens[first], tokens[second], tokens[changed]]
         ))
         assert inventory.call_count == 2
     assert result.status_code == 200, result.text
     assert b'2 submissions approved' in result.data
-    assert b'1 submissions need another review' in result.data
+    assert b'1 submission needs another review' in result.data
     assert b'genre/Review Changed.jpg changed' in result.data
     assert b'2 approved submissions included' in result.data
     assert b'1 planned GitHub pull requests' in result.data
@@ -1544,6 +1544,87 @@ def test_publication_inline_review_and_bulk_approval(studio):
     queued = studio.reviewer.get(url, base_url=ORIGIN)
     assert b'Publication in progress (1 batches)' in queued.data
     assert len(receipts(studio.store)) == 2
+
+
+def test_bulk_review_decisions_require_acknowledgements_and_shared_reason(studio):
+    paths = [f'genre/Bulk review {name}.jpg' for name in ('Reject A', 'Reject B', 'Question A', 'Question B', 'Stale', 'Approve')]
+    raw = image_bytes('JPEG', 'green')
+    for path in paths:
+        studio.remote.put(path, raw)
+    artwork = replacement.current_artwork(paths)
+    contributor = studio.store.logscan_user({'id': '11', 'name': 'Contributor', 'maintainer': False})
+    first, second, question_a, question_b, stale, approve = studio.store.submit_deletions(contributor, [
+        (dict(action='delete', category='genre', destination=path, previous=artwork[path][0],
+              proposed=False, reason='Test deletion'), artwork[path][1]) for path in paths
+    ])
+    # A flagged submission can be rejected or returned for changes, but cannot be bulk approved.
+    report = studio.store.item(second)['report']
+    report['warnings'] = ['Review this warning']
+    with studio.store.db() as db:
+        db.execute('UPDATE revisions SET report=? WHERE id=?', (json.dumps(report), second))
+
+    url = '/posters/publication'
+    page = studio.reviewer.get(url, base_url=ORIGIN)
+    assert page.status_code == 200, page.text
+    assert b'Reject selected' in page.data and b'Request changes for selected' in page.data
+    assert b'I reviewed this revision and approve it with the batch' in page.data
+    assert b'data-review-visible-count>6<' in page.data
+
+    def tokens(name):
+        return {value.split(':', 1)[0]: value for value in
+                re.findall(fr'name="{name}" value="([^"]+)"', page.text)}
+
+    selected = tokens('review_selection')
+    reviewed = tokens('approve_selection')
+    assert len(selected) == 6 and len(reviewed) == 5 and second not in reviewed
+    csrf = field(page, 'csrf')
+
+    # Selecting rows for rejection cannot authorize approval.
+    response = studio.reviewer.post(url, base_url=ORIGIN, data=dict(
+        csrf=csrf, approval='approve', review_selection=[selected[first], selected[second]]
+    ))
+    assert response.status_code == 409 and b'mark it reviewed for approval' in response.data
+    assert studio.store.item(first)['status'] == 'ready_for_review'
+    response = studio.reviewer.post(url, base_url=ORIGIN, data=dict(
+        csrf=csrf, approval='rejected', review_selection=[selected[first], selected[second]], reason=' '
+    ))
+    assert response.status_code == 409 and b'A shared reason is required' in response.data
+    assert all(studio.store.item(identity)['status'] == 'ready_for_review' for identity in (first, second))
+
+    item = studio.store.item(stale)
+    maintainer = studio.store.logscan_user(MAINTAINER)
+    studio.store.decide(stale, maintainer, 'changes_requested', item['revision'], item['binding'], 'Already reviewed')
+    before = dict(studio.remote.default_files)
+    with patch('poster_server.publication_plan.destinations', side_effect=AssertionError('Negative decisions must not query GitHub')):
+        result = studio.reviewer.post(url, base_url=ORIGIN, data=dict(
+            csrf=csrf, approval='rejected', review_selection=[selected[first], selected[second], selected[stale]],
+            approve_selection=reviewed[approve], reason='Keep the existing published posters.'
+        ))
+        assert result.status_code == 200, result.text
+        assert b'2 submissions rejected' in result.data
+        assert b'1 submission needs another review' in result.data
+        assert re.search(fr'name="approve_selection" value="{approve}:[^"]+" checked', result.text)
+        for identity in (first, second):
+            assert studio.store.item(identity)['status'] == 'rejected'
+            assert studio.store.history(identity)[-1]['reason'] == 'Keep the existing published posters.'
+        assert studio.store.item(stale)['status'] == 'changes_requested'
+        result = studio.reviewer.post(url, base_url=ORIGIN, data=dict(
+            csrf=csrf, approval='changes_requested', review_selection=[selected[question_a], selected[question_b]],
+            approve_selection=reviewed[approve], reason='Can you explain why these should be deleted?'
+        ))
+        assert result.status_code == 200, result.text
+        assert b'2 submissions returned for changes' in result.data
+        for identity in (question_a, question_b):
+            assert studio.store.item(identity)['status'] == 'changes_requested'
+            assert studio.store.history(identity)[-1]['reason'] == 'Can you explain why these should be deleted?'
+    assert studio.remote.default_files == before and studio.remote.pr_writes == 0
+    assert not receipts(studio.store)
+
+    result = studio.reviewer.post(url, base_url=ORIGIN, data=dict(
+        csrf=csrf, approval='approve', approve_selection=reviewed[approve]
+    ))
+    assert result.status_code == 200 and b'1 submission approved' in result.data
+    assert studio.store.item(approve)['status'] == 'approved'
 
 
 def test_publication_bulk_approval_handles_57_submissions(studio):
@@ -1562,12 +1643,12 @@ def test_publication_bulk_approval_handles_57_submissions(studio):
     url = '/posters/publication'
     page = studio.reviewer.get(url, base_url=ORIGIN)
     assert page.status_code == 200, page.text
-    assert b'data-review-eligible-count>57<' in page.data
-    tokens = re.findall(r'name="review_selection" value="([^"]+)"', page.text)
+    assert b'data-review-visible-count>57<' in page.data
+    tokens = re.findall(r'name="approve_selection" value="([^"]+)"', page.text)
     assert len(tokens) == 57
     with patch('poster_server.publication_plan.destinations', wraps=publication_plan.destinations) as inventory:
         plan = studio.reviewer.post(url, base_url=ORIGIN, data=dict(
-            csrf=field(page, 'csrf'), approval='preview', review_selection=tokens
+            csrf=field(page, 'csrf'), approval='preview', approve_selection=tokens
         ))
         assert inventory.call_count == 2
     assert plan.status_code == 200, plan.text

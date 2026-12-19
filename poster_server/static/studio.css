@@ -268,3 +268,8 @@ a[aria-busy='true'] > .preview-spinner, button[aria-busy='true'] > .preview-spin
 .publication-review-filters { display: flex; align-items: center; gap: .75rem; flex-wrap: wrap; }
 .publication-review-filters label { flex: 1 1 12rem; margin: 0; }
 .publication-review-filters[hidden], [data-review-row][hidden] { display: none; }
+
+.reviewed-approval { margin: .75rem 0; }
+.bulk-review-other-decisions { border-top: 1px solid var(--line); padding-top: .5rem; margin-top: .5rem; }
+.bulk-review-reason { margin: .5rem 0; }
+@media (max-width: 600px) { [data-bulk-review-select] { position: static; } }

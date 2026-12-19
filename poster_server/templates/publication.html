@@ -1,10 +1,13 @@
 {% extends 'base.html' %}
 {% block content %}
 {% from '_background_color.html' import preview_background %}
+{% macro selection_box(item) %}
+<label class="submission-check"><input type="checkbox" form="bulk-review-form" name="review_selection" value="{{ item.id }}:{{ item.selection_token }}" aria-label="Select {{ item.metadata.title }} for rejection or changes"{% if item.selected %} checked{% endif %}></label>
+{% endmacro %}
 {% macro row_details(item) %}
   <div>
     <a href="{{ url_for('detail', identity=item.id, revision=item.revision) }}">{{ item.metadata.title }}</a>
-    <p class="small muted">{{ item.contributor }} · Revision {{ item.revision }}</p>
+    <p class="small muted">{{ item.contributor }} · Revision {{ item.revision }}{% if item.bulk_eligible %} <span class="badge approved" data-reviewed-badge hidden>Reviewed for approval</span>{% endif %}</p>
     {% if item.blocker %}<p class="small publication-blocker">{{ item.blocker }}</p>{% endif %}
   </div>
   <div class="submission-status">
@@ -47,6 +50,9 @@
       {% if item.metadata.white_variant %}<figure><img data-review-src="{{ url_for('image', identity=item.id, revision=item.revision, asset='white-poster') }}" alt="Paired artwork"><figcaption>Proposed {{ labels[1] }}{{ preview_background(item.white_background) }}</figcaption></figure>{% endif %}
     </div>
     <a href="{{ url_for('detail', identity=item.id, revision=item.revision) }}">Full revision details and artwork files</a>
+    {% if item.bulk_eligible %}
+    <label class="submission-check reviewed-approval"><input type="checkbox" form="bulk-review-form" name="approve_selection" value="{{ item.id }}:{{ item.review_token }}"{% if item.reviewed %} checked{% endif %}> I reviewed this revision and approve it with the batch</label>
+    {% endif %}
     <form method="post" action="{{ url_for('publication') }}" data-review-decision data-form-progress="Saving decision…">
       <input type="hidden" name="csrf" value="{{ session.csrf }}">
       <input type="hidden" name="review_id" value="{{ item.id }}">
@@ -59,7 +65,7 @@
       </label>
       <p id="review-error-{{ item.id }}" class="notice" role="alert" data-review-error{% if not feedback.error %} hidden{% endif %}>{{ feedback.error|default('') }}</p>
       <div class="actions">
-        <button name="decision" value="approved"{% if not item.review_token %} disabled{% endif %}>Approve</button>
+        <button name="decision" value="approved"{% if not item.review_token %} disabled{% endif %}>Approve now</button>
         <button class="quiet" name="decision" value="changes_requested">Request changes</button>
         <button class="danger" name="decision" value="rejected">Reject</button>
       </div>
@@ -99,7 +105,7 @@
 <details class="panel publication-help">
   <summary>How review and publication work</summary>
   <ol>
-    <li>Review artwork, destination, and category rules inline. Approve issue-free submissions together or make an individual decision. Request changes to ask the contributor a question or request a correction.</li>
+    <li>Review artwork, destination, and category rules inline. Expand each issue-free submission and mark it reviewed for bulk approval. To reject several requests or request changes, select them from the queue and enter one shared explanation.</li>
     <li>Preview the approved selection to see the planned GitHub PR batches and any blockers. Approval and publication preview can also be combined.</li>
     <li>Confirm publication to queue the PRs for the background publisher. A GitHub maintainer reviews and merges the drafts.</li>
   </ol>
@@ -120,11 +126,12 @@
 </p>
 {% endif %}
 {% if approval_outcome %}
-<section class="panel" aria-label="Approval results">
-  <h2>{{ approval_outcome.approved|length }} submissions approved</h2>
-  {% if approval_outcome.approved %}<p><a href="#approved-queue">View approved queue</a></p>{% endif %}
+<section class="panel" aria-label="Review results">
+  {% set decided_count = approval_outcome.decided|length %}
+  <h2>{{ decided_count }} {{ 'submission' if decided_count == 1 else 'submissions' }} {{ {'approved':'approved', 'rejected':'rejected', 'changes_requested':'returned for changes'}[approval_outcome.decision] }}</h2>
+  {% if approval_outcome.decision == 'approved' and decided_count %}<p><a href="#approved-queue">View approved queue</a></p>{% endif %}
   {% if approval_outcome.failures %}
-  <h3>{{ approval_outcome.failures|length }} submissions need another review</h3>
+  <h3>{{ approval_outcome.failures|length }} {{ "submission needs" if approval_outcome.failures|length == 1 else "submissions need" }} another review</h3>
   <ul>{% for item in approval_outcome.failures %}
     <li><a href="{{ url_for('detail', identity=item.id) }}">{{ item.title }}</a> · {{ item.reason }}</li>
   {% endfor %}</ul>
@@ -236,34 +243,47 @@
     <output data-review-filter-count aria-live="polite"></output>
   </div>
   {% endif %}
-  {% if ready %}
-  <form id="bulk-review-form" method="post" action="{{ url_for('publication') }}" data-bulk-review-select data-form-progress="Checking and approving selected revisions…">
+  {% if ready or review_attention %}
+  <form id="bulk-review-form" method="post" action="{{ url_for('publication') }}" data-bulk-review-select data-review-decision data-form-progress="Saving selected review decisions…">
     <input type="hidden" name="csrf" value="{{ session.csrf }}">
     {% if bulk_ready_count %}
     <div class="actions submission-controls">
-      <button name="approval" value="approve">Approve selected</button>
-      <button name="approval" value="preview" class="quiet">Approve and preview publication</button>
-      <label class="submission-check" data-select-all hidden><input type="checkbox"> Select all eligible (<span data-review-eligible-count>{{ bulk_ready_count }}</span>)</label>
-      <output data-submission-count aria-live="polite">0 selected</output>
+      <button name="approval" value="approve" data-approve-reviewed disabled>Approve reviewed</button>
+      <button name="approval" value="preview" data-approve-reviewed class="quiet" disabled>Approve reviewed and preview publication</button>
+      <output data-reviewed-count aria-live="polite">0 reviewed for approval</output>
+      <button type="button" class="quiet" data-clear-reviewed hidden>Clear reviewed</button>
     </div>
-    <p class="small muted">Each selected revision is checked against the current repository. Expand a row to review its artwork before approving.</p>
-    <p class="small muted studio-action-status" role="status" data-form-progress-status></p>
+    <p class="small muted">Expand each artwork and mark it reviewed before approving the batch.</p>
     {% endif %}
+    <div class="actions submission-controls bulk-review-other-decisions">
+      <label class="submission-check" data-select-all hidden><input type="checkbox"> Select all visible (<span data-review-visible-count>{{ ready|length + review_attention|length }}</span>)</label>
+      <output data-submission-count aria-live="polite">0 selected</output>
+      <button name="approval" value="changes_requested" class="quiet">Request changes for selected</button>
+      <button name="approval" value="rejected" class="danger">Reject selected</button>
+    </div>
+    <label class="bulk-review-reason">Shared review explanation
+      <textarea name="reason" rows="2" maxlength="1000" aria-describedby="bulk-review-error"{% if bulk_error %} aria-invalid="true"{% endif %}>{{ bulk_reason }}</textarea>
+      <small>Required for rejection or change requests. Rejecting a Delete request keeps the published poster.</small>
+    </label>
+    <p id="bulk-review-error" class="notice" role="alert" data-review-error{% if not bulk_error %} hidden{% endif %}>{{ bulk_error or '' }}</p>
+    <p class="small muted studio-action-status" role="status" data-form-progress-status></p>
   </form>
-    <ul class="submission-list">
-      {% for item in ready %}
-      <li data-review-row data-action="{{ item.action }}" data-review-text="{{ item.metadata.title }} {{ item.category_label }}">
-        {% if item.bulk_eligible %}
-        <label class="submission-check"><input type="checkbox" form="bulk-review-form" name="review_selection" value="{{ item.id }}:{{ item.review_token }}" aria-label="Approve {{ item.metadata.title }}"></label>
-        {% else %}<span class="small muted">Individual review</span>{% endif %}
-        {{ row_details(item) }}
-      </li>
-      {% endfor %}
-    </ul>
+  {% endif %}
+  {% if ready %}
+  <ul class="submission-list">
+    {% for item in ready %}
+    <li data-review-row data-action="{{ item.action }}" data-review-text="{{ item.metadata.title }} {{ item.category_label }}">
+      {{ selection_box(item) }}
+      {{ row_details(item) }}
+    </li>
+    {% endfor %}
+  </ul>
   {% endif %}
   {% if review_attention %}
   <h3 id="review-issues">Awaiting approval with issues ({{ review_attention|length }})</h3>
-  <ul class="submission-list submission-list--selection">{% for item in review_attention %}<li data-review-row data-action="{{ item.action }}" data-review-text="{{ item.metadata.title }} {{ item.category_label }}">{{ row_details(item) }}</li>{% endfor %}</ul>
+  <ul class="submission-list">
+    {% for item in review_attention %}<li data-review-row data-action="{{ item.action }}" data-review-text="{{ item.metadata.title }} {{ item.category_label }}">{{ selection_box(item) }}{{ row_details(item) }}</li>{% endfor %}
+  </ul>
   {% endif %}
   {% if not ready and not review_attention %}<p>No submissions awaiting approval.</p>{% endif %}
 </section>
