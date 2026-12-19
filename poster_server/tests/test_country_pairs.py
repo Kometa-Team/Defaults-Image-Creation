@@ -77,7 +77,7 @@ def test_country_add_publishes_one_catalog_map_and_both_posters(studio, monkeypa
     })
     assert response.status_code == 302, response.text
     identity = studio.submit(response.location, render=True)
-    assert studio.decision(response.location).status_code == 302
+    studio.bulk_approve(identity)
     member = approved_member(studio.store, studio.store.inspect(identity))
     studio.confirm(studio.plan(identity))
     dic = CatalogGitHubFixture()

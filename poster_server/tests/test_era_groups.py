@@ -168,7 +168,7 @@ def test_year_color_group_previews_automatically_and_persists_palette(studio):
     assert not (folder/'era-publication').exists()
     assert all(row['settings']['base_color'] == color for row in group['targets'])
     studio.submit(href)
-    assert studio.decision(href).status_code == 302
+    studio.bulk_approve(identity)
     approved = approved_member(studio.store, studio.store.inspect(identity))
     dic = CatalogGitHubFixture()
     from create_defaults.bulk.retirement import LEDGER_PATH

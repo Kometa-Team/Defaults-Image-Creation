@@ -1,5 +1,6 @@
 {% extends 'base.html' %}
 {% block content %}
+{% from '_background_color.html' import preview_background %}
 {% macro row_details(item) %}
   <div>
     <a href="{{ url_for('detail', identity=item.id, revision=item.revision) }}">{{ item.metadata.title }}</a>
@@ -11,6 +12,61 @@
     {% include '_submission_issues.html' %}
     {% if item.status == 'approved' %}<span class="badge {{ 'failed' if item.blocker else 'approved' }}">{{ 'Blocked' if item.blocker else 'Ready to plan' }}</span>{% endif %}
   </div>
+  {% if item.status == 'ready_for_review' %}
+  {% set intent = item.metadata.guided|default({}) %}
+  {% set feedback = inline_feedback if inline_feedback and inline_feedback.id == item.id else {} %}
+  <details class="publication-inline-preview"{% if feedback.error %} open{% endif %}>
+    <summary>Review artwork and decide</summary>
+    {% if intent.destination %}<p><code>{{ intent.destination }}</code></p>{% endif %}
+    {% if intent.reason %}<p><strong>Deletion reason</strong> · {{ intent.reason }}</p>{% endif %}
+    {% if intent.rename %}<p>Rename <code>{{ intent.rename.original.path }}</code> and related artwork.</p>{% endif %}
+    {% if item.catalog_retirement %}<p class="notice">Approval also authorizes retirement of catalog entry <code>{{ item.catalog_retirement.id }}</code>.</p>{% endif %}
+    {% if item.metadata.era_group %}
+    <p>{{ item.metadata.era_group.targets|length }} related posters in this group.</p>
+    <details><summary>Shared changes and affected destinations</summary>
+      <ul>{% for key, value in item.metadata.era_group.scope.items() if key != 'path' %}<li>{{ key|replace('_', ' ')|capitalize }} · {{ value }}</li>{% endfor %}</ul>
+      <ul>{% for row in item.metadata.era_group.targets %}<li><code>{{ row.path }}</code></li>{% endfor %}</ul>
+    </details>
+    {% endif %}
+    {% if item.settings.caption %}<p><strong>Caption</strong> · {{ item.settings.caption }}</p>{% endif %}
+    {% if item.settings.logo_color %}<p><strong>Logo color</strong> · {{ item.settings.logo_color }}{% if item.settings.color_exception %} <span class="badge logo-color-exception">Color exception</span>{% endif %}</p>{% endif %}
+    {% if item.translation_issue %}
+    <p class="notice">{% if item.translation_issue.state == 'missing' %}Missing translation · <code>{{ item.translation_issue.key }}</code> · {{ item.translation_issue.value }} · <a href="{{ weblate }}">Weblate</a>{% else %}{{ item.translation_issue.message }}{% endif %}</p>
+    {% endif %}
+    {% if item.validation_warnings %}<ul>{% for warning in item.validation_warnings %}<li>{{ warning }}</li>{% endfor %}</ul>{% endif %}
+    {% set paired = item.metadata.white_variant %}
+    {% set labels = pair_labels(intent.category) if paired else none %}
+    <div class="publication-preview-images">
+      {% if intent.action != 'delete' and (intent.previous or intent.reference) %}
+      <figure><img data-review-src="{{ url_for('image', identity=item.id, revision=item.revision, asset='prior') }}" alt="Current artwork"><figcaption>{{ "Current " ~ labels[0] if paired else "Current artwork" }}{{ preview_background(item.original_background) }}</figcaption></figure>
+      {% endif %}
+      {% if paired and (paired.guided.previous or paired.guided.reference) %}
+      <figure><img data-review-src="{{ url_for('image', identity=item.id, revision=item.revision, asset='white-prior') }}" alt="Current paired artwork"><figcaption>Current {{ labels[1] }}{{ preview_background(item.original_white_background) }}</figcaption></figure>
+      {% endif %}
+      <figure><img data-review-src="{{ url_for('image', identity=item.id, revision=item.revision, asset='poster') }}" alt="{{ 'Artwork selected for deletion' if intent.action == 'delete' else 'Proposed artwork' }}"><figcaption>{{ 'Artwork selected for deletion' if intent.action == 'delete' else ('Proposed ' ~ labels[0] if paired else 'Proposed artwork') }}{{ preview_background(item.settings.background) }}</figcaption></figure>
+      {% if item.metadata.white_variant %}<figure><img data-review-src="{{ url_for('image', identity=item.id, revision=item.revision, asset='white-poster') }}" alt="Paired artwork"><figcaption>Proposed {{ labels[1] }}{{ preview_background(item.white_background) }}</figcaption></figure>{% endif %}
+    </div>
+    <a href="{{ url_for('detail', identity=item.id, revision=item.revision) }}">Full revision details and artwork files</a>
+    <form method="post" action="{{ url_for('publication') }}" data-review-decision data-form-progress="Saving decision…">
+      <input type="hidden" name="csrf" value="{{ session.csrf }}">
+      <input type="hidden" name="review_id" value="{{ item.id }}">
+      <input type="hidden" name="revision" value="{{ item.revision }}">
+      <input type="hidden" name="binding" value="{{ item.binding }}">
+      {% if item.review_token %}<input type="hidden" name="target" value="{{ item.review_token }}">{% endif %}
+      <label>Review explanation
+        <textarea name="reason" maxlength="1000" rows="2" aria-describedby="review-error-{{ item.id }}"{% if feedback.error %} aria-invalid="true"{% endif %}>{{ feedback.reason|default('') }}</textarea>
+        <small>Enter a reason or a question for the contributor when requesting changes or rejecting.</small>
+      </label>
+      <p id="review-error-{{ item.id }}" class="notice" role="alert" data-review-error{% if not feedback.error %} hidden{% endif %}>{{ feedback.error|default('') }}</p>
+      <div class="actions">
+        <button name="decision" value="approved"{% if not item.review_token %} disabled{% endif %}>Approve</button>
+        <button class="quiet" name="decision" value="changes_requested">Request changes</button>
+        <button class="danger" name="decision" value="rejected">Reject</button>
+      </div>
+      <p class="small muted studio-action-status" role="status" data-form-progress-status></p>
+    </form>
+  </details>
+  {% endif %}
 {% endmacro %}
 {% macro receipt_batches(batches, expanded=false) %}
   {% for batch in batches %}
@@ -40,6 +96,14 @@
   {% endfor %}
 {% endmacro %}
 <div class="heading"><h1>Publication</h1></div>
+<details class="panel publication-help">
+  <summary>How review and publication work</summary>
+  <ol>
+    <li>Review artwork, destination, and category rules inline. Approve issue-free submissions together or make an individual decision. Request changes to ask the contributor a question or request a correction.</li>
+    <li>Preview the approved selection to see the planned GitHub PR batches and any blockers. Approval and publication preview can also be combined.</li>
+    <li>Confirm publication to queue the PRs for the background publisher. A GitHub maintainer reviews and merges the drafts.</li>
+  </ol>
+</details>
 <nav class="publication-overview" aria-label="Publication queues">
   <a class="button quiet" href="#approval-queue">Ready for approval ({{ ready|length }})</a>
   {% if review_attention %}<a class="button quiet" href="#review-issues">Awaiting approval with issues ({{ review_attention|length }})</a>{% endif %}
@@ -47,8 +111,26 @@
   <a class="button quiet" href="#in-progress">In progress ({{ active|length }})</a>
   <a class="button quiet" href="#publication-attention">Publication issues ({{ attention|length }})</a>
 </nav>
-{% if not publish_enabled %}<p class="notice">Publication is disabled on this deployment. Review and preview are available.</p>{% endif %}
+{% if not publish_enabled %}<p class="notice">Publication is disabled on this deployment. Review and preview are available. An administrator must enable the publisher before PRs can be queued.</p>{% endif %}
 {% if plan_error %}<p class="notice" role="alert">{{ plan_error }}</p>{% endif %}
+{% if inline_feedback %}
+<p class="notice" role="status">
+  {% if inline_feedback.error %}{{ inline_feedback.title }} · {{ inline_feedback.error }}
+  {% else %}{{ inline_feedback.title }} · {{ {'approved':'Approved', 'changes_requested':'Changes requested', 'rejected':'Rejected'}[inline_feedback.decision] }}{% endif %}
+</p>
+{% endif %}
+{% if approval_outcome %}
+<section class="panel" aria-label="Approval results">
+  <h2>{{ approval_outcome.approved|length }} submissions approved</h2>
+  {% if approval_outcome.approved %}<p><a href="#approved-queue">View approved queue</a></p>{% endif %}
+  {% if approval_outcome.failures %}
+  <h3>{{ approval_outcome.failures|length }} submissions need another review</h3>
+  <ul>{% for item in approval_outcome.failures %}
+    <li><a href="{{ url_for('detail', identity=item.id) }}">{{ item.title }}</a> · {{ item.reason }}</li>
+  {% endfor %}</ul>
+  {% endif %}
+</section>
+{% endif %}
 {% if result %}
 <section class="panel">
   <h2>{{ result.plan.batches|length }} planned GitHub pull requests</h2>
@@ -140,16 +222,48 @@
 </section>
 <section class="panel publication-section" id="approval-queue">
   <h2>Awaiting approval ({{ ready|length + review_attention|length }})</h2>
-  <div class="actions submission-controls">
-    <a class="button quiet" href="{{ url_for('index', issue='ready') }}">Ready for approval ({{ ready|length }})</a>
-    {% if ready %}<a class="button" href="{{ url_for('detail', identity=ready[0].id) }}">Review next poster</a>{% endif %}
+  {% if ready or review_attention %}
+  <div class="publication-review-filters" data-publication-review-filters hidden>
+    <label>Filter submissions <input type="search" data-review-search placeholder="Name or category"></label>
+    <label>Action
+      <select data-review-action>
+        <option value="all">All actions ({{ ready|length + review_attention|length }})</option>
+        {% for value, label in submission_actions.items() if value != 'all' %}
+        <option value="{{ value }}">{{ label }} ({{ (ready + review_attention)|selectattr('action', 'equalto', value)|list|length }})</option>
+        {% endfor %}
+      </select>
+    </label>
+    <output data-review-filter-count aria-live="polite"></output>
   </div>
+  {% endif %}
   {% if ready %}
-  <ul class="submission-list submission-list--selection">{% for item in ready %}<li>{{ row_details(item) }}</li>{% endfor %}</ul>
+  <form id="bulk-review-form" method="post" action="{{ url_for('publication') }}" data-bulk-review-select data-form-progress="Checking and approving selected revisions…">
+    <input type="hidden" name="csrf" value="{{ session.csrf }}">
+    {% if bulk_ready_count %}
+    <div class="actions submission-controls">
+      <button name="approval" value="approve">Approve selected</button>
+      <button name="approval" value="preview" class="quiet">Approve and preview publication</button>
+      <label class="submission-check" data-select-all hidden><input type="checkbox"> Select all eligible (<span data-review-eligible-count>{{ bulk_ready_count }}</span>)</label>
+      <output data-submission-count aria-live="polite">0 selected</output>
+    </div>
+    <p class="small muted">Each selected revision is checked against the current repository. Expand a row to review its artwork before approving.</p>
+    <p class="small muted studio-action-status" role="status" data-form-progress-status></p>
+    {% endif %}
+  </form>
+    <ul class="submission-list">
+      {% for item in ready %}
+      <li data-review-row data-action="{{ item.action }}" data-review-text="{{ item.metadata.title }} {{ item.category_label }}">
+        {% if item.bulk_eligible %}
+        <label class="submission-check"><input type="checkbox" form="bulk-review-form" name="review_selection" value="{{ item.id }}:{{ item.review_token }}" aria-label="Approve {{ item.metadata.title }}"></label>
+        {% else %}<span class="small muted">Individual review</span>{% endif %}
+        {{ row_details(item) }}
+      </li>
+      {% endfor %}
+    </ul>
   {% endif %}
   {% if review_attention %}
   <h3 id="review-issues">Awaiting approval with issues ({{ review_attention|length }})</h3>
-  <ul class="submission-list submission-list--selection">{% for item in review_attention %}<li>{{ row_details(item) }}</li>{% endfor %}</ul>
+  <ul class="submission-list submission-list--selection">{% for item in review_attention %}<li data-review-row data-action="{{ item.action }}" data-review-text="{{ item.metadata.title }} {{ item.category_label }}">{{ row_details(item) }}</li>{% endfor %}</ul>
   {% endif %}
   {% if not ready and not review_attention %}<p>No submissions awaiting approval.</p>{% endif %}
 </section>
