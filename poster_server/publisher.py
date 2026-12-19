@@ -437,6 +437,10 @@ def reconcile(github, lease, pr, branch, expected):
 def catalog_edits(github, tree, members, store):
     try:
         snapshot = catalog.snapshot(github, tree)
+        if members[0].get('aspect_color'):
+            from .aspect_settings import changes
+
+            return changes(github, tree, snapshot, members)
         if members[0].get('era_settings'):
             from .era_groups import catalog_changes
 
@@ -482,6 +486,7 @@ def stage_catalog(github, lease, branch, head, tree, edits, members):
         'retirement': 'Retire approved poster catalog entries',
         'catalog_add': 'Add approved poster catalog entries',
         'era_settings': 'Update approved Year and Decade settings',
+        'aspect_color': 'Update approved Aspect background colors',
     }[catalog_operation(members[0])]
     try:
         branch_head = github.ref(branch)
@@ -534,7 +539,7 @@ def stage_catalog(github, lease, branch, head, tree, edits, members):
 
 
 def update_catalog(github, lease, members):
-    prefix = {'rename': 'rename', 'retirement': 'retire', 'catalog_add': 'add', 'era_settings': 'era'}[catalog_operation(members[0])]
+    prefix = {'rename': 'rename', 'retirement': 'retire', 'catalog_add': 'add', 'era_settings': 'era', 'aspect_color': 'aspect'}[catalog_operation(members[0])]
     branch = f'poster-studio/{prefix}-' + lease.id
     receipt = lease.catalog_receipt()
     pull = github.find_pull(branch, receipt['pr'] if receipt else None)
@@ -571,7 +576,7 @@ def update_catalog(github, lease, members):
     if history['status'] not in {'ahead', 'identical'} or history['merge_base_commit']['sha'] != merge:
         raise Failure('Catalog retirement merge is not reachable from DIC main', retry=True)
     if catalog_edits(github, tree, members, lease.store):
-        if prefix in {'add', 'rename', 'era'}:
+        if prefix in {'add', 'rename', 'era', 'aspect'}:
             raise Failure('DIC main does not contain the approved catalog change')
         raise Failure('DIC main still contains a reference to the approved deletion')
     if github.ref(catalog.BRANCH) != head:

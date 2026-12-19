@@ -800,12 +800,15 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                                     poster=category_add.layout_for(category, base), revise=previous))
         targets = guided.catalog_targets(category)
         definitions, _ = poster_categories.catalog(category)
+        aspect = category == 'aspect'
+        if aspect and proposing and key in definitions and poster_categories.logo_kind(definitions[key]) == 'text':
+            key = guided.template_example(category)
         resetting = request.args.get('reset') == '1'
         prior = prior_item['request'] if prior_item else {}
         saved = prior.get('guided', {})
         correcting = bool(prior_item and saved.get('catalog_editor') and saved.get('action') == action
-                          and prior['template'] == key and saved.get('base_poster') == base
-                          and saved.get('proposed') == proposing)
+                          and (prior['template'] == key or (aspect and proposing and saved.get('category') == category))
+                          and saved.get('base_poster') == base and saved.get('proposed') == proposing)
         from .variants import PAIRED
 
         paired = category in PAIRED
@@ -876,19 +879,23 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             raise Invalid('This poster is already published. Open it in Modify.')
         if base and base != saved.get('base_poster') and (inventory.get(collision_key(base)) or {}).get('path') != base:
             abort(404)
-        color_default = artwork_logo_default(guided, category, key)
+        color_default = None if aspect else artwork_logo_default(guided, category, key)
         stem, shared = guided.mapped_logo(category, key) if not proposing and logo_kind == 'logo' else (None, False)
         family = poster_categories.families_by_poster(category).get(path)
         declared = {'csrf', 'expected_revision', 'published_blob'}
         if not fixed_background:
             declared.add('background')
-        if logo_kind == 'logo':
+        if logo_kind == 'logo' and not aspect:
             declared.add('logo_color')
         if proposing:
             declared.add('poster_name')
             if caption_field:
                 declared.add('caption')
         if request.method in {'GET', 'HEAD'}:
+            aspect_choices = ()
+            if aspect and proposing:
+                from .aspect_icon import suggestions
+                aspect_choices = suggestions(store, previous)
             color = saved.get('background') if correcting and not resetting else None
             if (proposing or base) and not fixed_background:
                 seed = (guided.catalog_backgrounds_by_path(category).get(base) if base else None) or original_color
@@ -905,13 +912,15 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                 logo_color=saved.get('logo_color', color_default) if correcting and not resetting else color_default,
                 fixed_background=fixed_background, shared=shared, family=family,
                 identity_field=category_add.IDENTITY_FIELDS.get(category),
-                caption_field=caption_field,
+                caption_field=caption_field, aspect_choices=aspect_choices,
                 caption_value=saved.get('caption_input', '') if correcting else '',
                 poster_name=PurePosixPath(saved['destination']).stem if proposing and correcting else '',
                 correcting=correcting and not resetting, revision=prior_item['revision'] if prior_item else None,
                 layouts=category_add.layouts(category) if proposing and not base and not previous else (),
             )
 
+        if aspect and (request.files or 'logo_color' in request.form or 'caption' in request.form):
+            raise Invalid('Studio generates the Aspect artwork automatically. Choose the ratio and background color.')
         if (set(request.form) - declared or any(len(request.form.getlist(k)) != 1 for k in request.form)
                 or set(request.files) - {'source'} or len(request.files.getlist('source')) > 1):
             raise Invalid('One or more inputs are unavailable for this poster.')
@@ -934,6 +943,10 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             entered_caption = request.form.get('caption', '')
             title, path = category_add.destination(category, path, request.form.get('poster_name', ''),
                                                    entered_caption, upload)
+            if aspect:
+                from .aspect_icon import reserved_ratios
+                if title in reserved_ratios(store, previous):
+                    raise Invalid(f'Aspect ratio {title} already has a catalog entry or pending submission.')
             category_add.require_available(category, path)
             proposed_caption, caption_settings = category_add.caption_for(category, key, entered_caption, title)
             if category in {'year', 'decade'}:
@@ -954,6 +967,8 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             raise Invalid('The published poster changed. Reopen it in Modify.')
         details = dict(catalog_editor=True, action=action, category=category, destination=path, previous=observed,
                        proposed=proposing, background=background, logo_kind=logo_kind)
+        if aspect and action == 'replace' and background != original_color.upper():
+            details['aspect_color'] = True
         if base:
             details['base_poster'] = base
         if color_mode is not None and logo_kind == 'logo':
@@ -970,7 +985,7 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         images = companion_paths(path, logo_stem=stem, logo_kind=logo_kind)
         try:
             with ExitStack() as sources:
-                keep_logo = not upload and correcting and not resetting and logo_kind == 'logo'
+                keep_logo = not aspect and not upload and correcting and not resetting and logo_kind == 'logo'
                 if keep_logo:
                     folder = store.directory(previous, prior_item['revision'])
                     with regular(folder, 'source').open('rb') as stream:
@@ -981,7 +996,7 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                     if saved.get('logo_source'):
                         details['logo_source'] = saved['logo_source']
                 proofs = companion_blobs(images) if images else {}
-                if proposing and proofs.get('logo'):
+                if proposing and proofs.get('logo') and not aspect:
                     if upload and not keep_logo:
                         raise Invalid('This provider already has a logo. Leave the upload blank to use it.')
                     raw = companion_image(proofs['logo'], images['logo'])
@@ -989,6 +1004,12 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                     details['logo_source'] = 'published'
                     details['reuse_assets'] = ['standard', 'bigger']
                     details.pop('logo_color', None)
+                if aspect and proposing:
+                    from .aspect_icon import render as render_aspect
+                    if proofs.get('logo'):
+                        raise Invalid('The aspect ratio already has published logo artwork. Open its existing entry.')
+                    upload = FileStorage(BytesIO(render_aspect(title)), filename=f'{title}.png')
+                    details['logo_source'] = 'generated'
                 if not upload:
                     if proposing and logo_kind == 'logo' and not (base or category in category_add.USES_CATALOG_LOGO):
                         raise Invalid('Upload a transparent PNG logo for the new poster.')
