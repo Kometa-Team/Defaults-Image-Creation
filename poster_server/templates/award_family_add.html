@@ -3,6 +3,7 @@
 {% block content %}
 <a class="back" href="{{ url_for('new', action='add', category=category) }}">Choose another award family</a>
 <h1>Add an award family</h1>
+<p><a href="{{ url_for('new', action='add', category='awards', award_new=1, series=1) }}">Create an award year range</a></p>
 <div class="split">
   <section class="panel">
     <h2>Award family criteria</h2>

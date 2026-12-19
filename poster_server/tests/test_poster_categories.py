@@ -26,11 +26,12 @@ from test_publisher import MERGE, image_bytes
 def test_catalog_category_entry_points(studio, category):
     path = poster_categories.EXAMPLES[category][1]
     key = next(key for key, (_, target) in guided.catalog_targets(category).items() if target == path)
-    family_query = '&award_family=pca' if category == 'awards' else ''
+    family_query = '&award_family=pca' if category == 'awards' else '&chart_family=plex' if category == 'chart' else ''
     add = f'/posters/new?action=add&category={category}&propose=1' + family_query
     page = studio.author.get(add, base_url=ORIGIN, follow_redirects=True)
     assert page.status_code == 200
-    assert b'Artwork settings' in page.data or b'Save and preview both' in page.data or b'Choose a rating system' in page.data
+    assert (b'Artwork settings' in page.data or b'Save and preview both' in page.data
+            or b'Choose a rating system' in page.data or b'Shared artwork settings' in page.data)
     assert b'Find a catalog poster' not in page.data
     catalog = f'/posters/new?action=add&category={category}&catalog=1' + family_query
     page = studio.author.get(catalog + '&' + urlencode({'q': path}), base_url=ORIGIN)
@@ -52,7 +53,7 @@ def test_catalog_category_entry_points(studio, category):
     data = {'csrf': field(page, 'csrf')}
     if category in {'year', 'decade'}:
         data.update(background='#123456', font=poster_categories.catalog(category)[0][key].data['composer']['font'])
-    elif category in {'contentrating', 'awards'}:
+    elif category in {'contentrating', 'awards', 'chart'}:
         data['background'] = guided.nearby_background('#123456', guided.catalog_backgrounds())
     else:
         data['published_blob'] = field(page, 'published_blob')
@@ -159,7 +160,7 @@ def test_provider_new_name_and_white_branch(studio):
     assert studio.author.get(href + '/1/white-poster', base_url=ORIGIN).mimetype == 'image/jpeg'
 
 
-def test_add_from_existing_uses_the_same_branch_and_a_distinct_background(studio):
+def test_add_chart_from_existing_inherits_both_logos_and_the_shared_background(studio):
     category = 'chart'
     base = 'chart/color/Simkl Trending Today.jpg'
     studio.remote.put(base, image_bytes('JPEG'))
@@ -168,16 +169,18 @@ def test_add_from_existing_uses_the_same_branch_and_a_distinct_background(studio
     assert form.status_code == 200, form.text
     assert b'Published starting point' in form.data
     assert b'Find a catalog poster' not in form.data
-    color = field(form, 'background')
-    assert color not in guided.catalog_backgrounds()
+    assert b'name="background"' not in form.data
+    color = guided.catalog_backgrounds_by_path(category)[base]
     response = studio.author.post(form.request.path + '?' + form.request.query_string.decode(), base_url=ORIGIN, data={
-        'csrf': field(form, 'csrf'), 'background': color, 'white_background': field(form, 'white_background'),
+        'csrf': field(form, 'csrf'), 'mode': 'single', 'caption': 'POPULAR',
         'poster_name': 'A New Chart',
     })
     assert response.status_code == 302, response.text
     item = studio.store.inspect(response.location.rsplit('/', 1)[1])
     assert item['request']['guided']['destination'] == 'chart/color/A New Chart.jpg'
     assert item['request'][WHITE]['guided']['destination'] == 'chart/white/A New Chart.jpg'
+    assert item['request']['guided']['background'] == item['request'][WHITE]['guided']['background'] == color
+    assert item['request']['era_group']['scope']['logos']['color']['path'] == 'logos_chart/simkl.png'
 
 
 def test_adding_new_year_stores_the_year_as_filename_and_caption(studio):
@@ -353,7 +356,6 @@ def test_publication_keeps_both_posters_in_one_catalog_and_artwork_draft(studio,
     ('audiolanguage', 'ace', '', 'audio_language/ace.jpg'),
     ('awards', '2085', '', 'award/pca/2085.jpg'),
     ('based', '', 'A Novel', 'based/Novel.jpg'),
-    ('chart', 'A Custom Chart', '', 'chart/color/A Custom Chart.jpg'),
     ('contentrating', 'TV-STUDIO', '', 'content_rating/us/TV-STUDIO.jpg'),
     ('country', '', 'New Region', 'country/color/New Region.jpg'),
     ('decade', '2060', '', 'decade/2060.jpg'),
@@ -530,6 +532,8 @@ def test_start_fresh_displays_published_category_examples(studio, category, monk
         url += '&poster=' + key
     if category == 'awards':
         url += '&award_family=pca'
+    if category == 'chart':
+        url += '&series=1'
     page = studio.author.get(url, base_url=ORIGIN, follow_redirects=True)
     assert page.status_code == 200, page.text
     assert guided.CATEGORIES[category]['criteria'].encode() in page.data

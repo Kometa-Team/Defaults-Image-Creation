@@ -93,8 +93,8 @@ def retry(store, actor, batch):
             raise Invalid('The publication batch is no longer eligible for retry')
         if row['error'] == 'Draft closed without a merge':
             raise Invalid('Create and approve a new revision after an owner closes the draft')
-        if row['error'] == 'Waiting for the first award publication part':
-            raise Invalid('Retry the first award publication part to resume the family.')
+        if row['error'] in {'Waiting for the first award publication part', 'Waiting for the first family publication part'}:
+            raise Invalid('Retry the first publication part to resume the family.')
         members = json.loads(row['approval'])['members']
         paths, writes = path_access(members)
         held, held_writes = active_paths(db, except_batch=batch)
@@ -109,7 +109,7 @@ def retry(store, actor, batch):
             member = members[0]
             remaining = db.execute("""SELECT b.id,b.approval FROM poster_batches b JOIN poster_batch_members m ON m.batch=b.id
                 WHERE m.submission=? AND m.revision=? AND b.state='needs_attention'
-                AND b.error='Waiting for the first award publication part'""",
+                AND b.error IN ('Waiting for the first award publication part','Waiting for the first family publication part')""",
                 (member['id'], member['revision'])).fetchall()
             for pending in remaining:
                 paths, writes = path_access(json.loads(pending['approval'])['members'])
@@ -213,7 +213,7 @@ class Lease:
                 event(db,self.id,state,detail=error)
             part = self.batch['members'][0].get('award_slice')
             if part and part['index'] == 0 and state == 'needs_attention':
-                sibling_error = error if error == 'Draft closed without a merge' else 'Waiting for the first award publication part'
+                sibling_error = error if error == 'Draft closed without a merge' else 'Waiting for the first family publication part'
                 member = self.batch['members'][0]
                 remaining = db.execute("""SELECT b.id FROM poster_batches b JOIN poster_batch_members m ON m.batch=b.id
                     WHERE m.submission=? AND m.revision=? AND b.state='queued'
@@ -237,6 +237,8 @@ def receipts(store):
         return [dict(row) for row in db.execute("""
             SELECT m.batch,m.submission,m.revision,m.destination,m.state,m.verified_head,b.state AS batch_state,b.pr,b.error,c.pr AS catalog_pr,
                    json_extract(b.approval,'$.members[0].award_slice.index') AS award_part,
-                   json_extract(b.approval,'$.members[0].award_slice.total') AS award_parts
+                   json_extract(b.approval,'$.members[0].award_slice.total') AS award_parts,
+                   COALESCE(json_extract(b.approval,'$.members[0].series_add.scope.category'),
+                            json_extract(b.approval,'$.members[0].chart_settings.scope.category'),'awards') AS family_category
             FROM poster_batch_members m JOIN poster_batches b ON b.id=m.batch
             LEFT JOIN poster_catalog_receipts c ON c.batch=b.id ORDER BY b.created DESC,m.destination""")]

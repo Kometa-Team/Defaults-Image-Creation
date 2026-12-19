@@ -82,6 +82,10 @@ def verify(request, report, directory):
         return
     selected = template(variant['kind'], variant['template'])
     matching = template_matches(variant, selected)
+    if not matching and request.get('era_group', {}).get('kind') == 'chart':
+        from .era_groups import matches_calendar_template
+        row = next(row for row in request['era_group']['targets'] if row['artifact'] == 'white/poster.jpg')
+        matching = matches_calendar_template(selected, row)
     if not matching and variant['guided'].get('country_settings'):
         from .country_settings import matches_updated_template
 
