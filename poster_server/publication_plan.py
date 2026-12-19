@@ -267,6 +267,32 @@ def catalog_operation(member):
     return next((key for key in ('retirement', 'rename', 'catalog_add', 'era_settings', 'aspect_color', 'rating_settings', 'country_settings') if member.get(key)), None)
 
 
+def checked_approved_member(store, item):
+    from .caption_policy import validate_caption
+    from .guided import validate_filename_choice
+
+    member = approved_member(store, item)
+    validate_filename_choice(item['request'])
+    validate_caption(item['request'])
+    if WHITE in item['request']:
+        validate_caption(item['request'][WHITE])
+    return member
+
+
+def local_publication_blocker(member, max_files, max_bytes):
+    files = list(member_files(member))
+    count, size = member_cost(member)
+    if not count or (WHITE not in member and not member.get('era_artwork') and not member.get('companions')
+                     and member.get('action') != 'delete' and member['previous']
+                     and member['previous']['sha256'] == member['sha256']):
+        return 'Current artwork already matches the approved artwork'
+    if count > max_files or size > max_bytes or any(
+            not 0 < file['size'] <= MAX_ARTIFACT_BYTES for file in files
+            if file.get('change') != 'unchanged' and not file.get('deferred')):
+        return 'Approved artwork exceeds the configured batch file or byte limit'
+    return None
+
+
 def preview(store, actor, selected=None, *, client=None):
     if actor['role'] != 'maintainer':
         raise Invalid('Only a Maintainer can plan publication')
@@ -274,17 +300,13 @@ def preview(store, actor, selected=None, *, client=None):
     rows = {item['id']: item for item in store.list(actor, kind='default') if item['status'] == 'approved'}
     if selected is not None and (not selected or len(selected) != len(set(selected)) or set(selected) - rows.keys()):
         raise Invalid('Select current approved revisions and retry')
-    from .caption_policy import validate_caption
-    from .guided import validate_filename_choice
     excluded, members = [], []
-    for identity in sorted(rows if selected is None else selected):
+    candidates = selected if selected is not None else [
+        identity for identity, row in rows.items() if row.get('publication_state') is None
+    ]
+    for identity in sorted(candidates):
         try:
-            item = store.inspect(identity)
-            member = approved_member(store, item)
-            validate_filename_choice(item['request'])
-            validate_caption(item['request'])
-            if WHITE in item['request']:
-                validate_caption(item['request'][WHITE])
+            member = checked_approved_member(store, store.inspect(identity))
         except Invalid as error:
             excluded.append(dict(id=identity, reason=str(error)))
             continue
@@ -307,7 +329,6 @@ def preview(store, actor, selected=None, *, client=None):
     eligible = []
     for member in members:
         files = list(member_files(member))
-        count, size = member_cost(member)
         if any(counts[collision_key(file['destination'])] > 1 and collision_key(file['destination']) in writes
                for file in files):
             reason = 'More than one approved revision targets this artwork path'
@@ -315,16 +336,11 @@ def preview(store, actor, selected=None, *, client=None):
             reason = ('Approved deletion target changed' if member.get('action') == 'delete' else
                       'Approved replacement preimage changed' if member['previous'] else
                       'Destination already exists or collides with an existing path')
-        elif not count or (WHITE not in member and not member.get('era_artwork') and not member.get('companions') and member.get('action') != 'delete'
-                           and member['previous'] and member['previous']['sha256'] == member['sha256']):
-            reason = 'Current artwork already matches the approved artwork'
-        elif count > max_files or size > max_bytes or any(
-                not 0 < file['size'] <= MAX_ARTIFACT_BYTES for file in files
-                if file.get('change') != 'unchanged' and not file.get('deferred')):
-            reason = 'Approved artwork exceeds the configured batch file or byte limit'
         else:
-            eligible.append(member)
-            continue
+            reason = local_publication_blocker(member, max_files, max_bytes)
+            if reason is None:
+                eligible.append(member)
+                continue
         excluded.append(dict(id=member['id'], destination=member['destination'], reason=reason))
 
     manifest = sealed(dict(kind='approved-library-publication-manifest',

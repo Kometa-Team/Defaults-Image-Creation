@@ -1,61 +1,59 @@
 {% extends 'base.html' %}
 {% block content %}
-<div class="heading"><h1>Publication</h1></div>
-<section class="panel">
-  {% if items %}
-  <form method="post">
-    <input type="hidden" name="csrf" value="{{ session.csrf }}">
-    <table>
-      <thead><tr><th>Poster</th><th>Revision</th></tr></thead>
-      <tbody>
-      {% for item in items %}
-        <tr><td><label><input type="checkbox" name="poster" value="{{ item.id }}"> {{ (item.request|fromjson).title }}</label></td>
-        <td><a href="{{ url_for('detail',identity=item.id) }}">Revision {{ item.revision }}</a></td></tr>
-      {% endfor %}
-      </tbody>
-    </table>
-    <div class="actions">
-      <button name="scope" value="selected">Preview selected</button>
-      <button name="scope" value="all">Preview all eligible</button>
+{% macro row_details(item) %}
+  <div>
+    <a href="{{ url_for('detail', identity=item.id, revision=item.revision) }}">{{ item.metadata.title }}</a>
+    <p class="small muted">{{ item.contributor }} · Revision {{ item.revision }}</p>
+    {% if item.blocker %}<p class="small publication-blocker">{{ item.blocker }}</p>{% endif %}
+  </div>
+  <div class="submission-status">
+    <span class="badge" data-submission-action="{{ item.action }}">{{ submission_actions[item.action] }}{% if item.category_label %} · {{ item.category_label }}{% endif %}</span>
+    {% include '_submission_issues.html' %}
+    {% if item.status == 'approved' %}<span class="badge {{ 'failed' if item.blocker else 'approved' }}">{{ 'Blocked' if item.blocker else 'Ready to plan' }}</span>{% endif %}
+  </div>
+{% endmacro %}
+{% macro receipt_batches(batches, expanded=false) %}
+  {% for batch in batches %}
+  <div class="publication-batch">
+    <div class="actions submission-controls">
+      <strong>{{ batch.members|length }} submission{{ 's' if batch.members|length != 1 else '' }}</strong>
+      <span class="badge {{ 'failed' if batch.batch_state == 'needs_attention' else 'approved' if batch.batch_state == 'published' else 'ready_for_review' }}">{{ 'Awaiting catalog merge' if batch.batch_state == 'publishing' and batch.catalog_pr and not batch.pr else batch.batch_state|replace('_', ' ') }}</span>
+      {% if batch.catalog_pr %}<a href="https://github.com/Kometa-Team/Defaults-Image-Creation/pull/{{ batch.catalog_pr }}">Catalog PR #{{ batch.catalog_pr }}</a>{% endif %}
+      {% if batch.pr %}<a href="https://github.com/Kometa-Team/Default-Images/pull/{{ batch.pr }}">Pull request #{{ batch.pr }}</a>{% endif %}
+      {% if publish_enabled and batch.batch_state == 'needs_attention' and batch.error != 'Draft closed without a merge' %}
+      <form method="post">
+        <input type="hidden" name="csrf" value="{{ session.csrf }}">
+        <button name="retry" value="{{ batch.batch }}">Retry batch</button>
+      </form>
+      {% endif %}
     </div>
-  </form>
-  {% else %}
-  <p>No approved collection posters.</p>
-  {% endif %}
-</section>
+    {% if batch.error %}<p class="notice">{{ batch.error }}</p>{% endif %}
+    <details{% if expanded %} open{% endif %}>
+      <summary>Artwork in this batch</summary>
+      <ul>
+        {% for member in batch.members %}
+        <li><a href="{{ url_for('detail', identity=member.submission, revision=member.revision) }}">{{ member.destination }}</a> · Revision {{ member.revision }} · {{ member.state|replace('_', ' ') }}</li>
+        {% endfor %}
+      </ul>
+    </details>
+  </div>
+  {% endfor %}
+{% endmacro %}
+<div class="heading"><h1>Publication</h1></div>
+<nav class="publication-overview" aria-label="Publication queues">
+  <a class="button quiet" href="#approval-queue">Ready for approval ({{ ready|length }})</a>
+  {% if review_attention %}<a class="button quiet" href="#review-issues">Awaiting approval with issues ({{ review_attention|length }})</a>{% endif %}
+  <a class="button quiet" href="#approved-queue">Approved queue ({{ items|length }})</a>
+  <a class="button quiet" href="#in-progress">In progress ({{ active|length }})</a>
+  <a class="button quiet" href="#publication-attention">Publication issues ({{ attention|length }})</a>
+</nav>
+{% if not publish_enabled %}<p class="notice">Publication is disabled on this deployment. Review and preview are available.</p>{% endif %}
+{% if plan_error %}<p class="notice" role="alert">{{ plan_error }}</p>{% endif %}
 {% if result %}
 <section class="panel">
   <h2>{{ result.plan.batches|length }} planned GitHub pull requests</h2>
+  <p>{{ result.plan.batches|sum(attribute='members', start=[])|length }} approved submissions included.</p>
   {% if catalog_drafts %}<p>Up to {{ catalog_drafts }} additional DIC {{ 'draft' if catalog_drafts == 1 else 'drafts' }} for catalog changes. Studio verifies those merges before drafting the corresponding artwork changes.</p>{% endif %}
-  {% for batch in result.plan.batches %}
-    <h3>{{ batch.members|length }} posters ? {{ 'Render at publication' if batch.members|selectattr('era_artwork', 'defined')|list else ((batch.bytes / 1048576)|round(1) ~ ' MiB') }}</h3>
-    <ul>
-      {% for member in batch.members %}
-      <li><a href="{{ url_for('detail',identity=member.id,revision=member.revision) }}">{{ member.destination }}</a>
-        {% if member.retirement %}<p>Retire <code>{{ member.retirement.id }}</code> in DIC, then delete the JPEG.</p>{% endif %}
-        {% if member.catalog_add %}<p>Studio prepares the catalog {{ ('entries' if member.catalog_add.composer.logo == 'transparent.png' else 'entries and logos') if member.white_variant else 'entry and logo' }} before drafting the artwork pull request.</p>{% endif %}
-        {% if member.rename %}
-        <p>Rename <code>{{ member.rename.original.path }}</code> and its existing logo and overlays.</p>
-        {% endif %}
-        {% if member.country_settings %}<p>Update the Country pair’s catalog map and shared background before drafting the artworks.</p>{% endif %}
-        {% if member.aspect_color %}<p>Update the catalog background color before drafting the artwork change.</p>{% endif %}
-        {% if member.rating_settings %}<p>Update the rating system catalog settings and {{ member.era_artwork|length + 1 }} related posters with applicable shared artwork.</p>{% endif %}
-        {% if member.era_settings %}
-        <p>Update the shared calendar catalog settings and {{ member.era_artwork|length + 1 }} related artwork files.</p>
-        <ul>{% for row in member.era_artwork %}<li>{{ row.destination }}</li>{% endfor %}</ul>
-        {% endif %}
-        {% if member.companions or member.white_variant %}
-        <ul>
-          {% for poster in (member, member.white_variant) if poster %}
-          <li>{{ poster.destination }} · {{ (poster.change if poster.change else ('replace' if poster.previous else 'add'))|capitalize }}</li>
-          {% for row in (poster.companions or {}).values() %}<li>{{ row.destination }} · {{ row.change|capitalize }}</li>{% endfor %}
-          {% endfor %}
-        </ul>
-        {% endif %}
-      </li>
-      {% endfor %}
-    </ul>
-  {% endfor %}
   {% if publish_enabled and result.plan.batches %}
   <form method="post">
     <input type="hidden" name="csrf" value="{{ session.csrf }}">
@@ -68,36 +66,106 @@
     <button name="confirm" value="{{ result.plan.sha256 }}">Confirm publication</button>
   </form>
   {% endif %}
+  {% for batch in result.plan.batches %}
+    <h3>Batch {{ loop.index }} · {{ batch.members|length }} submissions · {{ 'Render at publication' if batch.members|selectattr('era_artwork', 'defined')|list else ((batch.bytes / 1048576)|round(1) ~ ' MiB') }}</h3>
+    <ul>
+      {% for member in batch.members %}
+      <li><a href="{{ url_for('detail',identity=member.id,revision=member.revision) }}">{{ approved_titles.get(member.id, member.destination) }}</a> <code>{{ member.destination }}</code>
+        {% if member.retirement %}<p>Retire <code>{{ member.retirement.id }}</code> in DIC, then delete the JPEG.</p>{% endif %}
+        {% if member.catalog_add %}<p>Studio prepares the catalog {{ ('entries' if member.catalog_add.composer.logo == 'transparent.png' else 'entries and logos') if member.white_variant else 'entry and logo' }} before drafting the artwork pull request.</p>{% endif %}
+        {% if member.rename %}
+        <p>Rename <code>{{ member.rename.original.path }}</code> and its existing logo and overlays.</p>
+        {% endif %}
+        {% if member.country_settings %}<p>Update the Country pair’s catalog map and shared background before drafting the artworks.</p>{% endif %}
+        {% if member.aspect_color %}<p>Update the catalog background color before drafting the artwork change.</p>{% endif %}
+        {% if member.rating_settings %}<p>Update the rating system catalog settings and {{ member.era_artwork|length + 1 }} related posters with applicable shared artwork.</p>{% endif %}
+        {% if member.era_settings %}
+        <p>Update the shared calendar catalog settings and {{ member.era_artwork|length + 1 }} related artwork files.</p>
+        <details><summary>Related artwork files ({{ member.era_artwork|length }})</summary>
+          <ul>{% for row in member.era_artwork %}<li>{{ row.destination }}</li>{% endfor %}</ul>
+        </details>
+        {% endif %}
+        {% if member.companions or member.white_variant %}
+        <details><summary>Poster and companion files</summary><ul>
+          {% for poster in (member, member.white_variant) if poster %}
+          <li>{{ poster.destination }} · {{ (poster.change if poster.change else ('replace' if poster.previous else 'add'))|capitalize }}</li>
+          {% for row in (poster.companions or {}).values() %}<li>{{ row.destination }} · {{ row.change|capitalize }}</li>{% endfor %}
+          {% endfor %}
+        </ul></details>
+        {% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+  {% endfor %}
   {% if result.excluded %}
-  <h3>Excluded</h3>
+  <h3>Blocked from this plan ({{ result.excluded|length }})</h3>
   <ul>
   {% for member in result.excluded %}
-    <li><a href="{{ url_for('detail',identity=member.id) }}">{{ member.destination|default('Submission') }}</a> ? {{ member.reason }}</li>
+    <li><a href="{{ url_for('detail',identity=member.id) }}">{{ member.destination|default(approved_titles.get(member.id, 'Submission')) }}</a> · {{ member.reason }}</li>
   {% endfor %}
   </ul>
   {% endif %}
 </section>
 {% endif %}
-{% if receipts %}
-<section class="panel">
-  <h2>Publication history</h2>
-  <table>
-    <thead><tr><th>Destination</th><th>Revision</th><th>Status</th><th>GitHub</th></tr></thead>
-    <tbody>
-    {% for member in receipts %}
-      <tr><td>{{ member.destination }}</td><td>{{ member.revision }}</td>
-        <td>{{ 'Waiting for catalog merge' if member.state == 'publishing' and member.catalog_pr and not member.pr else member.state|replace('_', ' ') }}{% if member.error %} ? {{ member.error }}{% endif %}</td>
-        <td>{% if member.catalog_pr %}<a href="https://github.com/Kometa-Team/Defaults-Image-Creation/pull/{{ member.catalog_pr }}">Catalog PR #{{ member.catalog_pr }}</a>{% endif %}
-        {% if member.pr %}<a href="https://github.com/Kometa-Team/Default-Images/pull/{{ member.pr }}">Pull request #{{ member.pr }}</a>{% endif %}
-        {% if publish_enabled and member.batch_state == 'needs_attention' and member.state == 'needs_attention' and member.error != 'Draft closed without a merge' %}
-        <form method="post">
-          <input type="hidden" name="csrf" value="{{ session.csrf }}">
-          <button name="retry" value="{{ member.batch }}">Retry batch</button>
-        </form>
-        {% endif %}</td></tr>
-    {% endfor %}
-    </tbody>
-  </table>
+<section class="panel publication-section" id="approved-queue">
+  <h2>Approved, awaiting publication ({{ items|length }})</h2>
+  <p class="muted">{{ eligible_count }} ready to plan · {{ items|length - eligible_count }} blocked</p>
+  {% if items %}
+  <p class="small muted">Preview checks the current GitHub destinations and prepares the PR batches.</p>
+  <form method="post" action="{{ url_for('publication') }}" data-publication-select data-form-progress="Preparing publication plan…">
+    <input type="hidden" name="csrf" value="{{ session.csrf }}">
+    {% if eligible_count %}
+    <div class="actions submission-controls">
+      <button name="scope" value="all">Preview all eligible ({{ eligible_count }})</button>
+      <button name="scope" value="selected" class="quiet">Preview selected</button>
+      <label class="submission-check" data-select-all hidden><input type="checkbox"> Select all eligible</label>
+      <output data-submission-count aria-live="polite"></output>
+    </div>
+    <p class="small muted studio-action-status" role="status" data-form-progress-status></p>
+    {% endif %}
+    <ul class="submission-list">
+      {% for item in items %}
+      <li>
+        {% if not item.blocker %}
+        <label class="submission-check"><input type="checkbox" name="poster" value="{{ item.id }}" aria-label="Select {{ item.metadata.title }}"></label>
+        {% else %}<span aria-hidden="true"></span>{% endif %}
+        {{ row_details(item) }}
+      </li>
+      {% endfor %}
+    </ul>
+  </form>
+  {% else %}
+  <p>No approved submissions waiting for publication.</p>
+  {% endif %}
+</section>
+<section class="panel publication-section" id="approval-queue">
+  <h2>Awaiting approval ({{ ready|length + review_attention|length }})</h2>
+  <div class="actions submission-controls">
+    <a class="button quiet" href="{{ url_for('index', issue='ready') }}">Ready for approval ({{ ready|length }})</a>
+    {% if ready %}<a class="button" href="{{ url_for('detail', identity=ready[0].id) }}">Review next poster</a>{% endif %}
+  </div>
+  {% if ready %}
+  <ul class="submission-list submission-list--selection">{% for item in ready %}<li>{{ row_details(item) }}</li>{% endfor %}</ul>
+  {% endif %}
+  {% if review_attention %}
+  <h3 id="review-issues">Awaiting approval with issues ({{ review_attention|length }})</h3>
+  <ul class="submission-list submission-list--selection">{% for item in review_attention %}<li>{{ row_details(item) }}</li>{% endfor %}</ul>
+  {% endif %}
+  {% if not ready and not review_attention %}<p>No submissions awaiting approval.</p>{% endif %}
+</section>
+<section class="panel publication-section" id="in-progress">
+  <h2>Publication in progress ({{ active|length }} batches)</h2>
+  {% if active %}{{ receipt_batches(active, true) }}{% else %}<p>No active publication batches.</p>{% endif %}
+</section>
+<section class="panel publication-section" id="publication-attention">
+  <h2>Publication issues ({{ attention|length }} batches)</h2>
+  {% if attention %}{{ receipt_batches(attention, true) }}{% else %}<p>No publication batches need attention.</p>{% endif %}
+</section>
+{% if published %}
+<section class="panel publication-section">
+  <details><summary>Publication history ({{ published|length }} completed batches)</summary>
+    {{ receipt_batches(published) }}
+  </details>
 </section>
 {% endif %}
 {% endblock %}
