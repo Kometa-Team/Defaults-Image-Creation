@@ -1,5 +1,6 @@
 """Build new destinations from the published category layouts."""
 
+from copy import deepcopy
 from pathlib import PurePosixPath
 import re
 import unicodedata
@@ -33,7 +34,7 @@ CODES = {
 }
 
 
-def layout_for(category, base=None):
+def layout_for(category, base=None, *, award_family=None):
     targets = guided.catalog_targets(category)
     if base:
         key = next((key for key, (_, path) in targets.items() if path == base), None)
@@ -43,12 +44,18 @@ def layout_for(category, base=None):
                 return guided.template_example(category)
             if category != 'separators' or path.parent.name:
                 return key
+    if category == 'awards' and award_family:
+        family_paths = {path: key for key, (_, path) in targets.items()
+                        if poster_categories.award_family(path) == award_family}
+        # Prefer the established generic winner layout for new award variants.
+        path = f'award/{award_family}/winner.jpg'
+        return family_paths.get(path) or family_paths.get(poster_categories.award_sample(family_paths, award_family))
     if category == 'separators':
         return next(key for key, (_, path) in targets.items() if path == 'separators/amethyst/collectionless.jpg')
     return guided.template_example(category)
 
 
-def layouts(category):
+def layouts(category, *, award_family=None):
     targets = guided.catalog_targets(category)
     if category == 'streaming':
         return [('Base' if label == 'color' else label.removeprefix('color · ').title(), key)
@@ -62,7 +69,11 @@ def layouts(category):
     if category not in {'awards', 'contentrating', 'resolution', 'separators'}:
         return []
     result = {}
-    preferred = layout_for(category)
+    if category == 'awards' and award_family:
+        targets = {key: value for key, value in targets.items() if poster_categories.award_family(value[1]) == award_family}
+    preferred = layout_for(category, award_family=award_family)
+    if preferred is None:
+        return []
     ordered = [preferred, *(key for key in targets if key != preferred)]
     for key in ordered:
         path = PurePosixPath(targets[key][1])
@@ -96,6 +107,10 @@ def caption_for(category, key, entered, fallback=''):
     if not field:
         return '', {}
     value = unicodedata.normalize('NFC', entered.strip())
+    if category == 'awards' and not value and re.fullmatch(r'[0-9]{4}(?:-[0-9]+)?', fallback):
+        spec = award_year_caption(definition.data, fallback)
+        text = Translations({'en': ENGLISH}).resolve(spec, 'en').text
+        return text.upper(), {'catalog_caption': spec, 'award_year_caption': True}
     if not value and (category in {'awards', 'chart'} or category not in CAPTION_FIELDS):
         return '', {}
     value = value or fallback
@@ -119,6 +134,17 @@ def caption_for(category, key, entered, fallback=''):
                                           template_key=template_key, text='', case='upper',
                                           direction='auto', fallback=None)
     return actual, settings
+
+
+def award_year_caption(definition, year):
+    spec = deepcopy(definition['caption'])
+    path = PurePosixPath(definition['output']['remote_paths']['en'])
+    if len(path.parts) == 3 or spec['mode'] == 'shared':
+        return dict(mode='shared', text=year, key=None, template_key=None, case='exact',
+                    direction='auto', fallback=None)
+    if spec['mode'] == 'translation':
+        spec['suffix'] = re.sub(r' [0-9]{4}(?:-[0-9]+)?$', '', spec.get('suffix') or '') + ' ' + year
+    return spec
 
 
 def destination(category, template_path, name, caption, upload):

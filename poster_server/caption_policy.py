@@ -139,9 +139,13 @@ def require_translation(value):
             raise missing_translation(normalized, bundled.keys() | synced.keys())
 
 
-def validate_caption(request):
+def validate_caption(request, *, translations=None):
     """Require translated rendered text at the publication boundary."""
     if request['kind'] != 'default':
+        return
+    if request.get('era_group', {}).get('kind') == 'award':
+        from .award_groups import validate_text
+        validate_text(request['era_group'])
         return
     intent = request.get('guided', {})
     if intent.get('action') == 'delete' or intent.get('rename'):
@@ -150,6 +154,22 @@ def validate_caption(request):
     category = intent.get('category') or definition.get('category', '').lower()
     proposing = intent.get('proposed')
     caption = request.get('caption', '')
+    if proposing and category == 'awards' and intent.get('award_year_caption'):
+        from .category_add import award_year_caption
+        from pathlib import PurePosixPath
+
+        name = PurePosixPath(intent['destination']).stem
+        if not re.fullmatch(r'[0-9]{4}(?:-[0-9]+)?', name):
+            raise Invalid('The award year caption must match its filename.')
+        spec = award_year_caption(definition, name)
+        if spec != intent.get('catalog_caption'):
+            raise Invalid('The award year caption must match the selected layout and filename.')
+        translations = bundled_translations()
+        validate_caption(dict(kind='default', template_snapshot={'definition': {'caption': spec}},
+                              guided={'category': 'awards', 'action': 'replace'}), translations=translations)
+        if translations.resolve(spec, 'en').text.upper() != caption:
+            raise Invalid('The award year caption must match the selected layout and filename.')
+        return
     if proposing and category == 'based' and intent.get('catalog_editor'):
         from .based_on import validate
 
@@ -197,6 +217,11 @@ def validate_caption(request):
         # The code supplies the identity; the English name is rendered text.
         require_translation(name_for(code))
         return
+    if proposing and category == 'awards' and re.fullmatch(r'[0-9]{4}(?:-[0-9]+)?', caption):
+        from pathlib import PurePosixPath
+        if caption == PurePosixPath(intent['destination']).stem:
+            return
+        raise Invalid('The award year caption must match its filename.')
     if not caption and intent.get('poster_name_only'):
         return
     if not caption:
@@ -204,7 +229,7 @@ def validate_caption(request):
         spec = definition.get('caption', {})
         if spec.get('mode') == 'translation':
             try:
-                official = bundled_translations().resolve(spec, 'en').text
+                official = (translations or bundled_translations()).resolve(spec, 'en').text
             except BulkError as error:
                 raise Invalid('The catalog caption translation could not be resolved. Check its translation key.') from error
             if not official or any(token in official.upper() for token in ('TRANSLATION NOT FOUND', '<<', '>>')):

@@ -140,7 +140,7 @@ def approved_member(store, item, *, require_pair=True):
 
         group = item['request']['era_group']
         member['era_artwork'] = member_artwork(item)
-        settings_key = 'rating_settings' if group.get('kind') == 'rating' else 'era_settings'
+        settings_key = {'rating': 'rating_settings', 'award': 'award_settings'}.get(group.get('kind'), 'era_settings')
         member[settings_key] = dict(scope=group['scope'], updates=group['updates'],
                                     paths=[row['path'] for row in group['targets']])
         if previous and previous['sha256'] == member['sha256']:
@@ -149,6 +149,8 @@ def approved_member(store, item, *, require_pair=True):
         from .catalog_addition import binding
 
         member['catalog_add'] = binding(item, companions.get('logo'))
+        if intent.get('award_family_source'):
+            member['award_source_hash'] = item['source_hash']
         if rating := intent.get('rating_system'):
             member['rating_system'] = dict(rating, source_hash=item['source_hash'])
     if intent.get('aspect_color'):
@@ -169,6 +171,13 @@ def approved_member(store, item, *, require_pair=True):
 
 
 def member_files(member, *, prefix=''):
+    selected = member.get('award_slice')
+    for file in all_member_files(member, prefix=prefix):
+        if selected is None or file['destination'] in selected['paths']:
+            yield file
+
+
+def all_member_files(member, *, prefix=''):
     if rename := member.get('rename'):
         original = rename['original']
         yield from rename_files(member, original, member['destination'])
@@ -203,6 +212,34 @@ def member_cost(member):
         # Reserve a full batch for one approved recipe; enforce actual bytes after rendering.
         return len(changed), limits()[1]
     return len(changed), sum(file['size'] for file in changed if not file.get('rename_target'))
+
+
+def award_slices(member, max_files, max_bytes):
+    # One approval covers the complete family. Keep the existing transport
+    # caps by giving each part an exact, disjoint destination inventory.
+    files = list(all_member_files(member))
+    unchanged = [file['destination'] for file in files if file.get('change') == 'unchanged']
+    # Captions vary across the family, but the background, logo and canvas
+    # are shared. Leave room for variation from the reviewed sample JPEGs.
+    estimate = min(max_bytes, max(file.get('size', 0) for file in files if file['destination'].endswith('.jpg')) * 2)
+    chunks = []
+    paths, size = [], 0
+    for file in files:
+        if file.get('change') == 'unchanged':
+            continue
+        cost = estimate if file.get('deferred') else file.get('size', 0)
+        if paths and (len(paths) == max_files or size + cost > max_bytes):
+            chunks.append(paths)
+            paths, size = [], 0
+        paths.append(file['destination'])
+        size += cost
+    if paths:
+        chunks.append(paths)
+    if not chunks:
+        return []
+    chunks[0].extend(unchanged)
+    return [dict(member, award_slice=dict(index=index, total=len(chunks), paths=paths))
+            for index, paths in enumerate(chunks)]
 
 
 def path_access(members):
@@ -246,6 +283,11 @@ def destinations(github, paths, *, tree_cache=None):
         else:
             for entry in entries(parent):
                 path = '/'.join((*folder, entry['path']))
+                # Award variants legitimately use winner.jpg and winner/ in
+                # the same directory. Only a directory named like an image
+                # can collide with an artwork filename.
+                if entry['mode'] == '040000' and PurePosixPath(path).suffix.lower() not in {'.jpg', '.jpeg', '.png'}:
+                    continue
                 key = collision_key(path)
                 if key in occupied or entry['mode'] != '100644':
                     occupied[key] = None
@@ -264,7 +306,7 @@ def matches_destination(member, occupied):
 
 
 def catalog_operation(member):
-    return next((key for key in ('retirement', 'rename', 'catalog_add', 'era_settings', 'aspect_color', 'rating_settings', 'country_settings') if member.get(key)), None)
+    return next((key for key in ('retirement', 'rename', 'catalog_add', 'era_settings', 'aspect_color', 'rating_settings', 'country_settings', 'award_settings') if member.get(key)), None)
 
 
 def checked_approved_member(store, item):
@@ -286,7 +328,11 @@ def local_publication_blocker(member, max_files, max_bytes):
                      and member.get('action') != 'delete' and member['previous']
                      and member['previous']['sha256'] == member['sha256']):
         return 'Current artwork already matches the approved artwork'
-    if count > max_files or size > max_bytes or any(
+    oversized = count > max_files or size > max_bytes
+    if member.get('award_settings') and not member.get('award_slice'):
+        oversized = any(member_cost(part)[1] > max_bytes
+                        for part in award_slices(member, max_files, max_bytes))
+    if oversized or any(
             not 0 < file['size'] <= MAX_ARTIFACT_BYTES for file in files
             if file.get('change') != 'unchanged' and not file.get('deferred')):
         return 'Approved artwork exceeds the configured batch file or byte limit'
@@ -349,14 +395,24 @@ def preview(store, actor, selected=None, *, client=None):
     manifest = sealed(dict(kind='approved-library-publication-manifest',
                            baseline=dict(repository=REPOSITORY, branch=BRANCH, head=head),
                            members=eligible))
-    plan = batch_plan(manifest, max_files=max_files, max_bytes=max_bytes, member_cost=member_cost)
+    awards = [member for member in eligible if member.get('award_settings')]
+    ordinary = sealed(dict(kind=manifest['kind'], baseline=manifest['baseline'],
+                           members=[member for member in eligible if not member.get('award_settings')]))
+    plan = batch_plan(ordinary if awards else manifest, max_files=max_files, max_bytes=max_bytes, member_cost=member_cost)
     if any(catalog_operation(member) for member in eligible):
         batches = []
-        for change in (None, 'retirement', 'rename', 'catalog_add', 'era_settings', 'aspect_color', 'rating_settings', 'country_settings'):
+        for change in (None, 'retirement', 'rename', 'catalog_add', 'era_settings', 'aspect_color', 'rating_settings', 'country_settings', 'award_settings'):
+            if change == 'award_settings':
+                for member in awards:
+                    for part in award_slices(member, max_files, max_bytes):
+                        grouped = sealed(dict(kind=manifest['kind'], baseline=manifest['baseline'], members=[part]))
+                        batches.extend(batch_plan(grouped, max_files=max_files, max_bytes=max_bytes, member_cost=member_cost)['batches'])
+                continue
             group = [member for member in eligible if catalog_operation(member) == change]
             grouped = sealed(dict(kind=manifest['kind'], baseline=manifest['baseline'], members=group))
             batches.extend(batch_plan(grouped, max_files=max_files, max_bytes=max_bytes, member_cost=member_cost)['batches'])
         plan.pop('sha256')
+        plan['publication_manifest_sha256'] = manifest['sha256']
         plan['batches'] = [dict(batch, sequence=index) for index, batch in enumerate(batches, start=1)]
         plan = sealed(plan)
     return dict(plan=plan, excluded=excluded)

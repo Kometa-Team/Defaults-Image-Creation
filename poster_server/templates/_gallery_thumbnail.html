@@ -1,0 +1,6 @@
+{% macro thumbnail(category, poster) %}
+<span class="gallery-thumbnail">
+  <img src="{{ url_for('replacement_thumbnail', category=category, blob=poster.blob) }}" alt="" loading="lazy" width="360" height="540" data-gallery-thumbnail>
+  <span class="gallery-thumbnail-error" hidden>Preview unavailable</span>
+</span>
+{% endmacro %}

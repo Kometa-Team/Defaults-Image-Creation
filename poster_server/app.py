@@ -697,7 +697,8 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         published = [batch for batch in batches.values() if batch['batch_state'] == 'published']
         eligible_count = sum(not item['blocker'] for item in approved)
         bulk_ready_count = sum(item['bulk_eligible'] for item in ready)
-        catalog_drafts = sum(any(catalog_operation(member) for member in batch['members'])
+        catalog_drafts = sum(any(catalog_operation(member) and member.get('award_slice', {}).get('index', 0) == 0
+                                  for member in batch['members'])
                              for batch in result['plan']['batches']) if result else 0
         return render_template('publication.html', items=approved, ready=ready, review_attention=review_attention,
                                active=active, attention=attention, published=published, eligible_count=eligible_count,
@@ -784,6 +785,9 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         if base is not None and (action != 'add' or category is None):
             abort(404)
         catalog_destinations = action == 'add' and request.args.get('catalog') == '1'
+        if (category == 'awards' and request.method in {'GET', 'HEAD'} and not request.args.get('award_family')
+                and not request.args.get('poster') and base is None):
+            return award_family_page(guided, action, previous, proposing, catalog_destinations)
         if extended and action in {'add', 'replace'}:
             key = request.args.get('poster')
             if key or (action == 'add' and (proposing or catalog_destinations or base is not None)):
@@ -1072,11 +1076,23 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                 return editor(store, key, previous, prior_item)
         if base:
             guided.canonical_path(base, category)
+        targets = guided.catalog_targets(category)
+        award_family = None
+        if category == 'awards':
+            candidate = poster_categories.award_family(targets[key][1]) if key in targets else None
+            base_family = poster_categories.award_family(base) if base else None
+            award_family = request.args.get('award_family') or base_family or candidate
+            if not award_family or (candidate and candidate != award_family) or (base_family and base_family != award_family):
+                abort(404)
+            targets = {key: value for key, value in targets.items()
+                       if poster_categories.award_family(value[1]) == award_family}
+            if not targets:
+                abort(404)
         if (key is None and (base or proposing) and request.args.get('catalog') != '1'
                 and request.method in {'GET', 'HEAD'}):
             return redirect(url_for('new', action='add', category=category, base=base, propose=1,
-                                    poster=category_add.layout_for(category, base), revise=previous))
-        targets = guided.catalog_targets(category)
+                                    poster=category_add.layout_for(category, base, award_family=award_family),
+                                    award_family=award_family, revise=previous))
         definitions, _ = poster_categories.catalog(category)
         aspect = category == 'aspect'
         if aspect and proposing and key in definitions and poster_categories.logo_kind(definitions[key]) == 'text':
@@ -1090,6 +1106,9 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         from .variants import PAIRED
 
         paired = category in PAIRED
+        if action == 'replace' and category == 'awards' and key in targets:
+            from .award_groups import editor as award_editor
+            return award_editor(store, key, previous, prior_item)
         if action == 'replace' and category in {'year', 'decade'} and key in targets:
             from .era_groups import base_path, editor as era_editor
 
@@ -1132,7 +1151,7 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                 'category_editor.html', category=category, policy=guided.CATEGORIES[category],
                 action=action, base=base, previous=previous, options=options[(page-1)*30:page*30],
                 query=query, folder=folder, folders=folders, page=page, more=len(options)>page*30,
-                unavailable=unavailable,
+                unavailable=unavailable, award_family=award_family, award_label=poster_categories.award_family_name(award_family),
             )
 
         if key not in targets or (proposing and action != 'add'):
@@ -1143,7 +1162,7 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         definition = definitions[key]
         caption_field = category_add.caption_field_for(category, definition)
         logo_kind = poster_categories.logo_kind(definition)
-        fixed_background = logo_kind == 'background'
+        fixed_background = logo_kind == 'background' or category == 'awards'
         if proposing and category == 'separators' and not fixed_background:
             raise Invalid('Choose a named separator color for the new poster.')
         original_color, caption, catalog_asset = guided.replacement_defaults(category, key)
@@ -1157,13 +1176,13 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             raise Invalid('This poster is already published. Open it in Modify.')
         if base and base != saved.get('base_poster') and (inventory.get(collision_key(base)) or {}).get('path') != base:
             abort(404)
-        color_default = None if aspect else artwork_logo_default(guided, category, key)
+        color_default = None if aspect or category == 'awards' else artwork_logo_default(guided, category, key)
         stem, shared = guided.mapped_logo(category, key) if not proposing and logo_kind == 'logo' else (None, False)
         family = poster_categories.families_by_poster(category).get(path)
         declared = {'csrf', 'expected_revision', 'published_blob'}
         if not fixed_background:
             declared.add('background')
-        if logo_kind == 'logo' and not aspect:
+        if logo_kind == 'logo' and not aspect and category != 'awards':
             declared.add('logo_color')
         if proposing:
             declared.add('poster_name')
@@ -1204,10 +1223,13 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                 caption_value=saved.get('caption_input', '') if correcting else '',
                 poster_name=PurePosixPath(saved['destination']).stem if proposing and correcting else '',
                 correcting=correcting and not resetting, revision=prior_item['revision'] if prior_item else None,
-                layouts=category_add.layouts(category) if proposing and not base and not previous else (),
+                layouts=category_add.layouts(category, award_family=award_family) if proposing and not base and not previous else (),
+                award_family=award_family, award_label=poster_categories.award_family_name(award_family),
                 based_input=based_input, based_choices=based_choices,
             )
 
+        if category == 'awards' and (request.files or 'logo_color' in request.form):
+            raise Invalid('New awards use the family logo and background. Modify the family to change them.')
         if aspect and (request.files or 'logo_color' in request.form or 'caption' in request.form):
             raise Invalid('Studio generates the Aspect artwork automatically. Choose the ratio and background color.')
         if (set(request.form) - declared or any(len(request.form.getlist(k)) != 1 for k in request.form)
@@ -1271,10 +1293,13 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             )
             if dependency_id:
                 details['catalog_dependency_id'] = dependency_id
+        if category == 'awards':
+            details['award_family_source'] = True
+            stem = PurePosixPath(definition.data['composer']['logo']).stem
         images = companion_paths(path, logo_stem=stem, logo_kind=logo_kind)
         try:
             with ExitStack() as sources:
-                keep_logo = not aspect and not upload and correcting and not resetting and logo_kind == 'logo'
+                keep_logo = category != 'awards' and not aspect and not upload and correcting and not resetting and logo_kind == 'logo'
                 if keep_logo:
                     folder = store.directory(previous, prior_item['revision'])
                     with regular(folder, 'source').open('rb') as stream:
@@ -1285,7 +1310,7 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                     if saved.get('logo_source'):
                         details['logo_source'] = saved['logo_source']
                 proofs = companion_blobs(images) if images else {}
-                if proposing and proofs.get('logo') and not aspect:
+                if proposing and proofs.get('logo') and not aspect and category != 'awards':
                     if upload and not keep_logo:
                         raise Invalid('This provider already has a logo. Leave the upload blank to use it.')
                     raw = companion_image(proofs['logo'], images['logo'])
@@ -1302,7 +1327,7 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                 if not upload:
                     if proposing and logo_kind == 'logo' and not (base or category in category_add.USES_CATALOG_LOGO):
                         raise Invalid('Upload a transparent PNG logo for the new poster.')
-                    if proposing and base and logo_kind == 'logo':
+                    if proposing and base and logo_kind == 'logo' and category != 'awards':
                         base_key = next((key for key, (_, path) in targets.items() if path == base), None)
                         if base_key:
                             base_stem, _ = guided.mapped_logo(category, base_key)
@@ -1327,9 +1352,9 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                         upload = FileStorage(sources.enter_context(asset.open('rb')), filename=asset.name)
                         details['logo_source'] = 'catalog'
                 if images:
-                    if proposing and not proofs.get('logo') and any(proofs.values()):
+                    if category != 'awards' and proposing and not proofs.get('logo') and any(proofs.values()):
                         raise Invalid('This provider has overlays but its logo is unavailable.')
-                    if not keep_logo and details.get('logo_source') == 'catalog' and proofs.get('logo'):
+                    if category != 'awards' and not keep_logo and details.get('logo_source') == 'catalog' and proofs.get('logo'):
                         raw = companion_image(proofs['logo'], images['logo'])
                         upload = FileStorage(BytesIO(raw), filename='published-logo.png')
                         details['logo_source'] = 'published'
@@ -1338,7 +1363,7 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                         if not proofs.get('logo') or blob_sha(raw) != proofs['logo']:
                             raise Invalid('The published logo changed. Reset the artwork or upload a logo.')
                     if not shared or not any(proofs.values()) or details.get('logo_source'):
-                        details.update(companions=proofs, reuse_companions=not proposing
+                        details.update(companions=proofs, reuse_companions=(not proposing or category == 'awards')
                                        and bool(details.get('logo_source')) and (shared or color_mode in {None, 'original'}),
                                        artwork_identity=artwork_identity())
                         if stem:
@@ -1444,6 +1469,33 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             return saved
         return guided.nearby_background(saved or default, occupied | {default})
 
+    def award_family_page(guided, action, previous, proposing, catalog_destinations):
+        from .poster_categories import award_family, award_family_name, award_sample
+
+        inventory = []
+        error = None
+        try:
+            inventory = guided.replacement_inventory('awards') if action == 'replace' else guided.published_inventory('awards')
+        except ArtworkUnavailable as exc:
+            error = str(exc)
+            if action != 'add':
+                return render_template('award_families.html', action=action, previous=previous, families=[], error=error,
+                                       proposing=proposing, catalog_destinations=catalog_destinations)
+        groups = {}
+        if action == 'add':
+            for _, path in guided.catalog_targets('awards').values():
+                groups.setdefault(award_family(path), {})
+        for row in inventory:
+            family = award_family(row['path'])
+            if action == 'add' and family not in groups:
+                continue
+            groups.setdefault(family, {})[row['path']] = row
+        families = [dict(code=code, label=award_family_name(code), count=len(rows),
+                         sample=rows.get(award_sample(rows, code))) for code, rows in groups.items()]
+        families.sort(key=lambda row: row['label'].casefold())
+        return render_template('award_families.html', action=action, previous=previous, families=families, error=error,
+                               proposing=proposing, catalog_destinations=catalog_destinations)
+
     def gallery_page(guided, action, category, previous, prior_request, revision):
         query = request.args.get('q', '').strip()[:120]
         requested_page = request.args.get('page', 1, type=int)
@@ -1520,7 +1572,15 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                                    playlist_base=guided.playlist_base_name(selected['path'], original_caption) if category == 'playlist' else None,
                                    correcting=correcting, revision=revision, reset=reset, shared_logo=shared_logo,
                                    catalog_logo=(not correcting or reset) and guided.catalog_logo(category, key) is not None)
-        from .poster_categories import EXAMPLES
+        from .poster_categories import EXAMPLES, award_family, award_family_name
+        family = request.args.get('award_family') if category == 'awards' else None
+        if category == 'awards':
+            available = {award_family(item['path']) for item in inventory}
+            if action == 'add':
+                available.update(award_family(path) for _, path in guided.catalog_targets(category).values())
+            if not family or family not in available:
+                abort(404)
+            inventory = [item for item in inventory if award_family(item['path']) == family]
         folders = sorted({PurePosixPath(item['path']).parent.as_posix() for item in inventory}) if category in EXAMPLES else []
         folder = request.args.get('folder', '')
         if folder and folder not in folders:
@@ -1535,6 +1595,7 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                                previous=previous, query=query, matches=matches[start:start+page_size],
                                count=len(matches), page=page, pages=pages, page_size=page_size, page_sizes=page_sizes,
                                gallery_error=gallery_error, folders=folders, folder=folder,
+                               award_family=family, award_label=award_family_name(family),
                                delete_limit=guided.DELETE_SELECTION_LIMIT)
 
     @app.post('/delete/<category>/selection')
@@ -1548,6 +1609,7 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         if request.files:
             raise Invalid('Deletion requests use the selected published artwork.')
         gallery_options = dict(q=request.args.get('q', '')[:120], folder=request.args.get('folder') or None,
+                               award_family=request.args.get('award_family') if category == 'awards' else None,
                                page=request.args.get('page', 1, type=int),
                                per_page=request.args.get('per_page', 10, type=int))
         back_url = url_for('new', action='delete', category=category, **gallery_options)
@@ -1562,6 +1624,10 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             if not separator or not re.fullmatch('[a-f0-9]{40}', blob):
                 raise Invalid('Select the exact published artwork from the gallery.')
             path = guided.canonical_path(path, category)
+            if gallery_options['award_family']:
+                from .poster_categories import award_family
+                if award_family(path) != gallery_options['award_family']:
+                    raise Invalid('Select posters from the chosen award family.')
             key = collision_key(path)
             if key in keys:
                 raise Invalid('Select each destination only once.')
@@ -1608,7 +1674,7 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         except Invalid as error:
             return review_page(str(error), shared, individual)
         return render_template('delete_selection.html', category=category, back_url=back_url,
-                               submitted=list(zip(created, selection, strict=True))), 201
+                               submitted=list(zip(created, selection, strict=True)), award_family=gallery_options['award_family']), 201
 
     @app.get('/published/<category>/<blob>.jpg')
     def replacement_thumbnail(category, blob):
@@ -1974,7 +2040,7 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
 
     @app.get('/submissions/<identity>/<int:revision>/<asset>')
     def image(identity,revision,asset):
-        era_asset = re.fullmatch(r'era-([0-9]{1,2})(-prior)?', asset)
+        era_asset = re.fullmatch(r'era-([0-9]{1,4})(-prior)?', asset)
         item = accessible(identity,revision,inspect=not era_asset)
         if era_asset:
             group = item['request'].get('era_group')

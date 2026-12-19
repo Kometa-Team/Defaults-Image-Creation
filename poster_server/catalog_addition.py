@@ -29,7 +29,7 @@ def binding(item, logo, *, white=False):
     inherited_rating = intent.get('rating_system', {}).get('inherited')
     country_pair = intent.get('category') == 'country' and intent.get('country_pair')
     uses_template_source = (intent.get('logo_kind') in {'text', 'background'} or dependency_id is not None
-                            or inherited_rating or (country_pair and white))
+                            or inherited_rating or intent.get('award_family_source') or (country_pair and white))
     if not uses_template_source and (not logo or not logo.get('sha256')
                           or (logo['previous'] is not None and logo['change'] != 'unchanged')):
         raise Invalid('Save and preview a new revision to include the catalog logo.')
@@ -83,6 +83,9 @@ def binding(item, logo, *, white=False):
     elif intent.get('poster_name_only') or text:
         record['caption'] = dict(mode='shared' if text else 'none', key=None, template_key=None,
                                  text=text, case='upper', direction='auto', fallback=None)
+    if intent.get('award_family_source'):
+        record['color_assignment'].update(origin='inherited', parent=request['template'],
+                                          relationship='award-family')
     if inherited_rating:
         record['color_assignment'].update(origin='inherited', parent=request['template'],
                                           relationship='rating-system')
@@ -176,6 +179,20 @@ def changes(github, tree, snapshot, members, store):
                 if hashlib.sha256(source).hexdigest() != rating['source_hash']:
                     raise Invalid('The shared catalog logo changed. Create a corrected revision.')
                 related_rating = True
+        related_award = False
+        if record['category'] == 'Awards' and record['color_assignment']['relationship'] == 'award-family':
+            from .award_groups import shared_settings
+            from .poster_categories import award_family
+            family = award_family(destination)
+            siblings = [row for row in records if row['category'] == 'Awards' and row['id'] not in retired
+                        and row['id'] != identity and award_family(row['output']['remote_paths'].get('en')) == family]
+            parent = record['color_assignment']['parent']
+            if parent not in {row['id'] for row in siblings} or any(shared_settings(row) != shared_settings(record) for row in siblings):
+                raise Invalid('The award family settings changed. Create a corrected revision.')
+            _, source = read('create_defaults/' + record['composer']['logo'], required=True)
+            if hashlib.sha256(source).hexdigest() != member['award_source_hash']:
+                raise Invalid('The award family logo changed. Create a corrected revision.')
+            related_award = True
         related_country = False
         related_language = False
         category = record['category'].lower()
@@ -204,14 +221,14 @@ def changes(github, tree, snapshot, members, store):
         else:
             if identity in entries or references.get(collision_key(destination)):
                 raise Invalid(f'{destination} is already reserved in the live DIC catalog.')
-            if color in occupied_colors and not (palette_source or related_language or related_rating or rating_palette or related_country):
+            if color in occupied_colors and not (palette_source or related_language or related_rating or rating_palette or related_country or related_award):
                 raise Invalid(f'Background color {color} is already used. Save a corrected revision with an available color.')
             entries[identity] = index_entry
             occupied_colors.add(color)
             additions.setdefault(record['category'].lower(), []).append(record)
 
         accepted[identity] = record
-        if record['composer']['logo'] == 'transparent.png' or palette_source or dependencies or related_rating or related_country:
+        if record['composer']['logo'] == 'transparent.png' or palette_source or dependencies or related_rating or related_country or related_award:
             continue
         logo = member['companions']['logo']
         folder = store.directory(member['id'], member['revision'])

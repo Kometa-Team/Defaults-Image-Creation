@@ -166,7 +166,8 @@ class Store:
                     SELECT 1 FROM poster_batch_members WHERE submission=s.id
                 ) AS removable,
                 (SELECT m.state FROM poster_batch_members m JOIN poster_batches b ON b.id=m.batch
-                 WHERE m.submission=s.id AND m.revision=r.revision ORDER BY b.created DESC LIMIT 1) AS publication_state
+                 WHERE m.submission=s.id AND m.revision=r.revision ORDER BY CASE m.state WHEN 'needs_attention' THEN 0 WHEN 'publishing' THEN 1
+                              WHEN 'pr_open' THEN 2 WHEN 'queued' THEN 3 ELSE 4 END, b.created DESC LIMIT 1) AS publication_state
                 FROM submissions s JOIN revisions r ON r.id=s.id AND r.revision=s.revision
                 JOIN users u ON u.id=s.owner LEFT JOIN logscan_display_names n ON n.user=u.id
                 WHERE r.status<>'withdrawn' AND (?='maintainer' OR s.owner=?)
@@ -437,7 +438,10 @@ class Store:
                            for path in self._pending_destinations(db, identity)):
                         raise Invalid('This rating system already has a pending addition.')
             if (intent.get('aspect_color') or intent.get('country_color_changed') or
+                    (request.get('era_group', {}).get('kind') == 'award'
+                     and request['era_group']['scope']['color_changed']) or
                     (intent.get('action') == 'add' and intent.get('logo_kind') != 'background'
+                     and not intent.get('award_family_source')
                      and not any(intent.get('rating_system', {}).get(rule) for rule in ('inherited', 'palette_reuse'))
                      and (intent.get('proposed') or (intent.get('catalog_editor') and intent.get('base_poster'))))):
                 from .guided import catalog_backgrounds, nearby_background
@@ -527,7 +531,8 @@ class Store:
                 SELECT m.state,m.verified_head,b.pr,b.error,c.pr AS catalog_pr
                 FROM poster_batch_members m JOIN poster_batches b ON b.id=m.batch
                 LEFT JOIN poster_catalog_receipts c ON c.batch=b.id
-                WHERE m.submission=? AND m.revision=? ORDER BY b.created DESC LIMIT 1
+                WHERE m.submission=? AND m.revision=? ORDER BY CASE m.state WHEN 'needs_attention' THEN 0 WHEN 'publishing' THEN 1
+                              WHEN 'pr_open' THEN 2 WHEN 'queued' THEN 3 ELSE 4 END, b.created DESC LIMIT 1
             """,(identity,revision)).fetchone()
 
     def claim(self, identity, revision):
