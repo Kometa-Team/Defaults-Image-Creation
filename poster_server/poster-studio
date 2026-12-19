@@ -5,6 +5,7 @@ umask 077
 
 APP=/opt/poster-studio
 BACKUPS=/opt/poster-studio-backups
+KEEP=10
 CLI=/usr/local/bin/poster-studio
 LOCK=/run/lock/poster-studio.lock
 COMPOSE=(docker compose -p poster-studio --env-file "$APP/.env" -f "$APP/poster_server/compose.yml")
@@ -15,6 +16,7 @@ usage() {
   cat <<'USAGE'
 Usage: poster-studio COMMAND
 
+  status                Show backup count, storage and deployment settings
   start                 Start the existing Studio web container and check HTTP
   backup                Save and verify a backup of Studio's data
   verify DIRECTORY      Verify a saved backup
@@ -26,7 +28,7 @@ USAGE
 
 case "${1:-}" in
   help|-h|--help) usage; exit 0 ;;
-  start|backup|verify|update|install) ;;
+  status|start|backup|verify|update|install) ;;
   *) usage >&2; exit 1 ;;
 esac
 
@@ -148,12 +150,17 @@ print("Poster Studio backup checksums and SQLite integrity verified.")
 PY
 }
 
+backup_checksums() {
+  find . -type f ! -path './SHA256SUMS' -print0 | LC_ALL=C sort -z | xargs -0 sha256sum
+}
+
 write_checksums() (
-  cd "$1" && find . -type f ! -path './SHA256SUMS' -print0 | LC_ALL=C sort -z | xargs -0 sha256sum > SHA256SUMS
+  cd "$1" && backup_checksums > SHA256SUMS
 )
 
 make_backup() {
   local previous="$1" staged destination stamp volume mountpoint publisher_token=""
+  local data_kb free_kb entry_count required_kb
   volume=$(docker inspect --format '{{range .Mounts}}{{if and (eq .Destination "/data") (eq .Type "volume")}}{{.Name}}{{end}}{{end}}' "$studio_id")
   [[ $volume =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$ ]] || fail 'Studio must mount a named volume at /data.'
   mountpoint=$(docker volume inspect --format '{{if eq .Driver "local"}}{{.Mountpoint}}{{end}}' "$volume")
@@ -166,6 +173,15 @@ make_backup() {
   [[ ! -L $BACKUPS ]] || fail 'Unsafe backup directory.'
   mkdir -p -m 700 -- "$BACKUPS"
   chmod 700 "$BACKUPS"
+  data_kb=$(du -sk --apparent-size -- "$mountpoint" | awk '{print $1}')
+  entry_count=$(find "$mountpoint" -printf '.' | wc -c)
+  free_kb=$(df -Pk -- "$BACKUPS" | awk 'NR==2 {print $4}')
+  [[ "$data_kb" =~ ^[0-9]+$ && "$free_kb" =~ ^[0-9]+$ && "$entry_count" =~ ^[0-9]+$ ]] ||
+    fail 'Unable to determine free space for the Studio backup.'
+  required_kb=$((data_kb * 2 + entry_count * 8 + 262144))
+  if (( free_kb < required_kb )); then
+    fail "Insufficient free space for a verified backup. Available: $free_kb KB; required: $required_kb KB."
+  fi
   staged=$(mktemp -d "$BACKUPS/.pending-XXXXXXXX")
   stamp=$(date -u +%Y%m%dT%H%M%SZ)
   destination="$BACKUPS/auto-$stamp-${staged##*-}"
@@ -193,6 +209,31 @@ make_backup() {
   timed 'Verifying backup checksums and SQLite' verify_backup "$staged"
   mv -T -- "$staged" "$destination"
   printf 'Backup saved: %s\n' "$destination"
+}
+
+prune_backups() {
+  local name path count=0
+  local candidates=()
+  [[ -d "$BACKUPS" && ! -L "$BACKUPS" ]] || return 1
+  while IFS= read -r name; do
+    [[ "$name" =~ ^auto-[0-9]{8}T[0-9]{6}Z-[a-zA-Z0-9]{8}$ ]] || continue
+    candidates+=("$name")
+  done < <(find "$BACKUPS" -mindepth 1 -maxdepth 1 -type d -name 'auto-*' -printf '%f\n' | LC_ALL=C sort -r)
+  (( ${#candidates[@]} > KEEP )) || return 0
+  for name in "${candidates[@]}"; do
+    path="$BACKUPS/$name"
+    [[ -d "$path" && ! -L "$path" && -f "$path/SHA256SUMS" && ! -L "$path/SHA256SUMS" &&
+       -f "$path/revision.txt" && -f "$path/services.txt" && -f "$path/data/posters/submissions.sqlite" ]] || continue
+    # The completed directory is published only after checksum and SQLite verification.
+    # Recheck the saved checksums before counting or expiring any candidate.
+    [[ -z $(find "$path" ! -type f ! -type d -print -quit) ]] || continue
+    (cd "$path" && cmp -s SHA256SUMS <(backup_checksums)) >/dev/null 2>&1 || continue
+    count=$((count + 1))
+    if (( count > KEEP )); then
+      printf 'Removing expired verified automatic backup: %s\n' "$path"
+      rm -rf -- "$path"
+    fi
+  done
 }
 
 resume_backup_services() {
@@ -262,6 +303,88 @@ replace_service() {
   esac
 }
 
+
+storage_summary() {
+  local count=0 used=0 filesystem="$BACKUPS" available
+  if [[ -L "$BACKUPS" || ( -e "$BACKUPS" && ! -d "$BACKUPS" ) ]]; then
+    echo "Unsafe backup directory: $BACKUPS" >&2
+    return 1
+  fi
+  if [[ -d "$BACKUPS" ]]; then
+    count=$(find "$BACKUPS" -mindepth 1 -maxdepth 1 -type d -printf '.' | wc -c) || return 1
+    used=$(du -sh -- "$BACKUPS" | cut -f1) || return 1
+  else
+    while [[ ! -e "$filesystem" ]]; do
+      filesystem=$(dirname -- "$filesystem")
+    done
+  fi
+  available=$(df -hP -- "$filesystem" | awk 'NR==2 {print $4 " of " $2 " (" $5 " used)"}') || return 1
+  [[ -n "$available" ]] || { echo "Unable to determine available backup space." >&2; return 1; }
+  printf '\nBackup directory: %s\n' "$BACKUPS"
+  printf 'Backup directories: %s\n' "$count"
+  printf 'Total backup storage used: %s\n' "$used"
+  printf 'Backup filesystem available: %s\n' "$available"
+  printf 'Automatic backup retention: %s verified backups\n' "$KEEP"
+}
+
+configuration_summary() {
+  printf '\nDeployment configuration: %s/.env\n' "$APP"
+  printf 'CLI installation: %s\n' "$CLI"
+  python3 - "$APP/.env" 'POSTER_PORT|8000|[0-9]+' \
+    'POSTER_PUBLICATION_ENABLED|0|[01]' \
+    'POSTER_BATCH_MAX_FILES|90|[0-9]+' \
+    'POSTER_BATCH_MAX_BYTES|67108864|[0-9]+' \
+    'POSTER_SECURE_COOKIE|0|[01]' \
+    'POSTER_URL_PREFIX||/[A-Za-z0-9/_-]*|^$' \
+    'POSTER_HOSTS|localhost,127.0.0.1,[::1]|[A-Za-z0-9.,:\[\] -]+' \
+    'POSTER_LOGSCAN_ORIGIN||https://[A-Za-z0-9.:-]+/?|^$' \
+    'POSTER_GITHUB_TOKEN_FILE||MASK' <<'PY'
+import os
+import re
+import sys
+from pathlib import Path
+
+settings = {}
+for specification in sys.argv[2:]:
+    key, default, pattern = specification.split("|", 2)
+    settings[key] = default, pattern
+values = {}
+path = Path(sys.argv[1])
+if path.is_file() and not path.is_symlink():
+    for line in path.read_text(encoding="utf-8-sig").splitlines():
+        match = re.match(r"^\s*(?:export\s+)?([A-Z][A-Z0-9_]*)\s*=\s*(.*?)\s*$", line)
+        if not match or match[1] not in settings:
+            continue
+        key, raw = match.groups()
+        if raw.startswith(("'", '"')):
+            quoted = re.fullmatch(r"""(['"])(.*?)\1(?:\s+#.*)?""", raw)
+            values[key] = quoted[2] if quoted else None
+        else:
+            values[key] = re.split(r"\s+#", raw, maxsplit=1)[0].strip()
+
+for key, (default, pattern) in settings.items():
+    value, source = default, "default"
+    if key in os.environ:
+        value, source = os.environ[key], "environment"
+    elif key in values:
+        value, source = values[key], ".env"
+    if pattern == "MASK":
+        value = "configured" if value else "unset"
+    elif value is None or not re.fullmatch(pattern, value, flags=re.IGNORECASE):
+        value = "<check configuration>"
+    elif not value:
+        value = "(unset)"
+    print(f"  {key}={value} [{source}]")
+PY
+}
+
+if [[ "${1:-}" == status ]]; then
+  [[ $# == 1 ]] || { echo "Usage: poster-studio status" >&2; exit 2; }
+  storage_summary
+  configuration_summary
+  exit 0
+fi
+
 [[ ! -L $LOCK && ( ! -e $LOCK || -f $LOCK ) ]] || fail 'Unsafe management lock.'
 exec 9>>"$LOCK"
 flock -n 9 || fail 'Another Poster Studio management operation is running.'
@@ -286,6 +409,8 @@ case "${1:-}" in
     read_deployment
     make_backup ""
     resume_backup_services
+    prune_backups
+    storage_summary || echo "Unable to report backup storage." >&2
     ;;
   update)
     [[ $# -le 2 ]] || fail 'Usage: poster-studio update [REVISION]'
@@ -319,6 +444,8 @@ case "${1:-}" in
     fi
     install_cli
     printf 'Poster Studio updated to %s (previous publisher state: %s).\n' "$revision" "$publisher_state"
+    prune_backups
+    storage_summary || echo "Unable to report backup storage." >&2
     ;;
   verify)
     [[ $# == 2 ]] || fail 'Usage: poster-studio verify BACKUP_DIRECTORY'

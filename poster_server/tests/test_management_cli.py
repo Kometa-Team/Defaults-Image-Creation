@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+import shutil
 import subprocess
 import sys
 
@@ -115,7 +116,7 @@ def test_help_lists_current_commands_without_touching_deployment(deployment, arg
     result, calls = run(argument)
     assert result.returncode == code
     output = result.stdout if code == 0 else result.stderr
-    assert all(f"  {command} " in output for command in ("start", "backup", "verify", "update", "install", "help"))
+    assert all(f"  {command} " in output for command in ("status", "start", "backup", "verify", "update", "install", "help"))
     assert not calls and not backups.exists()
 
 
@@ -148,6 +149,7 @@ def test_update_preserves_publisher_state_and_verifies_backup(deployment, publis
     assert build[-2:] == ["build", "posters"]
     assert "Copying Studio data to backup finished in" in result.stdout
     assert "Verifying backup checksums and SQLite finished in" in result.stdout
+    assert "Backup directories: 1" in result.stdout
     web_check = next(i for i, call in enumerate(calls) if "exec" in call)
     publisher_updates = [(i, call) for i, call in enumerate(calls) if "up" in call and call[-1] == "publisher"]
     if publisher == "absent":
@@ -229,3 +231,67 @@ def test_verify_rejects_modified_artifact(deployment):
     (backup / "data/posters/artifact.jpg").write_bytes(b"changed")
     result, _ = run("verify", str(backup))
     assert result.returncode != 0
+
+def test_status_reports_backup_storage_and_safe_settings(deployment):
+    run, backups = deployment
+    with (backups.parent / "app/.env").open("a") as document:
+        document.write('POSTER_BATCH_MAX_FILES="45" # cap\nPOSTER_BATCH_MAX_BYTES=33554432\n')
+        document.write("POSTER_GITHUB_TOKEN_FILE=/private/token\nUNRELATED_SECRET=secret-value\n")
+    before, calls = run("status")
+    assert before.returncode == 0, before.stderr
+    assert "Backup directories: 0" in before.stdout
+    assert "Backup filesystem available:" in before.stdout
+    assert "Automatic backup retention: 10" in before.stdout
+    assert "POSTER_BATCH_MAX_FILES=45 [.env]" in before.stdout
+    assert "POSTER_BATCH_MAX_BYTES=33554432 [.env]" in before.stdout
+    assert "POSTER_PUBLICATION_ENABLED=0 [.env]" in before.stdout
+    assert "POSTER_GITHUB_TOKEN_FILE=configured [.env]" in before.stdout
+    assert "/private/token" not in before.stdout and "secret-value" not in before.stdout
+    assert not backups.exists() and not calls
+
+    backups.mkdir()
+    for name in ("auto-20010101T000000Z-AbCd1234", "manual-backup"):
+        directory = backups / name
+        directory.mkdir()
+        (directory / "artifact").write_bytes(b"x" * 8192)
+    after, calls = run("status")
+    assert after.returncode == 0, after.stderr
+    assert "Backup directories: 2" in after.stdout
+    expected = subprocess.check_output(["du", "-sh", str(backups)], text=True).split()[0]
+    assert f"Total backup storage used: {expected}" in after.stdout
+    assert not calls
+
+
+def test_backup_retains_ten_verified_automatic_backups(deployment):
+    run, backups = deployment
+    result, _ = run("backup")
+    assert result.returncode == 0, result.stderr
+    [verified] = backups.glob("auto-*")
+    for day in range(1, 12):
+        shutil.copytree(verified, backups / f"auto-200101{day:02d}T000000Z-AbCd1234")
+    manual = backups / "manual-backup"
+    shutil.copytree(verified, manual)
+    incomplete = backups / "auto-20000101T000000Z-AbCd1234"
+    incomplete.mkdir()
+    corrupt = backups / "auto-20000102T000000Z-AbCd1234"
+    shutil.copytree(verified, corrupt)
+    (corrupt / "data/posters/artifact.jpg").write_bytes(b"modified")
+    result, _ = run("backup")
+    assert result.returncode == 0, result.stderr
+    assert "Removing expired verified automatic backup:" in result.stdout
+    assert "Automatic backup retention: 10 verified backups" in result.stdout
+    assert all(folder.exists() for folder in (manual, incomplete, corrupt))
+    assert len([folder for folder in backups.glob("auto-*")
+                if folder not in (incomplete, corrupt)]) == 10
+    assert "Backup directories: 13" in result.stdout
+
+
+def test_insufficient_backup_space_is_detected_before_stopping_services(deployment):
+    run, backups = deployment
+    df = backups.parent / "bin/df"
+    df.write_text("#!/bin/sh\nprintf 'Filesystem 1024-blocks Used Available Capacity Mounted on\\nfixture 100 99 1 99%% /\\n'\n")
+    df.chmod(0o755)
+    result, calls = run("backup")
+    assert result.returncode != 0
+    assert "Insufficient free space for a verified backup" in result.stderr
+    assert not any(call[:2] == ["docker", "stop"] for call in calls)
