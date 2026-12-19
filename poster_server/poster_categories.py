@@ -38,8 +38,9 @@ CRITERIA = {
         'Use the award-specific transparent PNG logo and catalog caption for the chosen layout.'
     ),
     'based': (
-        'Enter the source type and its English Based on caption. '
-        'Studio uses the catalog typography and text-only layout.'
+        'Choose a suggested source type or enter your own, including A or AN where appropriate. '
+        'Studio places the Based On heading on the first line and the source type below it in white Comfortaa. '
+        'The source type determines the filename.'
     ),
     'chart': (
         'Enter the chart name and its English caption. Use a transparent PNG of the chart provider logo. '

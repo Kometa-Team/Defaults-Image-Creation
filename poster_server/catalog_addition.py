@@ -64,6 +64,8 @@ def binding(item, logo, *, white=False):
     composer.update(logo=catalog_logo, out_name=PurePosixPath(filename).stem)
     if intent.get('background'):
         composer['base_color'] = intent['background']
+    if category == 'based' and 'based_font_size' in intent:
+        composer['font_size'] = intent['based_font_size']
     if intent.get('logo_color') is not None or intent.get('genre_frame'):
         composer['white_wash'] = False
     text = request['title'].upper() if category == 'genre' else request['caption']

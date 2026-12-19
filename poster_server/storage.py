@@ -240,7 +240,9 @@ class Store:
             caption = caption.upper()
             if caption and isinstance(selection, str) and selection.partition('.')[0] in NAME_ONLY_CATEGORIES:
                 raise Invalid('This category uses a poster name and logo.')
-        if not 1 <= len(title) <= 120 or len(caption) > 200 or any(ord(c)<32 for c in title+caption):
+        based_caption = guided and guided.get('category') == 'based' and guided.get('proposed')
+        control_check = caption.replace('\n', '', 1) if based_caption else caption
+        if not 1 <= len(title) <= 120 or len(caption) > 200 or any(ord(c)<32 for c in title+control_check):
             raise Invalid('Enter a title up to 120 characters and a caption up to 200 characters')
         selected = template(kind, selection)
         filename = upload.filename or ''

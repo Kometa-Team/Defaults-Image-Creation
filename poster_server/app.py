@@ -895,6 +895,16 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                 occupied = guided.catalog_backgrounds() | store.draft_backgrounds(previous)
                 if not color or color in occupied:
                     color = guided.nearby_background(seed, occupied | {seed})
+            based_choices = ()
+            based_input = saved.get('caption_input', '') if correcting else ''
+            if category == 'based' and proposing:
+                from .based_on import source_phrase, suggestions
+                based_choices = suggestions(store, previous)
+                if based_input:
+                    try:
+                        based_input = source_phrase(based_input)
+                    except Invalid:
+                        pass
             return render_template(
                 'category_editor.html', category=category, policy=guided.CATEGORIES[category],
                 key=key, source=source, action=action, previous=previous, title=title, path=path,
@@ -910,6 +920,7 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                 poster_name=PurePosixPath(saved['destination']).stem if proposing and correcting else '',
                 correcting=correcting and not resetting, revision=prior_item['revision'] if prior_item else None,
                 layouts=category_add.layouts(category) if proposing and not base and not previous else (),
+                based_input=based_input, based_choices=based_choices,
             )
 
         if (set(request.form) - declared or any(len(request.form.getlist(k)) != 1 for k in request.form)

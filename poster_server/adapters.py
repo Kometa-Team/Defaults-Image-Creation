@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_CATEGORIES = tuple(category for category in RETIREMENT_CATEGORIES
                            if category.lower() in poster_categories.LEGACY)
 NAME_ONLY_CATEGORIES = frozenset({'franchise', 'universe', 'studio'})
+BASED_LAYOUT_PREDECESSOR = '2f71bdd7ae1d0755f12bf3d35f04d7e3c70506ee53632d592cb7de469b16fe92'
 
 
 def people_module():
@@ -105,7 +106,7 @@ def template_matches(request, selected):
     catalog_predecessor = '17d77eb3ded7457aacb89f4cc63997e5733bbce5014c5c381c4811b706fcaeb1'
     pair_predecessor = '71c4ad735c9a0fa104c3916696b0b9703d73116aa0cbe81d5d97c85f174f8ab7'
     compatible = (old_code.get('adapters.py') in {categories_adapter, color_predecessor, naming_predecessor,
-                                                  catalog_predecessor, pair_predecessor}
+                                                  catalog_predecessor, pair_predecessor, BASED_LAYOUT_PREDECESSOR}
                   or (old_code.get('adapters.py') in legacy_adapters and not guided)
                   or (old_code.get('adapters.py') == previous_adapter and not guided.get('genre_frame'))
                   or (old_code.get('adapters.py') == '279e8c820fe885ab7368da3a66cf55260a77cb5bd998f82f209aad55f64d9bf8'
@@ -190,6 +191,8 @@ def render_artwork(request, source, directory):
         if guided:
             if guided['background']:
                 options['base_color'] = guided['background']
+            if data['category'] == 'Based' and guided.get('proposed') and 'based_font_size' in guided:
+                options['font_size'] = guided['based_font_size']
             if guided['proposed'] and data['category'] == 'Genre':
                 options['text'] = request['title'].upper()
         options = effective_parameters(options)

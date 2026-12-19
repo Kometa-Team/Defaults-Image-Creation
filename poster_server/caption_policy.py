@@ -124,6 +124,11 @@ def validate_caption(request):
     if intent.get('action') == 'delete':
         return
     caption = request['caption']
+    if intent.get('catalog_editor') and intent.get('proposed') and intent.get('category') == 'based':
+        from .based_on import validate
+
+        validate(request)
+        return
     if intent.get('proposed') and intent.get('category') == 'genre':
         caption = request['title'].upper()
     if not caption:

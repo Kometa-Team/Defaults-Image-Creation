@@ -13,7 +13,7 @@ from create_defaults.bulk.definitions import Definition
 from create_defaults.regular_files import regular
 
 from . import guided, poster_categories
-from .adapters import ROOT, template
+from .adapters import BASED_LAYOUT_PREDECESSOR, ROOT, template
 from .publication_plan import MAX_BYTES, MAX_FILES
 from .replacement import current_artwork
 from .storage import Invalid
@@ -259,6 +259,16 @@ def editor(store, category, key, previous, prior_item):
     return (jsonify(location=location), 201) if request.accept_mimetypes.best == 'application/json' else redirect(location)
 
 
+def matches_calendar_template(selected, row):
+    expected = {row['template_hash'], row.get('after_template_hash')}
+    if fingerprint(selected) in expected:
+        return True
+    # The Based On font fit only changes that category's adapter path.
+    previous = deepcopy(selected)
+    previous['application']['adapters.py'] = BASED_LAYOUT_PREDECESSOR
+    return fingerprint(previous) in expected
+
+
 def render(request_, source, folder, *, full=False):
     """Render every base first, then regenerate Best Of from those exact pixels."""
     from create_defaults.create_poster import PosterOptions, create_poster
@@ -279,7 +289,7 @@ def render(request_, source, folder, *, full=False):
         (working/'era').mkdir()
         for row in preview_rows(group, full=full):
             selected = template('default', row['key'])
-            if fingerprint(selected) not in {row['template_hash'], row.get('after_template_hash')}:
+            if not matches_calendar_template(selected, row):
                 raise ValueError('A calendar template changed')
             definition = selected['definition']
             options = dict(definition['composer'])
@@ -320,7 +330,7 @@ def verify(request_, report, folder, *, full=False):
     if len(evidence) != len(rows):
         raise ValueError('Incomplete calendar preview')
     for row in group['targets']:
-        if fingerprint(template('default', row['key'])) not in {row['template_hash'], row.get('after_template_hash')}:
+        if not matches_calendar_template(template('default', row['key']), row):
             raise ValueError('A calendar template changed')
         if row['parent'] is None and sha256(confined(ROOT/'create_defaults', row['settings']['font'], must_exist=True)) != row['font_sha256']:
             raise ValueError('The selected font changed')

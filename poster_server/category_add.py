@@ -14,12 +14,12 @@ IDENTITY_FIELDS = {
     'audiolanguage': 'Language code', 'subtitlelanguage': 'Language code',
     'awards': 'Award year or variant', 'contentrating': 'Rating code',
     'resolution': 'Resolution code', 'videoformat': 'Video format code',
-    'based': 'Source type', 'chart': 'Chart name', 'network': 'Provider name',
+    'chart': 'Chart name', 'network': 'Provider name',
     'streaming': 'Provider name',
 }
 CAPTION_FIELDS = {
     'audiolanguage': 'English language name', 'subtitlelanguage': 'English language name',
-    'awards': 'English caption', 'based': 'English caption', 'chart': 'English caption',
+    'awards': 'English caption', 'based': 'Based on', 'chart': 'English caption',
     'country': 'English country name', 'separators': 'English caption',
 }
 CAPTION_FILENAMES = frozenset({'country', 'separators'})
@@ -86,6 +86,10 @@ def caption_for(category, key, entered, fallback=''):
     from create_defaults.bulk.translations import Translations
 
     definition = poster_categories.catalog(category)[0][key]
+    if category == 'based':
+        from .based_on import checked_caption
+
+        return checked_caption(entered, definition)
     field = caption_field_for(category, definition)
     if not field:
         return '', {}
@@ -116,6 +120,13 @@ def caption_for(category, key, entered, fallback=''):
 
 
 def destination(category, template_path, name, caption, upload):
+    if category == 'based':
+        from .based_on import destination as based_destination
+
+        path = based_destination(caption)
+        if name and collision_key(guided.named_poster_path(category, name, None)) != collision_key(path):
+            raise Invalid('The Based On source type determines the filename.')
+        return PurePosixPath(path).stem, path
     directory = PurePosixPath(template_path).parent.as_posix()
     stem = unicodedata.normalize('NFC', name.strip()) or guided.logo_filename_stem(upload, 120)
     if category in CAPTION_FILENAMES:
