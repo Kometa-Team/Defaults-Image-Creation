@@ -141,8 +141,7 @@ main figcaption { margin-top: 8px; text-align: center; overflow-wrap: anywhere; 
 }
 @keyframes preview-spin { to { transform: rotate(360deg); } }
 .preview-spinner[hidden] { display: none; }
-[data-category-loading] .preview-spinner, [data-gallery-page] .preview-spinner,
-.poster-search button .preview-spinner, [data-form-progress] button .preview-spinner { margin: 0 0 0 0.5em; }
+a[aria-busy='true'] > .preview-spinner, button[aria-busy='true'] > .preview-spinner { margin: 0 0 0 0.5em; }
 /* The loading ring stays visible and animated while Studio requests run. */
 .catalog-logo { margin: 0; color: var(--muted); font-size: .85rem; }
 .catalog-logo img { width: auto; max-width: 100%; height: auto; max-height: 96px; margin: 0 auto; }

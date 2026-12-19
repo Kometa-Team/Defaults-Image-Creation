@@ -158,7 +158,11 @@ def test_authenticated_exact_revision_decisions_and_restart(review_case,action):
     reviewer = login(app,'reviewer')
     assert b'Maintainer decision' in reviewer.get('/submissions/'+identity).data
     if action != 'approved':
-        assert decision(reviewer,identity,item,action).status_code == 409
+        blank = decision(reviewer,identity,item,action)
+        assert blank.status_code == 409
+        assert b'Maintainer decision' in blank.data and b'A reason is required' in blank.data
+        assert b'Unable to complete this request' not in blank.data
+        assert store.item(identity)['status'] == 'ready_for_review'
     assert decision(reviewer,identity,item,action,'Reviewed exact staged image').status_code == 302
     restarted = create_app(store.root)
     assert restarted.extensions['poster_store'].inspect(identity)['status'] == action

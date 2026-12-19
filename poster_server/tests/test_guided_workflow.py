@@ -93,7 +93,7 @@ class Studio:
 
     def decision(self, path, *, page=None):
         if page is None:
-            page = self.reviewer.get(path+'/destination',base_url=ORIGIN)
+            page = self.reviewer.get(path,base_url=ORIGIN)
         data = {key:field(page,key) for key in ('csrf','revision','binding','target')}
         return self.reviewer.post(path+'/decide',base_url=ORIGIN,data=dict(data,decision='approved'))
 
@@ -143,6 +143,20 @@ def studio(tmp_path,monkeypatch):
     ))
     app = create_app(tmp_path/'studio',url_prefix='/posters',secure_cookie=True,logscan_origin='https://logscan.example')
     return Studio(app,remote)
+
+
+def test_detail_approval_rechecks_destination_after_review(studio):
+    key = next(key for key, (_, path) in guided.catalog_targets('genre').items() if path == ACTION)
+    saved = studio.create('add', 'genre', key, source=logo())
+    assert saved.status_code == 302, saved.text
+    identity = studio.submit(saved.location, render=True)
+    combined = studio.reviewer.get(saved.location, base_url=ORIGIN)
+    assert b'>Approve</button>' in combined.data
+    studio.remote.put(ACTION, image_bytes('JPEG', 'green'))
+    refused = studio.decision(saved.location, page=combined)
+    assert refused.status_code == 409
+    assert b'canonical destination changed' in refused.data
+    assert studio.store.item(identity)['status'] == 'ready_for_review'
 
 
 @pytest.mark.parametrize(('action','category','path'),[('add','genre',ACTION),('replace','playlist',PLAYLIST)])
@@ -196,7 +210,19 @@ def test_guided_render_draft_restart_and_merge(studio,action,category,path,own_s
     assert rejected.status_code == 409
     assert b'Choose exactly one review decision' in rejected.data
     assert studio.store.inspect(identity)['status'] == 'ready_for_review'
-    assert studio.decision(response.location,page=review).status_code == 302
+    combined = studio.reviewer.get(response.location, base_url=ORIGIN)
+    assert b'>Approve</button>' in combined.data and b'Review destination' not in combined.data
+    assert b'Artwork files' in combined.data
+    for negative_decision in ('changes_requested', 'rejected'):
+        blank = studio.reviewer.post(response.location + '/decide', base_url=ORIGIN, data={
+            **{key: field(combined, key) for key in ('csrf', 'revision', 'binding')},
+            'decision': negative_decision, 'reason': '   ',
+        })
+        assert blank.status_code == 409
+        assert b'A reason is required for Request changes or Reject.' in blank.data
+        assert b'Maintainer decision' in blank.data and b'Unable to complete this request' not in blank.data
+        assert studio.store.item(identity)['status'] == 'ready_for_review'
+    assert studio.decision(response.location,page=combined).status_code == 302
     item = studio.store.inspect(identity)
     assert (studio.store.history(identity)[-1]['actor'] == item['owner']) == own_submission
     with patch.dict('os.environ', {'POSTER_BATCH_MAX_FILES': '3'}):
@@ -1931,7 +1957,8 @@ def test_maintainer_approves_own_deletion_and_plans_publication(studio):
     assert b'Catalog retirement included' in detail.data
     approval = studio.reviewer.get(url + '/destination', base_url=ORIGIN)
     assert b'Approve catalog retirement and artwork deletion' in approval.data
-    assert studio.decision(url, page=approval).status_code == 302
+    assert b'>Approve</button>' in detail.data
+    assert studio.decision(url, page=detail).status_code == 302
     assert studio.store.history(identity)[-1]['actor'] == item['owner']
     plan = studio.plan(identity)
     assert b'1 planned GitHub pull requests' in plan.data and b'1 additional DIC' in plan.data

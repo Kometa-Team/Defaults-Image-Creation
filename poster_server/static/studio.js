@@ -1,6 +1,47 @@
 let loadingStudioPage = false;
 let studioPage = new AbortController();
 
+function showBusy(control) {
+    if (!control) return () => {};
+    let spinner = control.querySelector('.preview-spinner');
+    const created = !spinner;
+    if (created) {
+        spinner = document.createElement('span');
+        spinner.className = 'preview-spinner';
+        spinner.setAttribute('aria-hidden', 'true');
+        control.append(spinner);
+    }
+    const disabled = control instanceof HTMLButtonElement ? control.disabled : null;
+    const previousBusy = control.getAttribute('aria-busy');
+    control.setAttribute('aria-busy', 'true');
+    if (disabled !== null) control.disabled = true;
+    spinner.hidden = false;
+    return () => {
+        if (created) spinner.remove();
+        else spinner.hidden = true;
+        if (disabled !== null) control.disabled = disabled;
+        if (previousBusy === null) control.removeAttribute('aria-busy');
+        else control.setAttribute('aria-busy', previousBusy);
+    };
+}
+
+function ordinaryClick(event) {
+    return event.button === 0 && !event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey;
+}
+
+function actionStatus(container, message) {
+    let status = container.querySelector('[data-form-progress-status], [data-studio-request-status]');
+    if (!status) {
+        status = document.createElement('p');
+        status.className = 'small muted studio-action-status';
+        status.setAttribute('role', 'status');
+        status.dataset.studioRequestStatus = '';
+        container.append(status);
+    }
+    status.textContent = message;
+}
+
+
 // Fetch while the current page stays active so Safari can keep animating.
 async function loadStudioPage(url, options = {}, {formResponse = false} = {}) {
     loadingStudioPage = true;
@@ -11,7 +52,7 @@ async function loadStudioPage(url, options = {}, {formResponse = false} = {}) {
         if (target.origin !== window.location.origin) throw new Error('Unexpected Studio destination');
         const next = new DOMParser().parseFromString(await response.text(), 'text/html');
         const main = next.querySelector('main[data-studio-page]');
-        if (!main && formResponse && response.redirected) {
+        if (!main && response.redirected) {
             window.location.assign(target.href);
             return;
         }
@@ -19,7 +60,8 @@ async function loadStudioPage(url, options = {}, {formResponse = false} = {}) {
         // Replies from POST-only endpoints need a reloadable gallery or queue URL.
         const pageUrl = formResponse && !response.redirected ? window.location.href : target.href;
         const pushHistory = pageUrl !== window.location.href || (formResponse && response.ok);
-        const scrollToTop = pushHistory || formResponse;
+        const invalidReason = main.querySelector('[data-review-decision] textarea[aria-invalid="true"]');
+        const scrollToTop = pushHistory || (formResponse && !invalidReason);
         const header = document.querySelector('body > header');
         const nextHeader = next.querySelector('body > header');
         if (header && nextHeader && !header.isEqualNode(nextHeader)) header.replaceWith(nextHeader);
@@ -31,7 +73,8 @@ async function loadStudioPage(url, options = {}, {formResponse = false} = {}) {
         initializeStudioPage();
         if (scrollToTop) window.scrollTo(0, 0);
         const heading = main.querySelector('h1');
-        if (heading) {
+        if (invalidReason) invalidReason.focus();
+        else if (heading) {
             heading.tabIndex = -1;
             heading.focus({preventScroll: true});
         }
@@ -146,20 +189,22 @@ function initializeStudioPage() {
         const retry = figure.querySelector('[data-preview-retry]');
         const status = retry.querySelector('[role="status"]');
         const button = retry.querySelector('button');
+        let stopRetry = () => {};
         function unavailable() {
             link.hidden = true;
             retry.hidden = false;
             status.textContent = 'Preview unavailable.';
-            button.disabled = false;
+            stopRetry();
         }
         image.addEventListener('error', unavailable);
         image.addEventListener('load', () => {
             link.hidden = false;
             retry.hidden = true;
+            stopRetry();
         });
         if (image.complete && !image.naturalWidth) unavailable();
         button.addEventListener('click', () => {
-            button.disabled = true;
+            stopRetry = showBusy(button);
             status.textContent = 'Retrying preview…';
             const url = new URL(link.href);
             url.searchParams.set('retry', String(Date.now()));
@@ -210,28 +255,6 @@ function initializeStudioPage() {
         });
         input.addEventListener('compositionend', uppercaseCaption);
     }
-    for (const link of document.querySelectorAll('[data-category-loading], [data-gallery-page]')) {
-        const status = document.querySelector(
-            link.hasAttribute('data-category-loading') ? '[data-category-status]' : '[data-gallery-status]',
-        );
-        link.addEventListener('click', async event => {
-            if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-            event.preventDefault();
-            if (loadingStudioPage) return;
-            const spinner = link.querySelector('.preview-spinner');
-            spinner.hidden = false;
-            link.setAttribute('aria-busy', 'true');
-            status.textContent = 'Loading posters…';
-            try {
-                await loadStudioPage(link.href);
-            } catch {
-                spinner.hidden = true;
-                link.removeAttribute('aria-busy');
-                status.textContent = 'Could not load posters. Try again.';
-            }
-        });
-    }
-
     for (const image of document.querySelectorAll('[data-gallery-thumbnail]')) {
         function showUnavailable() {
             image.hidden = true;
@@ -244,7 +267,6 @@ function initializeStudioPage() {
     for (const form of document.querySelectorAll('[data-poster-search]')) {
         const status = document.querySelector('[data-gallery-status]');
         const button = form.querySelector('button');
-        const spinner = button.querySelector('.preview-spinner');
         const pageSize = form.elements.per_page;
         pageSize.addEventListener('change', () => form.requestSubmit(button));
         form.addEventListener('submit', async event => {
@@ -252,16 +274,14 @@ function initializeStudioPage() {
             if (loadingStudioPage) return;
             const url = new URL(form.getAttribute('action') || window.location.href, window.location.href);
             url.search = new URLSearchParams(new FormData(form)).toString();
-            button.disabled = true;
+            const stopBusy = showBusy(button);
             pageSize.disabled = true;
-            spinner.hidden = false;
             status.textContent = 'Loading posters…';
             try {
                 await loadStudioPage(url.href);
             } catch {
-                button.disabled = false;
+                stopBusy();
                 pageSize.disabled = false;
-                spinner.hidden = true;
                 status.textContent = 'Could not load posters. Try again.';
             }
         });
@@ -382,29 +402,22 @@ function initializeStudioPage() {
         update();
     }
 
-    for (const form of document.querySelectorAll('[data-form-progress]')) {
-        const status = form.querySelector('[data-form-progress-status]');
-        form.addEventListener('submit', async event => {
-            if (event.defaultPrevented) return;
-            const button = event.submitter;
-            if (!button) return;
-            event.preventDefault();
-            if (loadingStudioPage) return;
-
-            const body = new URLSearchParams(new FormData(form, button));
-            const spinner = document.createElement('span');
-            spinner.className = 'preview-spinner';
-            spinner.setAttribute('aria-hidden', 'true');
-            button.append(spinner);
-            button.disabled = true;
-            status.textContent = form.dataset.formProgress;
-            try {
-                await loadStudioPage(form.action, {method: 'POST', body}, {formResponse: true});
-            } catch {
-                status.textContent = 'Studio could not confirm the request. Check Submissions before retrying.';
-            } finally {
-                button.disabled = false;
-                spinner.remove();
+    for (const form of document.querySelectorAll('[data-review-decision]')) {
+        const reason = form.elements.reason;
+        if (!reason) continue;
+        const error = form.querySelector('[data-review-error]');
+        reason.addEventListener('input', () => {
+            error.hidden = true;
+            reason.removeAttribute('aria-invalid');
+        });
+        form.addEventListener('submit', event => {
+            const decision = event.submitter?.value;
+            if (['changes_requested', 'rejected'].includes(decision) && !reason.value.trim()) {
+                event.preventDefault();
+                error.textContent = 'A reason is required for Request changes or Reject.';
+                error.hidden = false;
+                reason.setAttribute('aria-invalid', 'true');
+                reason.focus();
             }
         });
     }
@@ -473,22 +486,23 @@ function initializeStudioPage() {
             }
         }
 
-        function busy(control, message, event) {
-            if (form.hasAttribute('aria-busy')) {
-                event.preventDefault();
-                return;
-            }
+        let stopBusy = () => {};
+        function busy(control, message) {
             form.setAttribute('aria-busy', 'true');
-            control.querySelector('.preview-spinner').hidden = false;
+            const saveWasDisabled = save.disabled;
+            const restore = showBusy(control);
             save.disabled = true;
+            stopBusy = () => {
+                restore();
+                save.disabled = saveWasDisabled;
+            };
             status.textContent = message;
         }
 
         function clearBusy() {
             form.removeAttribute('aria-busy');
-            save.querySelector('.preview-spinner').hidden = true;
-            if (reset) reset.querySelector('.preview-spinner').hidden = true;
-            save.disabled = false;
+            stopBusy();
+            stopBusy = () => {};
             status.textContent = '';
         }
 
@@ -507,11 +521,12 @@ function initializeStudioPage() {
         action?.addEventListener('change', updateFilename);
         form.addEventListener('submit', async event => {
             event.preventDefault();
-            if (form.hasAttribute('aria-busy')) return;
+            if (loadingStudioPage || form.hasAttribute('aria-busy')) return;
             const body = new FormData(form);
             error.hidden = true;
             error.textContent = '';
-            busy(save, 'Saving draft…', event);
+            busy(save, 'Saving draft…');
+            loadingStudioPage = true;
             try {
                 const response = await fetch(form.action, {
                     method: 'POST', headers: {Accept: 'application/json'}, body, redirect: 'error',
@@ -539,6 +554,7 @@ function initializeStudioPage() {
             } catch {
                 error.textContent = 'Studio could not confirm the save. Check Submissions in another tab before retrying.';
             }
+            loadingStudioPage = false;
             clearBusy();
             error.hidden = false;
         });
@@ -546,7 +562,7 @@ function initializeStudioPage() {
             if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
             event.preventDefault();
             if (loadingStudioPage || form.hasAttribute('aria-busy')) return;
-            busy(reset, 'Restoring original settings…', event);
+            busy(reset, 'Restoring original settings…');
             try {
                 await loadStudioPage(reset.href);
             } catch {
@@ -562,5 +578,61 @@ function initializeStudioPage() {
         updateFilename();
     }
 }
+
+document.addEventListener('click', async event => {
+    if (event.defaultPrevented || !ordinaryClick(event)) return;
+    const link = event.target.closest('main[data-studio-page] a[href], .studio-header a[href]');
+    if (!link || link.hasAttribute('download') || link.hasAttribute('data-source-dialog')
+            || (link.target && link.target !== '_self')) return;
+    const url = new URL(link.href);
+    if (url.origin !== window.location.origin || (url.hash && url.pathname === location.pathname
+            && url.search === location.search)) return;
+    event.preventDefault();
+    if (loadingStudioPage) return;
+    const stopBusy = showBusy(link);
+    const galleryStatus = link.hasAttribute('data-category-loading') ? '[data-category-status]'
+        : link.hasAttribute('data-gallery-page') ? '[data-gallery-status]' : null;
+    const status = galleryStatus && document.querySelector(galleryStatus);
+    if (status) status.textContent = 'Loading posters…';
+    try {
+        await loadStudioPage(url.href);
+    } catch {
+        const message = 'Could not load the page. Try again.';
+        if (status) status.textContent = message;
+        else actionStatus(link.parentElement, message);
+    } finally {
+        stopBusy();
+    }
+});
+
+document.addEventListener('submit', async event => {
+    const form = event.target;
+    if (event.defaultPrevented || !form.closest('main[data-studio-page], .studio-header')
+            || form.method.toLowerCase() === 'dialog') return;
+    const button = event.submitter;
+    const url = new URL(button?.hasAttribute('formaction') ? button.formAction : form.action);
+    if (url.origin !== window.location.origin) return;
+    event.preventDefault();
+    if (loadingStudioPage) return;
+    const body = button ? new FormData(form, button) : new FormData(form);
+    const method = (button?.hasAttribute('formmethod') ? button.formMethod : form.method).toUpperCase();
+    const control = button || form.querySelector('button:not([type="button"]):not([disabled])');
+    const stopBusy = showBusy(control);
+    actionStatus(form, form.dataset.formProgress || 'Working…');
+    try {
+        if (method === 'GET') {
+            url.search = new URLSearchParams(body).toString();
+            await loadStudioPage(url.href);
+        } else {
+            const data = form.enctype === 'multipart/form-data' ? body : new URLSearchParams(body);
+            await loadStudioPage(url.href, {method, body: data}, {formResponse: true});
+        }
+    } catch {
+        actionStatus(form, method === 'GET' ? 'Could not load the page. Try again.'
+            : 'Studio could not confirm the request. Check Submissions before retrying.');
+    } finally {
+        stopBusy();
+    }
+});
 
 initializeStudioPage();

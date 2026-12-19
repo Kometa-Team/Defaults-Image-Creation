@@ -62,15 +62,7 @@
     {% include '_companion_artwork.html' %}
   {% endwith %}
 {% endif %}
- {% if settings.color_exception %}
-<p class="notice"><strong>Logo color exception.</strong> Approval accepts the original logo colors for this poster. This category normally uses white logos.</p>
-{% endif %}
-<form method="post" action="{{ url_for('decide',identity=item.id) }}" data-form-progress="Saving approval…">
-  <input type="hidden" name="csrf" value="{{ session.csrf }}">
-  <input type="hidden" name="revision" value="{{ item.revision }}">
-  <input type="hidden" name="binding" value="{{ item.binding }}">
-  <input type="hidden" name="target" value="{{ target }}">
-  <button name="decision" value="approved">Approve {{ 'catalog retirement and artwork deletion' if catalog else ('deletion' if intent.action == 'delete' else ('rename' if intent.rename else ('artwork changes' if previous else 'addition'))) }}</button>
-  <p class="small muted studio-action-status" role="status" data-form-progress-status></p>
-</form>
+{% with approve_label='Approve catalog retirement and artwork deletion' if catalog else ('Approve deletion' if intent.action == 'delete' else ('Approve rename' if intent.rename else ('Approve artwork changes' if previous else 'Approve addition'))) %}
+{% include '_review_decision.html' %}
+{% endwith %}
 {% endblock %}

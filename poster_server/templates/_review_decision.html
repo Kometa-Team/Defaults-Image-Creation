@@ -1,0 +1,26 @@
+<h2 id="maintainer-decision">Maintainer decision</h2>
+<p>Review this exact revision. Publication requires a separate confirmation.</p>
+{% if settings.color_exception %}
+<p class="notice"><strong>Logo color exception.</strong> Approval accepts the original logo colors for this poster. This category normally uses white logos.</p>
+{% endif %}
+<form action="{{ url_for('decide', identity=item.id) }}" method="post" data-review-decision data-form-progress="Saving decision…">
+  <input type="hidden" name="csrf" value="{{ session.csrf }}">
+  <input type="hidden" name="revision" value="{{ item.revision }}">
+  <input type="hidden" name="binding" value="{{ item.binding }}">
+  {% if target %}<input type="hidden" name="target" value="{{ target }}">{% endif %}
+  {% if item.status == 'ready_for_review' %}
+  <label>Review explanation
+    <textarea name="reason" maxlength="1000" rows="3" aria-describedby="review-reason-error"{% if review_error %} aria-invalid="true"{% endif %}></textarea>
+    <small>Required for Request changes or Reject.</small>
+  </label>
+  <p id="review-reason-error" class="notice" role="alert" data-review-error{% if not review_error %} hidden{% endif %}>{{ review_error or '' }}</p>
+  {% endif %}
+  <div class="actions">
+    <button name="decision" value="approved"{% if config.POSTER_LOGSCAN_SIGN_IN and not target %} disabled{% endif %}>{{ approve_label|default('Approve') }}</button>
+    {% if item.status == 'ready_for_review' %}
+    <button class="quiet" name="decision" value="changes_requested">Request changes</button>
+    <button class="danger" name="decision" value="rejected">Reject</button>
+    {% endif %}
+  </div>
+  <p class="small muted studio-action-status" role="status" data-form-progress-status></p>
+</form>

@@ -1545,7 +1545,10 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
     @app.get('/submissions/<identity>')
     def detail(identity):
         number = request.args.get('revision',type=int)
-        item = accessible(identity,number)
+        return render_detail(accessible(identity, number))
+
+    def render_detail(item, *, review_error=None):
+        identity = item['id']
         from .guided import DEFINITION_REQUIRED, deletion_blocker
         intent = item['request'].get('guided', {})
         receipt = store.publication_receipt(identity,item['revision'])
@@ -1553,7 +1556,23 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         retirement = (deletion_blocker(intent['destination']) if reviewing and intent.get('action') == 'delete'
                       and (not receipt or receipt['state'] != 'published') else None)
         from .catalog_retirement import plan as catalog_plan
-        catalog = catalog_plan(intent['destination']) if retirement else None
+        catalog = (catalog_plan(intent['destination']) if reviewing and intent.get('action') == 'delete'
+                   and (not receipt or receipt['state'] != 'published') else None)
+        can_review = reviewing and (item['status'] == 'ready_for_review' or
+                                    (item['status'] == 'approved' and catalog and not receipt))
+        target = canonical_previous = None
+        if authority and can_review:
+            if 'previous' in intent:
+                # The detail page shows this immutable preimage. Approval checks
+                # the live destination and all related assets before recording it.
+                target = review_target(item, intent['previous'], catalog)
+            else:
+                from .publication_plan import destination_for
+                try:
+                    canonical_previous = target_for_review(item, destination_for(item))
+                    target = review_target(item, canonical_previous, catalog)
+                except Invalid as error:
+                    review_error = str(error)
         dependency = DEFINITION_REQUIRED if intent.get('proposed') and intent.get('action') != 'add' else None
         issue = caption_issue(item['request']) if not receipt or receipt['state'] != 'published' else None
         from .artwork import companion_rows, poster_change
@@ -1570,11 +1589,12 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                                if white and WHITE in item['report'] and item['status'] != 'stale' else None,
                                white_background=artwork_settings(white)['background'] if white else None,item=item,history=store.history(identity), intent=intent,
                                settings=artwork_settings(item['request']),
-                               original_background=catalog_background(published_source(intent).get('path')),
+                               original_background=catalog_background((canonical_previous or published_source(intent)).get('path')),
                                auto_preview=item['status'] == 'draft' and item['owner'] == g.user['id'],
                                companions=companions, poster_change=poster_change(item),
                                dependency=dependency, reviewing=reviewing, retirement=retirement, catalog=catalog,
                                receipt=receipt, translation_issue=issue, weblate=WEBLATE,
+                               target=target, canonical_previous=canonical_previous, review_error=review_error, can_review=can_review,
                                action_label=ACTION_LABELS[submission_action(item['request'])],
                                category_label=submission_category_label(item['request']))
 
@@ -1618,6 +1638,11 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             process(store,identity,expected_revision=revision)
         return redirect(url_for('detail',identity=identity))
 
+    def review_target(item, previous, catalog):
+        signer = URLSafeTimedSerializer(store.secret, salt='poster-studio-destination')
+        return signer.dumps(dict(id=item['id'], revision=item['revision'], binding=item['binding'],
+                                 previous=previous, catalog=catalog))
+
     def reviewed_destination(item, token):
         signer = URLSafeTimedSerializer(store.secret, salt='poster-studio-destination')
         try:
@@ -1643,9 +1668,7 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         if not eligible:
             raise Invalid('A Maintainer must review a submitted revision')
         previous = target_for_review(item,path)
-        signer = URLSafeTimedSerializer(store.secret, salt='poster-studio-destination')
-        target = signer.dumps(dict(id=identity,revision=item['revision'],binding=item['binding'],
-                                   previous=previous,catalog=catalog))
+        target = review_target(item, previous, catalog)
         from .guided import DEFINITION_REQUIRED, deletion_blocker
         dependency = DEFINITION_REQUIRED if intent.get('proposed') and intent.get('action') != 'add' else None
         retirement = deletion_blocker(path) if intent.get('action') == 'delete' else None
@@ -1735,6 +1758,12 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         if len(decisions) != 1:
             raise Invalid('Choose exactly one review decision')
         decision, = decisions
+        reason = request.form.get('reason', '')
+        if (decision in {'changes_requested', 'rejected'} and not reason.strip()
+                and g.user['role'] == 'maintainer' and item['status'] == 'ready_for_review'
+                and revision == item['revision']
+                and request.form.get('binding', '') == item['binding']):
+            return render_detail(item, review_error='A reason is required for Request changes or Reject.'), 409
         replacement = catalog = None
         if authority and decision == 'approved':
             if g.user['role'] != 'maintainer':
@@ -1753,7 +1782,7 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             if (replacement is None and observed is not None) or (replacement and not same_image(replacement,observed)):
                 raise Invalid('The canonical destination changed. Review it again.')
         store.decide(identity,g.user,decision,revision,request.form.get('binding',''),
-                     request.form.get('reason',''),replacement=replacement,retirement=catalog)
+                     reason,replacement=replacement,retirement=catalog)
         return redirect(url_for('detail',identity=identity))
 
     @app.get('/submissions/<identity>/<int:revision>/<asset>')
