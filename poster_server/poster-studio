@@ -18,6 +18,7 @@ Usage: poster-studio COMMAND
 
   status                Show backup count, storage and deployment settings
   start                 Start the existing Studio web container and check HTTP
+  cleanup               Apply backup retention without restarting services
   backup                Save and verify a backup of Studio's data
   verify DIRECTORY      Verify a saved backup
   update [REVISION]     Update from DIC main or a full commit SHA on main
@@ -28,7 +29,7 @@ USAGE
 
 case "${1:-}" in
   help|-h|--help) usage; exit 0 ;;
-  status|start|backup|verify|update|install) ;;
+  status|start|cleanup|backup|verify|update|install) ;;
   *) usage >&2; exit 1 ;;
 esac
 
@@ -82,10 +83,15 @@ read_deployment() {
   publisher_id=$container publisher_state=$state
 }
 
+backup_pending=""
+retention_pending=0
 studio_stopped=0
 publisher_stopped=0
 publisher_cutover=0
 recover_services() {
+  if [[ -n "$backup_pending" && -d "$backup_pending" ]]; then
+    discard_backup_directory "$backup_pending" 'Removing failed backup attempt' || echo 'Could not clean up the failed backup attempt.' >&2
+  fi
   if (( publisher_cutover )); then
     echo 'Update stopped during replacement. Check the publisher separately after verifying Studio.' >&2
   fi
@@ -103,6 +109,9 @@ recover_services() {
     else
       echo 'The publisher remains stopped until Studio is healthy.' >&2
     fi
+  fi
+  if (( retention_pending )); then
+    prune_backups || echo 'Backup retention could not be completed. Run poster-studio cleanup.' >&2
   fi
 }
 trap recover_services EXIT
@@ -173,6 +182,8 @@ make_backup() {
   [[ ! -L $BACKUPS ]] || fail 'Unsafe backup directory.'
   mkdir -p -m 700 -- "$BACKUPS"
   chmod 700 "$BACKUPS"
+  # Reserve one slot before creating a new backup.
+  prune_backups "$((KEEP - 1))"
   data_kb=$(du -sk --apparent-size -- "$mountpoint" | awk '{print $1}')
   entry_count=$(find "$mountpoint" -printf '.' | wc -c)
   free_kb=$(df -Pk -- "$BACKUPS" | awk 'NR==2 {print $4}')
@@ -183,6 +194,7 @@ make_backup() {
     fail "Insufficient free space for a verified backup. Available: $free_kb KB; required: $required_kb KB."
   fi
   staged=$(mktemp -d "$BACKUPS/.pending-XXXXXXXX")
+  backup_pending=$staged
   stamp=$(date -u +%Y%m%dT%H%M%SZ)
   destination="$BACKUPS/auto-$stamp-${staged##*-}"
   cp -- "$APP/.env" "$staged/.env"
@@ -208,30 +220,67 @@ make_backup() {
   timed 'Writing backup checksums' write_checksums "$staged"
   timed 'Verifying backup checksums and SQLite' verify_backup "$staged"
   mv -T -- "$staged" "$destination"
+  backup_pending=""
+  retention_pending=1
   printf 'Backup saved: %s\n' "$destination"
 }
 
+automatic_backup_name() {
+  [[ "$1" =~ ^auto-[0-9]{8}T[0-9]{6}Z-[a-zA-Z0-9]{8}$ || "$1" =~ ^\.pending-[a-zA-Z0-9]{8}$ ]]
+}
+
+discard_backup_directory() {
+  local path="$1" name=${1#"$BACKUPS/"} reason="$2"
+  [[ "$path" == "$BACKUPS/$name" && ! -L "$BACKUPS" && -d "$path" && ! -L "$path" ]] || return 1
+  [[ -n "$name" && "$name" != */* && "$name" != . && "$name" != .. ]] || return 1
+  if mountpoint -q -- "$path"; then
+    echo "Backup directory is a mount point: $path" >&2
+    return 1
+  fi
+  printf '%s: %s\n' "$reason" "$path"
+  rm -rf --one-file-system -- "$path"
+}
+
+backup_is_verified() {
+  local path="$1"
+  [[ -d "$path" && ! -L "$path" && -f "$path/SHA256SUMS" && ! -L "$path/SHA256SUMS" &&
+     -f "$path/revision.txt" && -f "$path/services.txt" && -f "$path/data/posters/submissions.sqlite" ]] || return 1
+  [[ -z $(find "$path" ! -type f ! -type d -print -quit) ]] || return 1
+  (cd "$path" && cmp -s SHA256SUMS <(backup_checksums)) >/dev/null 2>&1
+}
+
 prune_backups() {
-  local name path count=0
-  local candidates=()
-  [[ -d "$BACKUPS" && ! -L "$BACKUPS" ]] || return 1
-  while IFS= read -r name; do
-    [[ "$name" =~ ^auto-[0-9]{8}T[0-9]{6}Z-[a-zA-Z0-9]{8}$ ]] || continue
-    candidates+=("$name")
-  done < <(find "$BACKUPS" -mindepth 1 -maxdepth 1 -type d -name 'auto-*' -printf '%f\n' | LC_ALL=C sort -r)
-  (( ${#candidates[@]} > KEEP )) || return 0
-  for name in "${candidates[@]}"; do
-    path="$BACKUPS/$name"
-    [[ -d "$path" && ! -L "$path" && -f "$path/SHA256SUMS" && ! -L "$path/SHA256SUMS" &&
-       -f "$path/revision.txt" && -f "$path/services.txt" && -f "$path/data/posters/submissions.sqlite" ]] || continue
-    # The completed directory is published only after checksum and SQLite verification.
-    # Recheck the saved checksums before counting or expiring any candidate.
-    [[ -z $(find "$path" ! -type f ! -type d -print -quit) ]] || continue
-    (cd "$path" && cmp -s SHA256SUMS <(backup_checksums)) >/dev/null 2>&1 || continue
-    count=$((count + 1))
-    if (( count > KEEP )); then
-      printf 'Removing expired verified automatic backup: %s\n' "$path"
-      rm -rf -- "$path"
+  local entry name path count=0 keep=${1:-$KEEP}
+  local candidates=() unverified=()
+  [[ ! -L "$BACKUPS" && ( ! -e "$BACKUPS" || -d "$BACKUPS" ) ]] || return 1
+  [[ -d "$BACKUPS" ]] || return 0
+  while IFS= read -r -d '' entry; do
+    name=${entry#* }
+    if [[ "$name" =~ ^\.pending-[a-zA-Z0-9]{8}$ ]]; then
+      discard_backup_directory "$BACKUPS/$name" 'Removing abandoned backup attempt' || return 1
+      continue
+    fi
+    candidates+=("$BACKUPS/$name")
+  done < <(find "$BACKUPS" -mindepth 1 -maxdepth 1 -type d -printf '%T@ %f\0' | LC_ALL=C sort -znr)
+  (( ${#candidates[@]} > keep )) || return 0
+
+  # Prefer verified backups. Read only as many archives as needed to find
+  # the newest valid copies; all saved directories count toward retention.
+  for path in "${candidates[@]}"; do
+    if (( count >= keep )); then
+      discard_backup_directory "$path" 'Removing expired backup' || return 1
+    elif backup_is_verified "$path"; then
+      count=$((count + 1))
+    else
+      unverified+=("$path")
+    fi
+  done
+  for path in "${unverified[@]}"; do
+    if (( count < keep )); then
+      # Keep recent recoverable copies when fewer than ten have valid checksums.
+      count=$((count + 1))
+    else
+      discard_backup_directory "$path" 'Removing excess unverified backup' || return 1
     fi
   done
 }
@@ -305,13 +354,18 @@ replace_service() {
 
 
 storage_summary() {
-  local count=0 used=0 filesystem="$BACKUPS" available
+  local count=0 managed=0 name used=0 filesystem="$BACKUPS" available
   if [[ -L "$BACKUPS" || ( -e "$BACKUPS" && ! -d "$BACKUPS" ) ]]; then
     echo "Unsafe backup directory: $BACKUPS" >&2
     return 1
   fi
   if [[ -d "$BACKUPS" ]]; then
-    count=$(find "$BACKUPS" -mindepth 1 -maxdepth 1 -type d -printf '.' | wc -c) || return 1
+    while IFS= read -r -d '' name; do
+      count=$((count + 1))
+      if automatic_backup_name "$name"; then
+        managed=$((managed + 1))
+      fi
+    done < <(find "$BACKUPS" -mindepth 1 -maxdepth 1 -type d -printf '%f\0')
     used=$(du -sh -- "$BACKUPS" | cut -f1) || return 1
   else
     while [[ ! -e "$filesystem" ]]; do
@@ -322,9 +376,14 @@ storage_summary() {
   [[ -n "$available" ]] || { echo "Unable to determine available backup space." >&2; return 1; }
   printf '\nBackup directory: %s\n' "$BACKUPS"
   printf 'Backup directories: %s\n' "$count"
+  printf 'Automatic backup directories: %s\n' "$managed"
+  printf 'Other backup directories: %s\n' "$((count - managed))"
   printf 'Total backup storage used: %s\n' "$used"
   printf 'Backup filesystem available: %s\n' "$available"
-  printf 'Automatic backup retention: %s verified backups\n' "$KEEP"
+  printf 'Automatic backup retention: %s total directories\n' "$KEEP"
+  if (( count > KEEP )); then
+    printf 'Cleanup available for %s excess backup directories. Run poster-studio cleanup.\n' "$((count - KEEP))"
+  fi
 }
 
 configuration_summary() {
@@ -404,12 +463,18 @@ case "${1:-}" in
     fi
     require_http
     ;;
+  cleanup)
+    [[ $# == 1 ]] || fail 'Usage: poster-studio cleanup'
+    prune_backups
+    storage_summary
+    ;;
   backup)
     [[ $# == 1 ]] || fail 'Usage: poster-studio backup'
     read_deployment
     make_backup ""
     resume_backup_services
     prune_backups
+    retention_pending=0
     storage_summary || echo "Unable to report backup storage." >&2
     ;;
   update)
@@ -445,11 +510,13 @@ case "${1:-}" in
     install_cli
     printf 'Poster Studio updated to %s (previous publisher state: %s).\n' "$revision" "$publisher_state"
     prune_backups
+    retention_pending=0
     storage_summary || echo "Unable to report backup storage." >&2
     ;;
   verify)
     [[ $# == 2 ]] || fail 'Usage: poster-studio verify BACKUP_DIRECTORY'
-    [[ $2 == "$BACKUPS"/auto-* && ${2#"$BACKUPS"/} != */* && -d $2 && ! -L $2 ]] || fail 'Choose a backup directory directly under the backup root.'
+    name=${2#"$BACKUPS"/}
+    [[ $2 == "$BACKUPS/$name" && -n "$name" && "$name" != */* && "$name" != . && "$name" != .. && -d $2 && ! -L $2 && ! -L $BACKUPS ]] || fail 'Choose a backup directory directly under the backup root.'
     verify_backup "$2"
     ;;
 esac

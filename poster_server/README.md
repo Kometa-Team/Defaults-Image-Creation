@@ -135,6 +135,7 @@ Run `poster-studio help` for the available commands. For normal operation:
 
 ```sh
 sudo poster-studio status
+sudo poster-studio cleanup
 sudo poster-studio start
 sudo poster-studio backup
 sudo poster-studio update
@@ -147,10 +148,15 @@ for unset options, including publication enablement and batch limits. Edit
 `/opt/poster-studio/.env` and recreate the relevant services to apply configuration changes.
 Credential values remain private.
 
-Backup and update check available disk space before copying the Studio volume.
-After a successful operation they retain the ten newest verified automatic
-backups and display a storage summary. Manual, incomplete and unverified
-directories are preserved and contribute to the reported storage usage.
+Backup and update reserve one of the ten backup directory slots before copying
+the Studio volume, then check available disk space. Retention includes every
+directory in the backup root, including manually saved backups. The CLI prefers
+the most recent checksum-verified backups, then fills any remaining slots with
+the most recent unverified copies. Abandoned staging directories and failed
+backup attempts are cleaned up. Run `sudo poster-studio cleanup` to apply
+retention immediately while the services remain running. The status command
+reports the total, automatic and other backup directory counts. Keep archives
+that require longer retention outside the CLI backup root.
 
 The `start` command starts the existing Studio web container and checks its
 HTTP endpoint. It leaves the publisher's state alone. On a host with an

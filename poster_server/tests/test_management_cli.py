@@ -116,7 +116,7 @@ def test_help_lists_current_commands_without_touching_deployment(deployment, arg
     result, calls = run(argument)
     assert result.returncode == code
     output = result.stdout if code == 0 else result.stderr
-    assert all(f"  {command} " in output for command in ("status", "start", "backup", "verify", "update", "install", "help"))
+    assert all(f"  {command} " in output for command in ("status", "start", "cleanup", "backup", "verify", "update", "install", "help"))
     assert not calls and not backups.exists()
 
 
@@ -207,7 +207,7 @@ def test_bad_backup_restarts_old_containers_without_replacement(deployment):
     result, calls = run("update", publisher="running", bad_backup=True)
     assert result.returncode != 0
     assert "missing the Studio database" in result.stderr
-    assert not list(backups.glob("auto-*"))
+    assert not list(backups.iterdir())
     assert not any("up" in call for call in calls)
     assert [call[-1] for call in calls if call[:2] == ["docker", "start"]] == ["a" * 12, "b" * 12]
 
@@ -257,33 +257,70 @@ def test_status_reports_backup_storage_and_safe_settings(deployment):
     after, calls = run("status")
     assert after.returncode == 0, after.stderr
     assert "Backup directories: 2" in after.stdout
+    assert "Automatic backup directories: 1" in after.stdout
+    assert "Other backup directories: 1" in after.stdout
     expected = subprocess.check_output(["du", "-sh", str(backups)], text=True).split()[0]
     assert f"Total backup storage used: {expected}" in after.stdout
     assert not calls
 
 
-def test_backup_retains_ten_verified_automatic_backups(deployment):
+def test_cleanup_caps_all_48_backup_directories_without_stopping_services(deployment):
     run, backups = deployment
-    result, _ = run("backup")
+    result, calls = run("backup")
     assert result.returncode == 0, result.stderr
     [verified] = backups.glob("auto-*")
-    for day in range(1, 12):
-        shutil.copytree(verified, backups / f"auto-200101{day:02d}T000000Z-AbCd1234")
-    manual = backups / "manual-backup"
+    older = []
+    for index in range(42):
+        path = backups / f"auto-20010101T0000{index:02d}Z-AbCd1234"
+        shutil.copytree(verified, path)
+        os.utime(path, (1000000000 + index, 1000000000 + index))
+        older.append(path)
+    manual = backups / "manual backup"
     shutil.copytree(verified, manual)
+    os.utime(manual, (1100000000, 1100000000))
+    old_manual = backups / "older manual backup"
+    shutil.copytree(verified, old_manual)
+    os.utime(old_manual, (900000000, 900000000))
     incomplete = backups / "auto-20000101T000000Z-AbCd1234"
     incomplete.mkdir()
     corrupt = backups / "auto-20000102T000000Z-AbCd1234"
     shutil.copytree(verified, corrupt)
     (corrupt / "data/posters/artifact.jpg").write_bytes(b"modified")
+    pending = backups / ".pending-AbCd1234"
+    pending.mkdir()
+    before, status_calls = run("status")
+    assert "Backup directories: 48" in before.stdout
+    assert "Cleanup available for 38 excess backup directories" in before.stdout
+    assert status_calls == calls
+
+    result, cleanup_calls = run("cleanup")
+    assert result.returncode == 0, result.stderr
+    assert cleanup_calls == calls
+    assert "Automatic backup retention: 10 total directories" in result.stdout
+    assert "Backup directories: 10" in result.stdout
+    assert set(backups.iterdir()) == {verified, manual, *older[-8:]}
+    checked, _ = run("verify", str(manual))
+    assert checked.returncode == 0, checked.stderr
+
     result, _ = run("backup")
     assert result.returncode == 0, result.stderr
-    assert "Removing expired verified automatic backup:" in result.stdout
-    assert "Automatic backup retention: 10 verified backups" in result.stdout
-    assert all(folder.exists() for folder in (manual, incomplete, corrupt))
-    assert len([folder for folder in backups.glob("auto-*")
-                if folder not in (incomplete, corrupt)]) == 10
-    assert "Backup directories: 13" in result.stdout
+    assert len(list(backups.iterdir())) == 10
+    assert not older[-8].exists()
+
+
+def test_cleanup_retains_newest_unverified_copies_when_no_verified_backup_exists(deployment):
+    run, backups = deployment
+    backups.mkdir()
+    for index in range(14):
+        directory = backups / f"manual-{index:02d}"
+        directory.mkdir()
+        os.utime(directory, (1000000000 + index, 1000000000 + index))
+    result, calls = run("cleanup")
+    assert result.returncode == 0, result.stderr
+    assert not calls
+    assert {directory.name for directory in backups.iterdir()} == {
+        f"manual-{index:02d}" for index in range(4, 14)
+    }
 
 
 def test_insufficient_backup_space_is_detected_before_stopping_services(deployment):
