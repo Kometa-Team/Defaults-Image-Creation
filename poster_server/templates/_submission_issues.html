@@ -1,0 +1,3 @@
+{% for kind, label in item.issues %}
+<span class="badge {{ 'logo-color-exception' if kind == 'color' else 'ready_for_review' if label in ('Translation check unavailable', 'Validation warning') else 'failed' }}">{{ label }}</span>
+{% endfor %}

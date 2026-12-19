@@ -164,7 +164,9 @@ class Store:
                 COALESCE(n.name,CASE WHEN u.name LIKE 'logscan:%' THEN 'Discord contributor' ELSE u.name END) AS contributor,
                 r.status<>'processing' AND NOT EXISTS (
                     SELECT 1 FROM poster_batch_members WHERE submission=s.id
-                ) AS removable
+                ) AS removable,
+                (SELECT m.state FROM poster_batch_members m JOIN poster_batches b ON b.id=m.batch
+                 WHERE m.submission=s.id AND m.revision=r.revision ORDER BY b.created DESC LIMIT 1) AS publication_state
                 FROM submissions s JOIN revisions r ON r.id=s.id AND r.revision=s.revision
                 JOIN users u ON u.id=s.owner LEFT JOIN logscan_display_names n ON n.user=u.id
                 WHERE r.status<>'withdrawn' AND (?='maintainer' OR s.owner=?)

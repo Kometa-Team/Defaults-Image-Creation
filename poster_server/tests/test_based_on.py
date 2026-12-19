@@ -13,7 +13,10 @@ from test_guided_workflow import ORIGIN, field, studio
     ('Based on an Anime', 'BASED ON AN\nANIME', 'based/Anime.jpg'),
     ('A Documentary', 'BASED ON A\nDOCUMENTARY', 'based/Documentary.jpg'),
 ])
-def test_based_on_add_generates_fixed_heading_and_catalog_caption(studio, phrase, caption, path):
+def test_based_on_add_generates_fixed_heading_and_catalog_caption(studio, monkeypatch, phrase, caption, path):
+    from poster_server import caption_policy
+
+    monkeypatch.setattr(caption_policy, 'synced_names', lambda: {'test': caption_policy.normalized_text(caption)})
     page = studio.author.get('/posters/new?action=add&category=based&propose=1',
                              base_url=ORIGIN, follow_redirects=True)
     assert page.status_code == 200, page.text
@@ -85,3 +88,45 @@ def test_based_on_corrected_add_keeps_and_updates_source_type(studio):
     assert item['revision'] == 2
     assert item['request']['caption'] == 'BASED ON A\nPODCAST'
     assert item['request']['guided']['destination'] == 'based/Podcast.jpg'
+
+def test_based_on_translation_appears_in_queue_and_blocks_publication(studio, monkeypatch):
+    from poster_server import caption_policy
+    import json
+
+    names = {}
+    monkeypatch.setattr(caption_policy, 'synced_names', lambda: names)
+    page = studio.author.get('/posters/new?action=add&category=based&propose=1',
+                             base_url=ORIGIN, follow_redirects=True)
+    saved = studio.author.post(page.request.path + '?' + page.request.query_string.decode(),
+                               base_url=ORIGIN, data={'csrf': field(page, 'csrf'),
+                                                     'background': field(page, 'background'),
+                                                     'caption': 'A Biography'})
+    assert saved.status_code == 302, saved.text
+    identity = studio.submit(saved.location, render=True)
+    status = studio.author.get(saved.location + '/1/caption-status', base_url=ORIGIN)
+    assert status.json['state'] == 'missing'
+    assert status.json['key'] == 'key_names->based_on_a_biography'
+    detail = studio.author.get(saved.location, base_url=ORIGIN)
+    assert b'TRANSLATION NOT FOUND' in detail.data
+    for client in (studio.author, studio.reviewer):
+        queue = client.get('/posters/?action=add&category=based&issue=translation', base_url=ORIGIN)
+        assert saved.location.encode() in queue.data and b'Missing translation' in queue.data
+        assert b'issue=translation' in queue.data
+        empty = client.get('/posters/?issue=color', base_url=ORIGIN)
+        assert saved.location.encode() not in empty.data
+    review = studio.reviewer.get(saved.location + '/destination', base_url=ORIGIN)
+    assert b'TRANSLATION NOT FOUND' in review.data
+    assert b'key_names-&gt;based_on_a_biography' in review.data
+    assert studio.decision(saved.location).status_code == 302
+    assert b'TRANSLATION NOT FOUND' in studio.plan(identity).data
+    names['based_on_a_biography'] = 'BASED ON A BIOGRAPHY'
+    assert studio.author.get(saved.location + '/1/caption-status', base_url=ORIGIN).json == {'state': 'ready'}
+    assert b'name="confirm"' in studio.plan(identity).data
+    assert saved.location.encode() not in studio.reviewer.get('/posters/?issue=translation', base_url=ORIGIN).data
+    report = studio.store.item(identity)['report']
+    report['warnings'] = ['Review the preview']
+    with studio.store.db() as db:
+        db.execute('UPDATE revisions SET report=? WHERE id=?', (json.dumps(report), identity))
+    queue = studio.reviewer.get('/posters/?issue=validation', base_url=ORIGIN)
+    assert saved.location.encode() in queue.data and b'Validation warning' in queue.data
+    assert saved.location.encode() in studio.reviewer.get('/posters/?issue=attention', base_url=ORIGIN).data

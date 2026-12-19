@@ -334,16 +334,57 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         return (submission_category(metadata) in WHITE_LOGO_CATEGORIES
                 and metadata.get('guided', {}).get('logo_color') == 'original')
 
+    issue_filters = {
+        'all': 'All checks', 'attention': 'Needs attention', 'translation': 'Translation issues',
+        'color': 'Color exceptions', 'validation': 'Validation issues', 'catalog': 'Catalog issues',
+        'publication': 'Publication issues',
+    }
+
+    def submission_issues(metadata, status, report, publication_state):
+        from .variants import WHITE, required
+        from .era_groups import required as era_required
+        from .guided import DEFINITION_REQUIRED
+
+        issues = []
+        if logo_color_exception(metadata):
+            issues.append(('color', 'Color exception'))
+        if publication_state == 'published':
+            return issues
+        translation = caption_issue(metadata)
+        if translation:
+            issues.append(('translation', {
+                'missing': 'Missing translation', 'unavailable': 'Translation check unavailable',
+                'invalid': 'Caption issue',
+            }[translation['state']]))
+        intent = metadata.get('guided', {})
+        if required(intent) and WHITE not in metadata:
+            issues.append(('validation', 'Missing paired artwork'))
+        if era_required(intent) and not metadata.get('era_group'):
+            issues.append(('validation', 'Missing grouped artwork'))
+        white_report = report.get(WHITE, {}).get('validation', {})
+        if status == 'failed' or report.get('error') or white_report.get('error'):
+            issues.append(('validation', 'Preview failed'))
+        if status == 'stale':
+            issues.append(('validation', 'Stale revision'))
+        if report.get('warnings') or white_report.get('warnings'):
+            issues.append(('validation', 'Validation warning'))
+        if intent.get('proposed') and intent.get('action') != 'add' and DEFINITION_REQUIRED:
+            issues.append(('catalog', 'Catalog mapping required'))
+        if publication_state == 'needs_attention':
+            issues.append(('publication', 'Publication needs attention'))
+        return issues
+
     def submission_filters():
         view = request.args.get('action', 'all')
         category = grouped_category(request.args.get('category', 'all'))
-        if view not in submission_actions or category not in submission_categories:
+        issue = request.args.get('issue', 'all')
+        if view not in submission_actions or category not in submission_categories or issue not in issue_filters:
             abort(400)
-        return view, category
+        return view, category, issue
 
     @app.get('/')
     def index():
-        view, category = submission_filters()
+        view, category, issue = submission_filters()
         from . import poster_categories
 
         items = store.list(g.user, kind='default' if authority else None)
@@ -355,11 +396,17 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             item['action'] = submission_action(item['metadata'])
             item['category'] = submission_category(item['metadata'])
             item['category_label'] = submission_category_label(item['metadata'])
-            item['color_exception'] = logo_color_exception(item['metadata'])
             item['family'] = item['metadata'].get('guided', {}).get('catalog_family')
         matching = [item for item in items if (view == 'all' or item['action'] == view)
                     and (category == 'all' or grouped_category(item['category']) == category)
                     and (not family or item['family'] == family)]
+        for item in matching:
+            item['issues'] = submission_issues(item['metadata'], item['status'],
+                                               json.loads(item['report']) if item['report'] else {},
+                                               item['publication_state'])
+        if issue != 'all':
+            matching = [item for item in matching if any(issue == 'attention' or kind == issue
+                                                         for kind, _ in item['issues'])]
         page_size = 25
         pages = max(1, (len(matching) + page_size - 1) // page_size)
         page = max(1, min(pages, request.args.get('page', 1, type=int)))
@@ -369,13 +416,14 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             family_label = poster_categories.family_label(matching[0]['category'], family)
         return render_template('index.html', items=matching[start:start+page_size], page=page, pages=pages,
                                view=view, category=category, family=family, family_label=family_label,
+                               issue=issue, issue_filters=issue_filters,
                                submission_actions=submission_actions,
                                submission_categories=submission_categories)
 
     @app.post('/submissions/selection')
     def submission_selection():
-        view, category = submission_filters()
-        filters = dict(action=view, category=category, family=request.args.get('family') or None,
+        view, category, issue = submission_filters()
+        filters = dict(action=view, category=category, issue=issue if issue != 'all' else None, family=request.args.get('family') or None,
                        page=request.args.get('page', 1, type=int))
         back_url = url_for('index', **filters)
         action = request.form.get('operation')
@@ -395,7 +443,10 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             item['action'] = submission_action(item['request'])
             item['category'] = submission_category(item['request'])
             item['category_label'] = submission_category_label(item['request'])
-            item['color_exception'] = logo_color_exception(item['request'])
+            if action != 'confirm_withdraw':
+                receipt = store.publication_receipt(item['id'], item['revision'])
+                item['issues'] = submission_issues(item['request'], item['status'], item['report'],
+                                                   receipt['state'] if receipt else None)
             items.append(item)
         if action == 'confirm_withdraw':
             store.withdraw_selected(g.user, [(item['id'], item['revision']) for item in items])
@@ -1583,7 +1634,8 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                                settings=artwork_settings(item['request']),
                                original_background=catalog_background(published_source(intent).get('path')),
                                companions=companion_rows(item), poster_change=poster_change(item),
-                               intent=intent,dependency=dependency,retirement=retirement,catalog=catalog)
+                               intent=intent,dependency=dependency,retirement=retirement,catalog=catalog,
+                               translation_issue=caption_issue(item['request']), weblate=WEBLATE)
 
     def target_for_review(item, path):
         from .variants import WHITE, validate_pair

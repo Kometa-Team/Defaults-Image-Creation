@@ -23,7 +23,8 @@ def map_upload(path='country/color/Chile.jpg'):
 
 
 @pytest.mark.parametrize('starting', ['fresh', 'existing'])
-def test_country_add_has_one_map_and_shared_background(studio, starting):
+def test_country_add_has_one_map_and_shared_background(studio, starting, monkeypatch):
+    monkeypatch.setattr('poster_server.caption_policy.synced_names', lambda: {'new_region': 'NEW REGION'})
     base = 'country/color/Canada.jpg'
     if starting == 'existing':
         studio.remote.put(base, image_bytes('JPEG', 'green'))
@@ -61,7 +62,8 @@ def test_country_add_has_one_map_and_shared_background(studio, starting):
     assert b'name="confirm"' in studio.plan(identity).data
 
 
-def test_country_add_publishes_one_catalog_map_and_both_posters(studio):
+def test_country_add_publishes_one_catalog_map_and_both_posters(studio, monkeypatch):
+    monkeypatch.setattr('poster_server.caption_policy.synced_names', lambda: {'new_region': 'NEW REGION'})
     from create_defaults.bulk.retirement import LEDGER_PATH
     from poster_server import catalog_retirement
     from poster_server.publisher import run_once
