@@ -134,10 +134,23 @@ sudo bash /opt/poster-studio/poster_server/poster-studio install
 Run `poster-studio help` for the available commands. For normal operation:
 
 ```sh
+sudo poster-studio status
 sudo poster-studio start
 sudo poster-studio backup
 sudo poster-studio update
 ```
+
+The `status` command reports the number of backup directories, actual backup
+storage usage, free space on the backup filesystem, and the ten-backup
+automatic retention policy. It shows deployment settings from `/opt/poster-studio/.env` and defaults
+for unset options, including publication enablement and batch limits. Edit
+`/opt/poster-studio/.env` and recreate the relevant services to apply configuration changes.
+Credential values remain private.
+
+Backup and update check available disk space before copying the Studio volume.
+After a successful operation they retain the ten newest verified automatic
+backups and display a storage summary. Manual, incomplete and unverified
+directories are preserved and contribute to the reported storage usage.
 
 The `start` command starts the existing Studio web container and checks its
 HTTP endpoint. It leaves the publisher's state alone. On a host with an
