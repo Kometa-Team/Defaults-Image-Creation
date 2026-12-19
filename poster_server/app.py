@@ -336,7 +336,8 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                 and metadata.get('guided', {}).get('logo_color') == 'original')
 
     issue_filters = {
-        'all': 'All checks', 'attention': 'Needs attention', 'translation': 'Translation issues',
+        'all': 'All checks', 'none': 'No issues', 'ready': 'Ready for approval',
+        'attention': 'Needs attention', 'translation': 'Translation issues',
         'color': 'Color exceptions', 'validation': 'Validation issues', 'catalog': 'Catalog issues',
         'publication': 'Publication issues',
     }
@@ -415,6 +416,10 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                 issue_kinds = {kind for kind, _ in item['issues']}
                 if issue_kinds:
                     issue_kinds.add('attention')
+                else:
+                    issue_kinds.add('none')
+                    if item['status'] == 'ready_for_review':
+                        issue_kinds.add('ready')
             issue_matches = issue == 'all' or issue in issue_kinds
 
             # Action and category links clear the family filter, as before.

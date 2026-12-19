@@ -1972,8 +1972,10 @@ def test_submission_filter_counts_include_all_pages_and_respect_permissions(stud
     reviewer = studio.store.logscan_user(MAINTAINER)
     # One item has both a failed preview and a warning, plus a color exception.
     rows = [('add', 'genre', owner, 'failed', {'warnings': ['check preview']}, 'original')]
-    rows.extend(('add', 'genre', owner, 'ready_for_review', {}, 'white') for _ in range(25))
+    rows.extend(('add', 'genre', owner, 'ready_for_review', {}, 'white') for _ in range(23))
     rows.extend([
+        ('add', 'genre', owner, 'draft', {}, 'white'),
+        ('add', 'genre', owner, 'approved', {}, 'white'),
         ('replace', 'genre', owner, 'failed', {'error': 'render failed'}, 'white'),
         ('delete', 'playlist', owner, 'ready_for_review', {}, None),
         ('add', 'genre', reviewer, 'ready_for_review', {}, 'white'),
@@ -1989,17 +1991,31 @@ def test_submission_filter_counts_include_all_pages_and_respect_permissions(stud
 
     page = studio.author.get('/posters/?page=2', base_url=ORIGIN)
     for label in ('All actions (28)', 'Add (26)', 'Modify (1)', 'Delete (1)', 'All categories (28)',
-                  'Genre (27)', 'Playlist (1)', 'Studio (0)', 'All checks (28)', 'Needs attention (2)',
+                  'Genre (27)', 'Playlist (1)', 'Studio (0)', 'All checks (28)', 'No issues (26)',
+                  'Ready for approval (24)', 'Needs attention (2)',
                   'Color exceptions (1)', 'Validation issues (2)', 'Translation issues (0)'):
         assert label.encode() in page.data, label
     assert b'Page 2 of 2' in page.data
 
     filtered = studio.author.get('/posters/?action=add&category=genre&issue=validation', base_url=ORIGIN)
     for label in ('All actions (2)', 'Add (1)', 'Modify (1)', 'Delete (0)', 'All categories (1)',
-                  'Genre (1)', 'Playlist (0)', 'All checks (26)', 'Needs attention (1)',
+                  'Genre (1)', 'Playlist (0)', 'All checks (26)', 'No issues (25)',
+                  'Ready for approval (23)', 'Needs attention (1)',
                   'Color exceptions (1)', 'Validation issues (1)'):
         assert label.encode() in filtered.data, label
     assert b'Count submission 0' in filtered.data and b'Count submission 26' not in filtered.data
 
-    maintainer = studio.reviewer.get('/posters/', base_url=ORIGIN)
-    assert b'All actions (29)' in maintainer.data and b'Genre (28)' in maintainer.data
+    clear = studio.author.get('/posters/?issue=none&page=2', base_url=ORIGIN)
+    assert b'No issues (26)' in clear.data and b'All actions (26)' in clear.data
+    assert b'Page 2 of 2' in clear.data and b'Count submission 1' in clear.data
+    assert b'Count submission 0' not in clear.data
+
+    ready = studio.author.get('/posters/?issue=ready', base_url=ORIGIN)
+    assert b'Ready for approval (24)' in ready.data and b'All actions (24)' in ready.data
+    assert b'Count submission 23' in ready.data and b'Count submission 27' in ready.data
+    for excluded in (0, 24, 25, 26):
+        assert f'Count submission {excluded}'.encode() not in ready.data
+
+    maintainer = studio.reviewer.get('/posters/?issue=ready', base_url=ORIGIN)
+    assert b'Ready for approval (25)' in maintainer.data and b'All actions (25)' in maintainer.data
+    assert b'Count submission 28' in maintainer.data
