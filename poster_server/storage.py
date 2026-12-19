@@ -407,10 +407,21 @@ class Store:
                     WHERE s.id<>? AND r.status NOT IN ('withdrawn','rejected','superseded')
                     AND (json_extract(r.request,'$.guided.action')='add'
                         OR json_type(r.request,'$.guided.rename') IS NOT NULL)
-                    AND NOT EXISTS (SELECT 1 FROM poster_batch_members m
-                        WHERE m.submission=s.id AND m.revision=r.revision AND m.state='published')
+                    AND (NOT EXISTS (SELECT 1 FROM poster_batch_members m WHERE m.submission=s.id AND m.revision=r.revision)
+                        OR EXISTS (SELECT 1 FROM poster_batch_members m WHERE m.submission=s.id
+                                    AND m.revision=r.revision AND m.state<>'published'))
                     """, (identity or '',))
-        return {path for row in rows for path in row if path}
+        paths = {path for row in rows for path in row if path}
+        grouped = db.execute("""SELECT json_extract(target.value,'$.path') AS path
+            FROM submissions s JOIN revisions r ON r.id=s.id AND r.revision=s.revision,
+                 json_each(r.request,'$.era_group.targets') AS target
+            WHERE s.id<>? AND r.status NOT IN ('withdrawn','rejected','superseded')
+            AND json_extract(r.request,'$.guided.action')='add'
+            AND (NOT EXISTS (SELECT 1 FROM poster_batch_members m WHERE m.submission=s.id AND m.revision=r.revision)
+                OR EXISTS (SELECT 1 FROM poster_batch_members m WHERE m.submission=s.id
+                            AND m.revision=r.revision AND m.state<>'published'))""", (identity or '',))
+        paths.update(row['path'] for row in grouped if row['path'])
+        return paths
 
     def pending_destinations(self, identity=None):
         with self.db() as db:
@@ -430,6 +441,27 @@ class Store:
                 keys = {collision_key(destination)}
                 if white:
                     keys.add(collision_key(white['destination']))
+                if request.get('era_group', {}).get('kind') == 'series_add':
+                    keys.update(collision_key(row['path']) for row in request['era_group']['targets'])
+                    scope = request['era_group']['scope']
+                    if scope['new']:
+                        if scope['category'] == 'awards':
+                            from .poster_categories import award_family
+                            if any(award_family(path) == scope['group'] for path in self._pending_destinations(db, identity)):
+                                raise Invalid('This award family already has a pending creation.')
+                        other = db.execute("""SELECT json_extract(r.request,'$.era_group.scope') AS scope
+                            FROM submissions s JOIN revisions r ON r.id=s.id AND r.revision=s.revision
+                            WHERE s.id<>? AND r.status NOT IN ('withdrawn','rejected','superseded')
+                            AND json_extract(r.request,'$.era_group.kind')='series_add'
+                            AND json_extract(r.request,'$.era_group.scope.category')=?
+                            AND json_extract(r.request,'$.era_group.scope.new')=1
+                            AND (NOT EXISTS (SELECT 1 FROM poster_batch_members m WHERE m.submission=s.id AND m.revision=r.revision)
+                                OR EXISTS (SELECT 1 FROM poster_batch_members m WHERE m.submission=s.id
+                                           AND m.revision=r.revision AND m.state<>'published'))""",
+                            (identity or '', scope['category']))
+                        if any(candidate['group'] == scope['group'] or candidate['name'].casefold() == scope['name'].casefold()
+                               for row in other for candidate in (json.loads(row['scope']),)):
+                            raise Invalid('This family already has a pending creation.')
                 if keys.intersection(collision_key(path) for path in self._pending_destinations(db, identity)):
                     raise Invalid(f'{destination} is already in another Studio submission. Choose a different poster name.')
                 if family := intent.get('award_family_new'):
@@ -450,16 +482,16 @@ class Store:
                            for path in self._pending_destinations(db, identity)):
                         raise Invalid('This rating system already has a pending addition.')
             if (intent.get('aspect_color') or intent.get('country_color_changed') or
-                    (request.get('era_group', {}).get('kind') == 'award'
+                    (request.get('era_group', {}).get('kind') in {'award', 'chart'}
                      and request['era_group']['scope']['color_changed']) or
                     (intent.get('action') == 'add' and intent.get('logo_kind') != 'background'
-                     and not intent.get('award_family_source')
+                     and not intent.get('award_family_source') and not intent.get('shared_family_source')
                      and not any(intent.get('rating_system', {}).get(rule) for rule in ('inherited', 'palette_reuse'))
                      and (intent.get('proposed') or (intent.get('catalog_editor') and intent.get('base_poster'))))):
                 from .guided import catalog_backgrounds, nearby_background
                 occupied = set(catalog_backgrounds()) | self._draft_backgrounds(db, identity)
                 from .variants import LANGUAGE_PAIRS
-                distinct = white and intent['category'] not in LANGUAGE_PAIRS | {'country'}
+                distinct = white and not intent.get('series_group') and intent['category'] not in LANGUAGE_PAIRS | {'country'}
                 for settings in (intent, white) if distinct else (intent,):
                     color = settings['background']
                     if not color:

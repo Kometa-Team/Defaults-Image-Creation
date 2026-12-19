@@ -90,6 +90,7 @@ def approved_member(store, item, *, require_pair=True):
         raise Invalid('Exact Maintainer approval is unavailable')
     retirement = store.retirement(approval['sequence']) if deleting else None
     catalog_add = intent.get('action') == 'add' and intent.get('proposed')
+    series_add = item['request'].get('era_group', {}).get('kind') == 'series_add'
     if (intent.get('proposed') and not catalog_add) or (deleting and retirement is None):
         from .guided import DEFINITION_REQUIRED, deletion_dependency
         dependency = DEFINITION_REQUIRED if intent.get('proposed') else deletion_dependency(destination)
@@ -131,7 +132,7 @@ def approved_member(store, item, *, require_pair=True):
         white_member['companions'] = companion_rows(white)
         if white_prior and white_prior['sha256'] == white['artifact_hash']:
             white_member['change'] = 'unchanged'
-        if catalog_add:
+        if catalog_add and not series_add:
             from .catalog_addition import binding
             white_member['catalog_add'] = binding(white, white_member['companions'].get('logo'), white=True)
         member[WHITE] = white_member
@@ -140,12 +141,16 @@ def approved_member(store, item, *, require_pair=True):
 
         group = item['request']['era_group']
         member['era_artwork'] = member_artwork(item)
-        settings_key = {'rating': 'rating_settings', 'award': 'award_settings'}.get(group.get('kind'), 'era_settings')
-        member[settings_key] = dict(scope=group['scope'], updates=group['updates'],
-                                    paths=[row['path'] for row in group['targets']])
+        if group.get('kind') in {'series_add', 'chart'}:
+            from .series_groups import binding
+            member['series_add' if series_add else 'chart_settings'] = binding(item)
+        else:
+            settings_key = {'rating': 'rating_settings', 'award': 'award_settings'}.get(group.get('kind'), 'era_settings')
+            member[settings_key] = dict(scope=group['scope'], updates=group['updates'],
+                                        paths=[row['path'] for row in group['targets']])
         if previous and previous['sha256'] == member['sha256']:
             member['change'] = 'unchanged'
-    if catalog_add:
+    if catalog_add and not series_add:
         from .catalog_addition import binding
 
         member['catalog_add'] = binding(item, companions.get('logo'))
@@ -307,8 +312,12 @@ def matches_destination(member, occupied):
     return entry == {'path': member['destination'], 'blob': previous['blob']}
 
 
+def family_batch(member):
+    return any(member.get(key) for key in ('award_settings', 'series_add', 'chart_settings'))
+
+
 def catalog_operation(member):
-    return next((key for key in ('retirement', 'rename', 'catalog_add', 'era_settings', 'aspect_color', 'rating_settings', 'country_settings', 'award_settings') if member.get(key)), None)
+    return next((key for key in ('retirement', 'rename', 'catalog_add', 'era_settings', 'aspect_color', 'rating_settings', 'country_settings', 'award_settings', 'series_add', 'chart_settings') if member.get(key)), None)
 
 
 def checked_approved_member(store, item):
@@ -331,7 +340,7 @@ def local_publication_blocker(member, max_files, max_bytes):
                      and member['previous']['sha256'] == member['sha256']):
         return 'Current artwork already matches the approved artwork'
     oversized = count > max_files or size > max_bytes
-    if member.get('award_settings') and not member.get('award_slice'):
+    if family_batch(member) and not member.get('award_slice'):
         oversized = any(member_cost(part)[1] > max_bytes
                         for part in award_slices(member, max_files, max_bytes))
     if oversized or any(
@@ -397,15 +406,17 @@ def preview(store, actor, selected=None, *, client=None):
     manifest = sealed(dict(kind='approved-library-publication-manifest',
                            baseline=dict(repository=REPOSITORY, branch=BRANCH, head=head),
                            members=eligible))
-    awards = [member for member in eligible if member.get('award_settings')]
+    awards = [member for member in eligible if family_batch(member)]
     ordinary = sealed(dict(kind=manifest['kind'], baseline=manifest['baseline'],
-                           members=[member for member in eligible if not member.get('award_settings')]))
+                           members=[member for member in eligible if not family_batch(member)]))
     plan = batch_plan(ordinary if awards else manifest, max_files=max_files, max_bytes=max_bytes, member_cost=member_cost)
     if any(catalog_operation(member) for member in eligible):
         batches = []
-        for change in (None, 'retirement', 'rename', 'catalog_add', 'era_settings', 'aspect_color', 'rating_settings', 'country_settings', 'award_settings'):
-            if change == 'award_settings':
+        for change in (None, 'retirement', 'rename', 'catalog_add', 'era_settings', 'aspect_color', 'rating_settings', 'country_settings', 'award_settings', 'series_add', 'chart_settings'):
+            if change in {'award_settings', 'series_add', 'chart_settings'}:
                 for member in awards:
+                    if catalog_operation(member) != change:
+                        continue
                     for part in award_slices(member, max_files, max_bytes):
                         grouped = sealed(dict(kind=manifest['kind'], baseline=manifest['baseline'], members=[part]))
                         batches.extend(batch_plan(grouped, max_files=max_files, max_bytes=max_bytes, member_cost=member_cost)['batches'])

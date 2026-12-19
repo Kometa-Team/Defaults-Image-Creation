@@ -3,7 +3,7 @@
 {% block content %}
 <a class="back" href="{{ url_for('new', action=action, revise=previous) }}">Choose another category</a>
 <h1>Choose an award family</h1>
-{% if action == 'add' %}<p><a class="button" data-category-loading href="{{ url_for('new', action='add', category='awards', award_new=1, propose=1, revise=previous) }}">Add an award family<span class="preview-spinner" aria-hidden="true" hidden></span></a></p>{% endif %}
+{% if action == 'add' %}<p><a class="button" data-category-loading href="{{ url_for('new', action='add', category='awards', award_new=1, series=1, propose=1, revise=previous) }}">Add an award family<span class="preview-spinner" aria-hidden="true" hidden></span></a></p>{% endif %}
 {% if error %}<p class="notice">{{ error }}</p>{% endif %}
 <ul class="poster-gallery">
   {% for family in families %}

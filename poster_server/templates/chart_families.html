@@ -1,0 +1,17 @@
+{% extends 'base.html' %}
+{% from '_gallery_thumbnail.html' import thumbnail %}
+{% block content %}
+<a class="back" href="{{ url_for('new', action=action, revise=previous) }}">Choose another category</a>
+<h1>Choose a chart family</h1>
+{% if action == 'add' %}<p><a class="button" data-category-loading href="{{ url_for('new', action='add', category='chart', series=1, propose=1) }}">Add a chart family<span class="preview-spinner" aria-hidden="true" hidden></span></a></p>{% endif %}
+{% if error %}<p class="notice">{{ error }}</p>{% endif %}
+<ul class="poster-gallery">
+{% for family in families %}
+<li><a data-category-loading href="{{ url_for('new', action=action, category='chart', chart_family=family.code, revise=previous) }}">
+{% if family.sample %}{{ thumbnail('chart', family.sample) }}{% else %}<span class="muted">Preview unavailable</span>{% endif %}
+<span><strong>{{ family.label }}</strong><br><span class="muted">{{ family.count }} published posters</span><span class="preview-spinner" aria-hidden="true" hidden></span></span>
+</a></li>
+{% else %}<li>No chart families available.</li>{% endfor %}
+</ul>
+<p class="small muted" role="status" data-category-status></p>
+{% endblock %}

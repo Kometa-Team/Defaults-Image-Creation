@@ -50,7 +50,7 @@ def award_family_name(family):
     for row in catalog('awards')[0].values():
         data = row.data
         if (award_family(data['output']['remote_paths']['en']) == family
-                and data['source']['kind'] == 'authored'
+                and data['source'].get('kind') == 'authored'
                 and data['color_assignment']['origin'] == 'independent'):
             return data['display_name']
     return family.replace('_', ' ').replace('-', ' ').title()
@@ -83,8 +83,8 @@ CRITERIA = {
         'The source type determines the filename.'
     ),
     'chart': (
-        'Enter the chart name and its English caption. Use a transparent PNG of the chart provider logo. '
-        'Both Color and White posters are required, with matching filenames and companion overlays.'
+        'Choose a chart provider and a rank range or an English caption. All charts in the family share a background and logo pair. '
+        'Studio generates both Color and White posters and their applicable companion overlays.'
     ),
     'contentrating': (
         'Choose an existing rating system or create a new provider or ISO 3166 country system. '

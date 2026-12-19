@@ -117,6 +117,22 @@ function initializeStudioPage() {
         }, {signal});
     }
 
+    for (const select of document.querySelectorAll('[data-series-mode]')) {
+        const update = () => {
+            const single = select.value === 'single';
+            for (const [selector, hidden] of [['[data-series-single]', !single], ['[data-series-range]', single]]) {
+                const section = select.form.querySelector(selector);
+                section.hidden = hidden;
+                for (const input of section.querySelectorAll('input')) {
+                    input.disabled = hidden;
+                    input.required = !hidden;
+                }
+            }
+        };
+        select.addEventListener('change', update, {signal});
+        update();
+    }
+
     for (const select of document.querySelectorAll('[data-award-layout]')) {
         const label = select.form.querySelector('[data-award-year]');
         const year = label.querySelector('input');

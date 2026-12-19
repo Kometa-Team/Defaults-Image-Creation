@@ -40,7 +40,7 @@
     {% set paired = item.metadata.white_variant %}
     {% set labels = pair_labels(intent.category) if paired else none %}
     <div class="publication-preview-images">
-      {% if item.metadata.era_group and item.metadata.era_group.kind == 'award' %}
+      {% if item.metadata.era_group and item.metadata.era_group.kind in ('award', 'chart', 'series_add') %}
       {% set group = item.metadata.era_group %}
       {% for row in group.targets if row.path in group.preview_paths %}
         {% set asset = 'era-' ~ group.targets.index(row) %}
@@ -87,11 +87,11 @@
   {% for batch in batches %}
   <div class="publication-batch">
     <div class="actions submission-controls">
-      <strong>{% if batch.award_parts %}Award family · part {{ batch.award_part + 1 }} of {{ batch.award_parts }}{% else %}{{ batch.members|length }} submission{{ 's' if batch.members|length != 1 else '' }}{% endif %}</strong>
+      <strong>{% if batch.award_parts %}{{ 'Chart family' if batch.family_category == 'chart' else 'Award family' }} · part {{ batch.award_part + 1 }} of {{ batch.award_parts }}{% else %}{{ batch.members|length }} submission{{ 's' if batch.members|length != 1 else '' }}{% endif %}</strong>
       <span class="badge {{ 'failed' if batch.batch_state == 'needs_attention' else 'approved' if batch.batch_state == 'published' else 'ready_for_review' }}">{{ 'Awaiting catalog merge' if batch.batch_state == 'publishing' and batch.catalog_pr and not batch.pr else batch.batch_state|replace('_', ' ') }}</span>
       {% if batch.catalog_pr %}<a href="https://github.com/Kometa-Team/Defaults-Image-Creation/pull/{{ batch.catalog_pr }}">Catalog PR #{{ batch.catalog_pr }}</a>{% endif %}
       {% if batch.pr %}<a href="https://github.com/Kometa-Team/Default-Images/pull/{{ batch.pr }}">Pull request #{{ batch.pr }}</a>{% endif %}
-      {% if publish_enabled and batch.batch_state == 'needs_attention' and batch.error not in ('Draft closed without a merge', 'Waiting for the first award publication part') %}
+      {% if publish_enabled and batch.batch_state == 'needs_attention' and batch.error not in ('Draft closed without a merge', 'Waiting for the first award publication part', 'Waiting for the first family publication part') %}
       <form method="post">
         <input type="hidden" name="csrf" value="{{ session.csrf }}">
         <button name="retry" value="{{ batch.batch }}">Retry batch</button>
@@ -179,9 +179,9 @@
         {% if member.country_settings %}<p>Update the Country pair’s catalog map and shared background before drafting the artworks.</p>{% endif %}
         {% if member.aspect_color %}<p>Update the catalog background color before drafting the artwork change.</p>{% endif %}
         {% if member.rating_settings %}<p>Update the rating system catalog settings and {{ member.era_artwork|length + 1 }} related posters with applicable shared artwork.</p>{% endif %}
-        {% if member.award_settings %}
-        <p>Award family publication, part {{ member.award_slice.index + 1 }} of {{ member.award_slice.total }}. {{ member.award_slice.paths|length }} related artwork files.</p>
-        {% if member.award_slice.index == 0 %}<p>Update the shared award logo and background in DIC before publishing the family.</p>{% endif %}
+        {% if member.award_settings or member.chart_settings or member.series_add %}
+        <p>{{ 'Award family' if member.award_settings else 'Family' }} publication, part {{ member.award_slice.index + 1 }} of {{ member.award_slice.total }}. {{ member.award_slice.paths|length }} related artwork files.</p>
+        {% if member.award_slice.index == 0 %}<p>Update the shared artwork catalog before publishing the family.</p>{% endif %}
         <details><summary>Artwork files in this part</summary><ul>{% for path in member.award_slice.paths %}<li>{{ path }}</li>{% endfor %}</ul></details>
         {% endif %}
         {% if member.era_settings %}

@@ -32,7 +32,7 @@ def base_path(path):
 def required(intent):
     from .rating_groups import required as rating_required
     from .award_groups import required as award_required
-    if rating_required(intent) or award_required(intent):
+    if rating_required(intent) or award_required(intent) or (intent.get('category') == 'chart' and intent.get('action') == 'replace') or intent.get('series_group'):
         return True
     return (intent.get('action') == 'replace' and intent.get('category') in CATEGORIES
             and bool(intent.get('destination') and base_path(intent['destination'])))
@@ -285,6 +285,9 @@ def render(request_, source, folder, *, full=False):
     from create_defaults.bulk.workers import _check_image
 
     group = request_[ERA]
+    if group.get('kind') in {'series_add', 'chart'}:
+        from .series_groups import render as render_series
+        return render_series(request_, source, folder, full=full)
     from tempfile import TemporaryDirectory
     import os
 
@@ -348,6 +351,10 @@ def verify(request_, report, folder, *, full=False):
     if group.get('kind') == 'award':
         from .award_groups import installed, templates
         award_templates = dict(templates(installed(group['scope']['group'])))
+    elif group.get('kind') in {'series_add', 'chart'}:
+        from .series_groups import selected_templates
+        cache = selected_templates(group)
+        award_templates = {row['path']: cache[row['key']] for row in group['targets']}
     for row in group['targets']:
         selected = award_templates.get(row['path']) or template('default', row['key'])
         if not matches_calendar_template(selected, row):
@@ -370,12 +377,15 @@ def review_preimages(request_):
     for row in group['targets']:
         if not matches_destination(dict(destination=row['path'], previous=row['previous']), occupied):
             raise Invalid('A related poster changed. Create a corrected revision.')
-    if group.get('kind') in {'rating', 'award'}:
+    if group.get('kind') in {'rating', 'award', 'series_add', 'chart'}:
         from .artwork import paths
         from .replacement import companion_blobs
         intent = request_['guided']
         if companion_blobs(paths(intent['destination'], logo_stem=intent['companion_logo_stem'])) != intent['companions']:
             raise Invalid('The shared logo or overlays changed. Create a corrected revision.')
+        if request_.get('white_variant'):
+            from .variant_editor import review_preimages as review_pair
+            review_pair(request_)
     return request_['guided']['previous']
 
 def member_artwork(item):
@@ -383,7 +393,7 @@ def member_artwork(item):
     artifacts = []
     proofs = {proof['path']: proof for proof in item['report'][ERA]}
     for row in group['targets']:
-        if row['path'] == group['scope']['path']:
+        if row['path'] == group['scope']['path'] or row['artifact'] == 'white/poster.jpg':
             continue
         file = dict(id=item['id'], revision=item['revision'], destination=row['path'], previous=row['previous'],
                     asset=row['artifact'])
@@ -436,6 +446,9 @@ def publication_artifacts(lease, member):
         working = Path(temporary)
         for name in ('source', 'request.json'):
             shutil.copyfile(regular(folder, name), working / name)
+        if request_.get('white_variant'):
+            (working/'white').mkdir()
+            shutil.copyfile(regular(folder, 'white/source'), working/'white/source')
         stopped = Event()
         lost = Event()
 

@@ -735,6 +735,9 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                         options = {'propose': 1}
                     else:
                         options = {'catalog': 1}
+                    if recipe := intent.get('series_recipe'):
+                        family_option = {'award_family' if category == 'awards' else 'chart_family': recipe.get('family')}
+                        return redirect(url_for('new', revise=previous, action='add', category=category, series=1, **family_option))
                     if intent.get('award_family_new'):
                         return redirect(url_for('new', revise=previous, action='add', category=category,
                                                 award_new=1, propose=1))
@@ -788,6 +791,16 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         if base is not None and (action != 'add' or category is None):
             abort(404)
         catalog_destinations = action == 'add' and request.args.get('catalog') == '1'
+        if category in {'awards', 'chart'} and action in {'add', 'replace'} and (
+                request.args.get('series') == '1' or prior_intent.get('series_recipe')
+                or (category == 'chart' and (base or (action == 'replace' and request.args.get('poster'))
+                    or (proposing and request.args.get('chart_family'))))):
+            from .series_editor import editor as series_editor
+            return series_editor(store, category, action, previous, prior_item,
+                                 key=request.args.get('poster'), base=base)
+        if (category == 'chart' and request.method in {'GET', 'HEAD'} and not request.args.get('chart_family')
+                and not request.args.get('poster') and not catalog_destinations):
+            return chart_family_page(guided, action, previous)
         if category == 'awards' and (request.args.get('award_new') == '1' or prior_intent.get('award_family_new')):
             if action != 'add' or base or request.args.get('award_family'):
                 abort(404)
@@ -1504,6 +1517,29 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         return render_template('award_families.html', action=action, previous=previous, families=families, error=error,
                                proposing=proposing, catalog_destinations=catalog_destinations)
 
+    def chart_family_page(guided, action, previous):
+        from .series_groups import chart_families, chart_family, chart_name
+        groups = {name: [] for name in chart_families()} if action == 'add' else {}
+        try:
+            inventory = guided.replacement_inventory('chart') if action == 'replace' else guided.published_inventory('chart')
+        except ArtworkUnavailable as error:
+            return render_template('chart_families.html', action=action, previous=previous, families=[], error=str(error))
+        for poster in inventory:
+            group = chart_family(poster['path'])
+            if group is None:
+                if action == 'delete':
+                    group = 'other'
+                else:
+                    continue
+            groups.setdefault(group, []).append(poster)
+        families = []
+        for code, rows in groups.items():
+            sample = min(rows, key=lambda row: (not row['path'].startswith('chart/color/'),
+                         not row['path'].endswith(('Plex People Watching.jpg', '_top_10.jpg')), row['path']), default=None)
+            families.append(dict(code=code, label=chart_name(code), count=len(rows), sample=sample))
+        return render_template('chart_families.html', action=action, previous=previous,
+                               families=sorted(families, key=lambda row: row['label'].casefold()))
+
     def gallery_page(guided, action, category, previous, prior_request, revision):
         query = request.args.get('q', '').strip()[:120]
         requested_page = request.args.get('page', 1, type=int)
@@ -1589,7 +1625,20 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             if not family or family not in available:
                 abort(404)
             inventory = [item for item in inventory if award_family(item['path']) == family]
-        folders = sorted({PurePosixPath(item['path']).parent.as_posix() for item in inventory}) if category in EXAMPLES else []
+        chart = request.args.get('chart_family') if category == 'chart' else None
+        chart_label = None
+        if category == 'chart':
+            from .series_groups import chart_family, chart_families, chart_name
+            if chart not in chart_families() and not (action == 'delete' and chart == 'other'):
+                abort(404)
+            inventory = [item for item in inventory if (chart_family(item['path']) or 'other') == chart]
+            chart_label = chart_name(chart)
+            if action != 'delete':
+                # One card for each chart pair. The editor reviews both variants.
+                color_names = {PurePosixPath(item['path']).name for item in inventory if item['path'].startswith('chart/color/')}
+                inventory = [item for item in inventory if item['path'].startswith('chart/color/')
+                             or PurePosixPath(item['path']).name not in color_names]
+        folders = sorted({PurePosixPath(item['path']).parent.as_posix() for item in inventory}) if category in EXAMPLES and not chart else []
         folder = request.args.get('folder', '')
         if folder and folder not in folders:
             abort(404)
@@ -1603,7 +1652,7 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                                previous=previous, query=query, matches=matches[start:start+page_size],
                                count=len(matches), page=page, pages=pages, page_size=page_size, page_sizes=page_sizes,
                                gallery_error=gallery_error, folders=folders, folder=folder,
-                               award_family=family, award_label=award_family_name(family),
+                               award_family=family, award_label=award_family_name(family), chart_family=chart, chart_label=chart_label,
                                delete_limit=guided.DELETE_SELECTION_LIMIT)
 
     @app.post('/delete/<category>/selection')
@@ -1618,6 +1667,7 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             raise Invalid('Deletion requests use the selected published artwork.')
         gallery_options = dict(q=request.args.get('q', '')[:120], folder=request.args.get('folder') or None,
                                award_family=request.args.get('award_family') if category == 'awards' else None,
+                               chart_family=request.args.get('chart_family') if category == 'chart' else None,
                                page=request.args.get('page', 1, type=int),
                                per_page=request.args.get('per_page', 10, type=int))
         back_url = url_for('new', action='delete', category=category, **gallery_options)
@@ -1636,6 +1686,10 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
                 from .poster_categories import award_family
                 if award_family(path) != gallery_options['award_family']:
                     raise Invalid('Select posters from the chosen award family.')
+            if gallery_options['chart_family']:
+                from .series_groups import chart_family
+                if (chart_family(path) or 'other') != gallery_options['chart_family']:
+                    raise Invalid('Select posters from the chosen chart family.')
             key = collision_key(path)
             if key in keys:
                 raise Invalid('Select each destination only once.')
@@ -1682,7 +1736,8 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         except Invalid as error:
             return review_page(str(error), shared, individual)
         return render_template('delete_selection.html', category=category, back_url=back_url,
-                               submitted=list(zip(created, selection, strict=True)), award_family=gallery_options['award_family']), 201
+                               submitted=list(zip(created, selection, strict=True)), award_family=gallery_options['award_family'],
+                               chart_family=gallery_options['chart_family']), 201
 
     @app.get('/published/<category>/<blob>.jpg')
     def replacement_thumbnail(category, blob):
