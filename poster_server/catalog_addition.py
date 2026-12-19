@@ -26,7 +26,9 @@ def binding(item, logo, *, white=False):
     request = item['request']
     intent = request['guided']
     dependency_id = intent.get('catalog_dependency_id')
-    uses_template_source = intent.get('logo_kind') in {'text', 'background'} or dependency_id is not None
+    inherited_rating = intent.get('rating_system', {}).get('inherited')
+    uses_template_source = (intent.get('logo_kind') in {'text', 'background'} or dependency_id is not None
+                            or inherited_rating)
     if not uses_template_source and (not logo or not logo.get('sha256')
                           or (logo['previous'] is not None and logo['change'] != 'unchanged')):
         raise Invalid('Save and preview a new revision to include the catalog logo.')
@@ -74,6 +76,9 @@ def binding(item, logo, *, white=False):
     elif intent.get('poster_name_only') or text:
         record['caption'] = dict(mode='shared' if text else 'none', key=None, template_key=None,
                                  text=text, case='upper', direction='auto', fallback=None)
+    if inherited_rating:
+        record['color_assignment'].update(origin='inherited', parent=request['template'],
+                                          relationship='rating-system')
     if language_pair and white:
         parent = f"{pair_category(category, 'white')}.{item['id']}"
         record['color_assignment'].update(origin='inherited', parent=parent, relationship='language-pair')
@@ -134,6 +139,33 @@ def changes(github, tree, snapshot, members, store):
                     or template['composer']['base_color'].upper() != color
                     or template['output']['directory'] != record['output']['directory']):
                 raise Invalid('The selected separator palette changed. Create a corrected revision.')
+        related_rating = False
+        rating_palette = False
+        rating = member.get('rating_system')
+        if rating:
+            from .rating_editor import folder, shared_settings
+
+            group = rating['group']
+            active_group = [row for row in records if row['category'] == 'ContentRating'
+                            and row['id'] not in retired and folder(row['output']['remote_paths'].get('en', '')) == group
+                            and row['id'] != identity]
+            if rating['new_mode'] and active_group and not present:
+                raise Invalid('The rating system already exists. Add a rating to the existing system.')
+            if rating.get('palette_reuse'):
+                from create_defaults.bulk.rating_systems import country_system
+                rating_palette = country_system(group) and any(
+                    row['composer']['base_color'].upper() == color for row in active_group)
+                if not rating_palette:
+                    raise Invalid('The selected country rating palette changed.')
+            if rating['inherited']:
+                if (record['color_assignment']['parent'] not in {row['id'] for row in active_group}
+                        or any(shared_settings(row) != shared_settings(record) for row in active_group)):
+                    raise Invalid('The rating system’s shared artwork changed. Create a corrected revision.')
+                path = 'create_defaults/' + record['composer']['logo']
+                _, source = read(path, required=True)
+                if hashlib.sha256(source).hexdigest() != rating['source_hash']:
+                    raise Invalid('The shared catalog logo changed. Create a corrected revision.')
+                related_rating = True
         related_language = False
         category = record['category'].lower()
         assignment = record['color_assignment']
@@ -152,14 +184,14 @@ def changes(github, tree, snapshot, members, store):
         else:
             if identity in entries or references.get(collision_key(destination)):
                 raise Invalid(f'{destination} is already reserved in the live DIC catalog.')
-            if color in occupied_colors and not (palette_source or related_language):
+            if color in occupied_colors and not (palette_source or related_language or related_rating or rating_palette):
                 raise Invalid(f'Background color {color} is already used. Save a corrected revision with an available color.')
             entries[identity] = index_entry
             occupied_colors.add(color)
             additions.setdefault(record['category'].lower(), []).append(record)
 
         accepted[identity] = record
-        if record['composer']['logo'] == 'transparent.png' or palette_source or dependencies:
+        if record['composer']['logo'] == 'transparent.png' or palette_source or dependencies or related_rating:
             continue
         logo = member['companions']['logo']
         folder = store.directory(member['id'], member['revision'])

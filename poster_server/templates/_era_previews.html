@@ -1,9 +1,10 @@
 {% from '_background_color.html' import preview_background %}
 {% set group = item.request.era_group %}
-<h2>{{ group.targets|length }} related posters</h2>
+<h2>{{ group.targets|length }} related poster{{ 's' if group.targets|length != 1 else '' }}</h2>
 {% if group.scope.color_changed %}<p>Shared background {{ group.scope.color }}</p>{% endif %}
+{% if group.scope.logo_changed %}<p>{{ 'Shared rating logo updated' if group.scope.shared else 'Rating logo updated' }}</p>{% endif %}
 {% if group.scope.font_changed %}<p>Decade font {{ group.scope.font.rsplit('/',1)[-1] }}</p>{% endif %}
-{% if group.preview_paths is defined %}
+{% if group.preview_paths is defined and group.preview_paths|length < group.targets|length %}
 <p class="muted">Previewing {{ group.preview_paths|length }} of {{ group.targets|length }} posters. Studio renders the remaining approved artwork during publication.</p>
 {% endif %}
 <div class="era-pairs">

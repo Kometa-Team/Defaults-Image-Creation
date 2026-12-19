@@ -129,6 +129,14 @@ def validate_caption(request):
 
         validate(request)
         return
+    if intent.get('proposed') and intent.get('category') == 'contentrating' and intent.get('rating_system'):
+        from .rating_editor import rating_code, caption_for, identity_for
+        rating = intent['rating_system']
+        code = rating_code(request['title'], rating['style'])
+        if (caption != caption_for(code, rating['style'])
+                or intent['destination'] != identity_for(rating['group'], code)):
+            raise Invalid('The rating code and caption must match the selected system.')
+        return
     if intent.get('proposed') and intent.get('category') == 'genre':
         caption = request['title'].upper()
     if not caption:

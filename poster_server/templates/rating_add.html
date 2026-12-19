@@ -1,0 +1,50 @@
+{% extends 'base.html' %}
+{% from '_background_color.html' import preview_background %}
+{% block content %}
+<a class="back" href="{{ url_for('new', action='add', category=category, propose=1) }}">Choose another rating system</a>
+<h1>{% if new_mode %}Create a {{ 'country' if new_mode == 'country' else 'shared-logo' }} rating system{% else %}Add a {{ system_name(group) }} rating{% endif %}</h1>
+<div class="split">
+  <section class="panel">
+    <h2>{{ 'Published starting point' if reference else policy.name ~ ' criteria' }}</h2>
+    <p>{{ policy.criteria }}</p>
+    {% if style == 'country' %}<p>Use the official rating symbol. Studio keeps the white icon centered at the existing country rating dimensions. Existing country palette colors can be reused.</p>
+    {% else %}<p>Every rating uses the same white logo, placement, dimensions and background color. Studio generates the rating caption automatically in Comfortaa.</p>{% endif %}
+    {% if reference %}
+    <figure><img class="category-example" src="{{ url_for('replacement_thumbnail', category=category, blob=reference.blob) }}" alt="{{ base }}">
+      <figcaption><code>{{ base }}</code>{{ preview_background(catalog_background(base)) }}</figcaption></figure>
+    {% else %}
+    {% for example in category_examples(category, key) %}
+    <figure><img class="category-example" src="{{ example.image_url }}" alt="{{ example.path }}">
+      <figcaption><code>{{ example.path }}</code>{{ preview_background(example.background) }}</figcaption></figure>
+    {% endfor %}
+    {% endif %}
+  </section>
+  <section class="panel">
+    <h2>Artwork settings</h2>
+    <form method="post" enctype="multipart/form-data" data-replace-form>
+      <input type="hidden" name="csrf" value="{{ session.csrf }}">
+      {% if previous %}<input type="hidden" name="expected_revision" value="{{ revision }}">{% endif %}
+      {% if new_mode == 'country' %}
+      <label>Country or territory<select name="system" required><option value="">Choose a country</option>
+        {% for value, name in countries %}<option value="{{ value }}"{% if value == group %} selected{% endif %}>{{ name }} ({{ value|upper }})</option>{% endfor %}
+      </select></label>
+      {% elif new_mode == 'provider' %}
+      <label>Rating system code<input name="system" pattern="[a-zA-Z][a-zA-Z0-9]{2,31}" maxlength="32" value="{{ group }}" placeholder="imdb" required></label>
+      <label>Rating format<select name="style"><option value="rated"{% if style == 'rated' %} selected{% endif %}>Rated code (RATED PG-13)</option><option value="age"{% if style == 'age' %} selected{% endif %}>Minimum age (AGE 12+)</option></select></label>
+      {% endif %}
+      {% if not repair %}
+      <label>{{ 'Age or NR' if style == 'age' and not new_mode else 'Rating code' }}<input name="poster_name" maxlength="24" value="{{ code }}" required></label>
+      {% else %}<p>Catalog rating <strong>{{ code }}</strong></p>{% endif %}
+      {% if inherited or repair %}
+      <p>Studio uses the existing catalog logo and background.</p>
+      {{ preview_background(background_details(color, 'Background color')) }}
+      {% else %}
+      <label>Transparent PNG rating logo<input type="file" name="source" accept="image/png"{% if not keep_logo %} required{% endif %}>{% if keep_logo %}<small>Leave blank to keep the current logo.</small>{% endif %}</label>
+      {% include '_poster_color.html' %}
+      {% endif %}
+      <div class="actions"><button>Save draft<span class="preview-spinner" aria-hidden="true" hidden></span></button></div>
+      <p class="small muted" data-replace-status role="status"></p><p class="notice" data-replace-error role="alert" hidden></p>
+    </form>
+  </section>
+</div>
+{% endblock %}

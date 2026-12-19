@@ -29,7 +29,7 @@ def test_catalog_category_entry_points(studio, category):
     add = f'/posters/new?action=add&category={category}&propose=1'
     page = studio.author.get(add, base_url=ORIGIN, follow_redirects=True)
     assert page.status_code == 200
-    assert b'Artwork settings' in page.data or b'Save and preview both' in page.data
+    assert b'Artwork settings' in page.data or b'Save and preview both' in page.data or b'Choose a rating system' in page.data
     assert b'Find a catalog poster' not in page.data
     catalog = f'/posters/new?action=add&category={category}&catalog=1'
     page = studio.author.get(catalog + '&' + urlencode({'q': path}), base_url=ORIGIN)
@@ -51,6 +51,8 @@ def test_catalog_category_entry_points(studio, category):
     data = {'csrf': field(page, 'csrf')}
     if category in {'year', 'decade'}:
         data.update(background='#123456', font=poster_categories.catalog(category)[0][key].data['composer']['font'])
+    elif category == 'contentrating':
+        data['background'] = guided.nearby_background('#123456', guided.catalog_backgrounds())
     else:
         data['published_blob'] = field(page, 'published_blob')
     target = studio.author.post(f'/posters/new?action=replace&category={category}&poster={key}',
@@ -372,6 +374,9 @@ def test_add_browser_save_creates_new_destination_with_a_full_catalog(studio, ca
     else:
         url = f'/posters/new?action=add&category={category}&propose=1'
     page = studio.author.get(url, base_url=ORIGIN, follow_redirects=True)
+    if category == 'contentrating' and starting == 'fresh':
+        assert b'Choose a rating system' in page.data
+        page = studio.author.get(url + '&poster=' + guided.template_example(category), base_url=ORIGIN)
     assert page.status_code == 200, page.text
     assert b'Find a catalog poster' not in page.data
     assert b'Add artwork to an existing catalog entry' not in page.data
@@ -506,8 +511,10 @@ def test_start_fresh_displays_published_category_examples(studio, category, monk
     monkeypatch.setattr(replacement, 'raw_image', lambda session, path, digest, image_format, head:
                         studio.remote.blobs[digest])
 
-    page = studio.author.get(f'/posters/new?action=add&category={category}&propose=1',
-                             base_url=ORIGIN, follow_redirects=True)
+    url = f'/posters/new?action=add&category={category}&propose=1'
+    if category == 'contentrating':
+        url += '&poster=' + key
+    page = studio.author.get(url, base_url=ORIGIN, follow_redirects=True)
     assert page.status_code == 200, page.text
     assert guided.CATEGORIES[category]['criteria'].encode() in page.data
     links = [unescape(link) for link in re.findall(r'src="([^"]+/examples/[^"]+)"', page.text)]

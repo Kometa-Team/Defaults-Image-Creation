@@ -33,9 +33,9 @@
   <input type="hidden" name="category" value="{{ category }}">
   <label>Find published artwork<input type="search" name="q" value="{{ query }}" maxlength="120"></label>
   {% if folders | length > 1 %}
-  <label>Variant or family<select name="folder">
+  <label>{{ 'Rating system' if category == 'contentrating' else 'Variant or family' }}<select name="folder">
     <option value="">All</option>
-    {% for value in folders %}<option{% if value == folder %} selected{% endif %}>{{ value }}</option>{% endfor %}
+    {% for value in folders %}<option value="{{ value }}"{% if value == folder %} selected{% endif %}>{{ (rating_system_name(value.rsplit('/', 1)[-1]) if '/' in value else 'Other ratings') if category == 'contentrating' else value }}</option>{% endfor %}
   </select></label>
   {% endif %}
   <label class="poster-page-size">Posters per page

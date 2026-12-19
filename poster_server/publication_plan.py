@@ -141,14 +141,17 @@ def approved_member(store, item, *, require_pair=True):
 
         group = item['request']['era_group']
         member['era_artwork'] = member_artwork(item)
-        member['era_settings'] = dict(scope=group['scope'], updates=group['updates'],
-                                      paths=[row['path'] for row in group['targets']])
+        settings_key = 'rating_settings' if group.get('kind') == 'rating' else 'era_settings'
+        member[settings_key] = dict(scope=group['scope'], updates=group['updates'],
+                                    paths=[row['path'] for row in group['targets']])
         if previous and previous['sha256'] == member['sha256']:
             member['change'] = 'unchanged'
     if catalog_add:
         from .catalog_addition import binding
 
         member['catalog_add'] = binding(item, companions.get('logo'))
+        if rating := intent.get('rating_system'):
+            member['rating_system'] = dict(rating, source_hash=item['source_hash'])
     if intent.get('aspect_color'):
         from .aspect_settings import binding as aspect_binding
 
@@ -258,7 +261,7 @@ def matches_destination(member, occupied):
 
 
 def catalog_operation(member):
-    return next((key for key in ('retirement', 'rename', 'catalog_add', 'era_settings', 'aspect_color') if member.get(key)), None)
+    return next((key for key in ('retirement', 'rename', 'catalog_add', 'era_settings', 'aspect_color', 'rating_settings') if member.get(key)), None)
 
 
 def preview(store, actor, selected=None, *, client=None):
@@ -327,7 +330,7 @@ def preview(store, actor, selected=None, *, client=None):
     plan = batch_plan(manifest, max_files=max_files, max_bytes=max_bytes, member_cost=member_cost)
     if any(catalog_operation(member) for member in eligible):
         batches = []
-        for change in (None, 'retirement', 'rename', 'catalog_add', 'era_settings', 'aspect_color'):
+        for change in (None, 'retirement', 'rename', 'catalog_add', 'era_settings', 'aspect_color', 'rating_settings'):
             group = [member for member in eligible if catalog_operation(member) == change]
             grouped = sealed(dict(kind=manifest['kind'], baseline=manifest['baseline'], members=group))
             batches.extend(batch_plan(grouped, max_files=max_files, max_bytes=max_bytes, member_cost=member_cost)['batches'])

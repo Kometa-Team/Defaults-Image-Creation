@@ -286,6 +286,8 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         return redirect(url_for('login'))
 
     from .variants import pair_labels
+    from create_defaults.bulk.rating_systems import system_name as rating_system_name
+    app.jinja_env.globals['rating_system_name'] = rating_system_name
     from .guided import ACTION_LABELS, CATEGORIES, LOGO_COLOR_LABELS, NAME_ONLY_CATEGORIES, WHITE_LOGO_CATEGORIES
     app.jinja_env.globals.update(action_labels=ACTION_LABELS, white_logo_categories=WHITE_LOGO_CATEGORIES,
                                  logo_color_labels=LOGO_COLOR_LABELS, name_only_categories=NAME_ONLY_CATEGORIES, pair_labels=pair_labels)
@@ -312,7 +314,14 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
 
     def submission_category_label(metadata):
         category = submission_category(metadata)
-        return submission_categories.get(grouped_category(category))
+        label = submission_categories.get(grouped_category(category))
+        if category == 'contentrating':
+            from create_defaults.bulk.rating_systems import system_name
+            from .rating_editor import folder
+            group = folder(metadata.get('guided', {}).get('destination', ''))
+            if group:
+                return f'{label} · {system_name(group)}'
+        return label
 
     def submission_action(metadata):
         intent = metadata.get('guided', {})
@@ -792,6 +801,15 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         from .publication_plan import collision_key
         from .replacement import companion_blobs, companion_image, current, current_artwork
 
+        if (category == 'contentrating' and action == 'add' and (proposing or base or key)
+                and not (key and not proposing and not base and guided.catalog_targets(category).get(key, ('', ''))[1] == 'content_rating/other.jpg')):
+            from .rating_editor import add
+            return add(store, key, previous, prior_item, base, proposing)
+        if category == 'contentrating' and action == 'replace' and key:
+            from .rating_editor import folder
+            if folder(guided.catalog_targets(category).get(key, ('', ''))[1]):
+                from .rating_groups import editor
+                return editor(store, key, previous, prior_item)
         if base:
             guided.canonical_path(base, category)
         if (key is None and (base or proposing) and request.args.get('catalog') != '1'

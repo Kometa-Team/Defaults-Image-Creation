@@ -48,8 +48,8 @@ CRITERIA = {
         'Both Color and White posters are required, with matching filenames and companion overlays.'
     ),
     'contentrating': (
-        'Choose the rating region and enter the rating code. Use the official transparent PNG rating icon. '
-        'White logos are standard. The Other layout uses an English caption.'
+        'Choose an existing rating system or create a new provider or ISO 3166 country system. '
+        'Provider ratings share one white logo and background; country ratings use their official white rating symbols.'
     ),
     'country': (
         'Enter the English country or territory name and use its official flag artwork. '

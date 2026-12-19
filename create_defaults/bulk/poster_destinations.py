@@ -17,7 +17,6 @@ ROOTS = {
 DIRECTORIES = {category.lower(): directory for category, directory in ROOTS.items()}
 VARIANT_FOLDERS = {
     'chart': {'color', 'white'}, 'country': {'color', 'white'},
-    'contentrating': {'au', 'cs', 'de', 'mal', 'nz', 'uk', 'us'},
     'decade': {'best'}, 'network': {'color', 'white'}, 'resolution': {'standards'},
     'streaming': {'color', 'white'}, 'year': {'best'},
 }
@@ -42,6 +41,10 @@ def belongs(path, category):
     if category in {'awards', 'separators'}:
         depth = 2 if category == 'awards' else 1
         return 1 <= len(folders) <= depth and all(re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]*', f) for f in folders)
+    if category == 'contentrating':
+        from .rating_systems import valid_system
+
+        return (len(folders) == 1 and valid_system(folders[0])) if folders else filename == 'other.jpg'
     if folders:
         return len(folders) == 1 and folders[0] in VARIANT_FOLDERS.get(category, ())
     return category not in BRANCHED
