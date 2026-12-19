@@ -112,8 +112,9 @@ def test_based_on_translation_appears_in_queue_and_blocks_publication(studio, mo
         queue = client.get('/posters/?action=add&category=based&issue=translation', base_url=ORIGIN)
         assert saved.location.encode() in queue.data and b'Missing translation' in queue.data
         assert b'issue=translation' in queue.data
-        empty = client.get('/posters/?issue=color', base_url=ORIGIN)
-        assert saved.location.encode() not in empty.data
+        for selection in ('color', 'none', 'ready'):
+            empty = client.get('/posters/?issue=' + selection, base_url=ORIGIN)
+            assert saved.location.encode() not in empty.data
     review = studio.reviewer.get(saved.location + '/destination', base_url=ORIGIN)
     assert b'TRANSLATION NOT FOUND' in review.data
     assert b'key_names-&gt;based_on_a_biography' in review.data
@@ -123,6 +124,9 @@ def test_based_on_translation_appears_in_queue_and_blocks_publication(studio, mo
     assert studio.author.get(saved.location + '/1/caption-status', base_url=ORIGIN).json == {'state': 'ready'}
     assert b'name="confirm"' in studio.plan(identity).data
     assert saved.location.encode() not in studio.reviewer.get('/posters/?issue=translation', base_url=ORIGIN).data
+    clear = studio.reviewer.get('/posters/?issue=none', base_url=ORIGIN)
+    assert saved.location.encode() in clear.data and b'No issues (1)' in clear.data
+    assert saved.location.encode() not in studio.reviewer.get('/posters/?issue=ready', base_url=ORIGIN).data
     report = studio.store.item(identity)['report']
     report['warnings'] = ['Review the preview']
     with studio.store.db() as db:
@@ -130,3 +134,4 @@ def test_based_on_translation_appears_in_queue_and_blocks_publication(studio, mo
     queue = studio.reviewer.get('/posters/?issue=validation', base_url=ORIGIN)
     assert saved.location.encode() in queue.data and b'Validation warning' in queue.data
     assert saved.location.encode() in studio.reviewer.get('/posters/?issue=attention', base_url=ORIGIN).data
+    assert saved.location.encode() not in studio.reviewer.get('/posters/?issue=none', base_url=ORIGIN).data
