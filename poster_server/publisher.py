@@ -207,7 +207,7 @@ def files_for(lease):
             expected[member['destination']] = (member, None, None)
             continue
         path = regular(folder,member['asset'])
-        if member['asset'] in {'poster.jpg', 'white/poster.jpg'} or re.fullmatch(r'(?:era-publication/)?era/[0-9]{1,2}\.jpg', member['asset']):
+        if member['asset'] in {'poster.jpg', 'white/poster.jpg'} or re.fullmatch(r'(?:era-publication/)?era/[0-9]{1,4}\.jpg', member['asset']):
             _check_image(path)
         with path.open('rb') as stream:
             data = stream.read(member['size']+1)
@@ -445,6 +445,9 @@ def catalog_edits(github, tree, members, store):
             from .aspect_settings import changes
 
             return changes(github, tree, snapshot, members)
+        if members[0].get('award_settings'):
+            from .award_groups import catalog_changes
+            return catalog_changes(github, tree, snapshot, members, store)
         if members[0].get('rating_settings'):
             from .rating_groups import catalog_changes
 
@@ -496,6 +499,7 @@ def stage_catalog(github, lease, branch, head, tree, edits, members):
         'era_settings': 'Update approved Year and Decade settings',
         'aspect_color': 'Update approved Aspect background colors',
         'rating_settings': 'Update approved content rating artwork settings',
+        'award_settings': 'Update approved award family artwork settings',
         'country_settings': 'Update approved Country poster pairs',
     }[catalog_operation(members[0])]
     try:
@@ -549,7 +553,7 @@ def stage_catalog(github, lease, branch, head, tree, edits, members):
 
 
 def update_catalog(github, lease, members):
-    prefix = {'rename': 'rename', 'retirement': 'retire', 'catalog_add': 'add', 'era_settings': 'era', 'aspect_color': 'aspect', 'rating_settings': 'rating', 'country_settings': 'country'}[catalog_operation(members[0])]
+    prefix = {'rename': 'rename', 'retirement': 'retire', 'catalog_add': 'add', 'era_settings': 'era', 'aspect_color': 'aspect', 'rating_settings': 'rating', 'country_settings': 'country', 'award_settings': 'award'}[catalog_operation(members[0])]
     branch = f'poster-studio/{prefix}-' + lease.id
     receipt = lease.catalog_receipt()
     pull = github.find_pull(branch, receipt['pr'] if receipt else None)
@@ -578,7 +582,7 @@ def update_catalog(github, lease, members):
         catalog_edits(github, tree, members, lease.store)
         return False
     if pull['state'] == 'closed' and pull['merged'] is False:
-        raise Failure('Catalog retirement draft closed without a merge')
+        raise Failure('Draft closed without a merge' if prefix == 'award' else 'Catalog retirement draft closed without a merge')
     if pull['state'] != 'closed' or pull['merged'] is not True or not pull['merged_at']:
         raise Failure('Catalog retirement merge has not been confirmed', retry=True)
     merge = oid(pull['merge_commit_sha'])
@@ -586,7 +590,7 @@ def update_catalog(github, lease, members):
     if history['status'] not in {'ahead', 'identical'} or history['merge_base_commit']['sha'] != merge:
         raise Failure('Catalog retirement merge is not reachable from DIC main', retry=True)
     if catalog_edits(github, tree, members, lease.store):
-        if prefix in {'add', 'rename', 'era', 'aspect', 'rating', 'country'}:
+        if prefix in {'add', 'rename', 'era', 'aspect', 'rating', 'country', 'award'}:
             raise Failure('DIC main does not contain the approved catalog change')
         raise Failure('DIC main still contains a reference to the approved deletion')
     if github.ref(catalog.BRANCH) != head:
@@ -630,7 +634,7 @@ def run_once(store, github, catalog_github=None):
                     raise Failure('DIC main advanced before opening the artwork draft', retry=True)
 
         if pr is None and not expected and catalog_members and all(
-                (member.get('era_settings') or member.get('rating_settings')) for member in lease.batch['members']):
+                (member.get('era_settings') or member.get('rating_settings') or member.get('award_settings')) for member in lease.batch['members']):
             files = [file for member in catalog_members for file in member_files(member)]
             head, occupied = destinations(github, [file['destination'] for file in files])
             if not all(matches_destination(file, occupied) for file in files):

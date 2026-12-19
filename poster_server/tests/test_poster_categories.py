@@ -26,12 +26,13 @@ from test_publisher import MERGE, image_bytes
 def test_catalog_category_entry_points(studio, category):
     path = poster_categories.EXAMPLES[category][1]
     key = next(key for key, (_, target) in guided.catalog_targets(category).items() if target == path)
-    add = f'/posters/new?action=add&category={category}&propose=1'
+    family_query = '&award_family=pca' if category == 'awards' else ''
+    add = f'/posters/new?action=add&category={category}&propose=1' + family_query
     page = studio.author.get(add, base_url=ORIGIN, follow_redirects=True)
     assert page.status_code == 200
     assert b'Artwork settings' in page.data or b'Save and preview both' in page.data or b'Choose a rating system' in page.data
     assert b'Find a catalog poster' not in page.data
-    catalog = f'/posters/new?action=add&category={category}&catalog=1'
+    catalog = f'/posters/new?action=add&category={category}&catalog=1' + family_query
     page = studio.author.get(catalog + '&' + urlencode({'q': path}), base_url=ORIGIN)
     assert path.encode() in page.data
     studio.remote.put(path, image_bytes('JPEG', (10, 20, 30)))
@@ -42,7 +43,7 @@ def test_catalog_category_entry_points(studio, category):
     assert b'Published starting point' in reference.data
     assert b'Find a catalog poster' not in reference.data
     for action in ('replace', 'delete'):
-        page = studio.author.get(f'/posters/new?action={action}&category={category}', base_url=ORIGIN)
+        page = studio.author.get(f'/posters/new?action={action}&category={category}' + family_query, base_url=ORIGIN)
         assert page.status_code == 200
         assert b'/posters/published/' in page.data
     page = studio.author.get(f'/posters/new?action=replace&category={category}&poster={key}', base_url=ORIGIN)
@@ -51,7 +52,7 @@ def test_catalog_category_entry_points(studio, category):
     data = {'csrf': field(page, 'csrf')}
     if category in {'year', 'decade'}:
         data.update(background='#123456', font=poster_categories.catalog(category)[0][key].data['composer']['font'])
-    elif category == 'contentrating':
+    elif category in {'contentrating', 'awards'}:
         data['background'] = guided.nearby_background('#123456', guided.catalog_backgrounds())
     else:
         data['published_blob'] = field(page, 'published_blob')
@@ -375,6 +376,9 @@ def test_add_browser_save_creates_new_destination_with_a_full_catalog(studio, ca
     else:
         url = f'/posters/new?action=add&category={category}&propose=1'
     page = studio.author.get(url, base_url=ORIGIN, follow_redirects=True)
+    if category == 'awards' and starting == 'fresh':
+        assert b'Choose an award family' in page.data
+        page = studio.author.get(url + '&award_family=pca', base_url=ORIGIN, follow_redirects=True)
     if category == 'contentrating' and starting == 'fresh':
         assert b'Choose a rating system' in page.data
         page = studio.author.get(url + '&poster=' + guided.template_example(category), base_url=ORIGIN)
@@ -417,15 +421,24 @@ def test_add_browser_save_creates_new_destination_with_a_full_catalog(studio, ca
         assert 'white_background' not in data
         assert primary['guided']['background'] not in guided.catalog_backgrounds()
         assert primary['guided']['iso_language_code'] == partner['guided']['iso_language_code'] == name
+    if category == 'awards':
+        assert item['request']['guided']['background'] == guided.catalog_backgrounds_by_path(category)['award/pca/winner.jpg']
+        assert item['request']['guided']['award_family_source']
+        assert b'name="source"' not in page.data and b'name="background"' not in page.data
     if category == 'separators':
         assert item['request']['guided']['background'] == guided.catalog_backgrounds_by_path(category)[
             'separators/amethyst/collectionless.jpg']
-    if starting == 'fresh' and category in {'audiolanguage', 'separators'}:
+    if starting == 'fresh' and category in {'audiolanguage', 'separators', 'awards'}:
         identity = studio.submit(location, render=True)
         assert studio.decision(location).status_code == 302
         approved = approved_member(studio.store, studio.store.inspect(identity))
-        assert approved['catalog_add']['composer']['logo'] == (
-            'transparent.png' if category == 'audiolanguage' else '@base/amethyst.png')
+        assert approved['catalog_add']['composer']['logo'] == {
+            'audiolanguage': 'transparent.png', 'separators': '@base/amethyst.png',
+            'awards': 'logos_award/PCA.png',
+        }[category]
+        if category == 'awards':
+            assert approved['catalog_add']['color_assignment']['relationship'] == 'award-family'
+            assert approved['catalog_add']['caption']['text'] == '2085'
 
 
 
@@ -515,6 +528,8 @@ def test_start_fresh_displays_published_category_examples(studio, category, monk
     url = f'/posters/new?action=add&category={category}&propose=1'
     if category == 'contentrating':
         url += '&poster=' + key
+    if category == 'awards':
+        url += '&award_family=pca'
     page = studio.author.get(url, base_url=ORIGIN, follow_redirects=True)
     assert page.status_code == 200, page.text
     assert guided.CATEGORIES[category]['criteria'].encode() in page.data

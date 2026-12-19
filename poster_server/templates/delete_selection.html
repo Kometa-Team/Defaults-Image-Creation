@@ -1,7 +1,7 @@
 {% extends 'base.html' %}
 {% from '_background_color.html' import preview_background %}{% block content %}
 {% if submitted %}
-<div data-clear-delete-selection="studio-delete-{{ g.user.id }}-{{ category }}">
+<div data-clear-delete-selection="studio-delete-{{ g.user.id }}-{{ category }}{% if award_family %}-{{ award_family }}{% endif %}">
   <h1>{{ 'Deletion request submitted' if submitted | length == 1 else 'Deletion requests submitted' }}</h1>
   <p>{{ submitted | length }} {{ 'poster is' if submitted | length == 1 else 'posters are' }} awaiting Studio Maintainer review. Each poster stays published until its deletion is merged on GitHub.</p>
   <ul>{% for identity, path in submitted %}

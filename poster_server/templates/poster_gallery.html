@@ -1,14 +1,10 @@
 {% extends 'base.html' %}
-{% macro thumbnail(category, poster) %}
-<span class="gallery-thumbnail">
-  <img src="{{ url_for('replacement_thumbnail', category=category, blob=poster.blob) }}" alt="" loading="lazy" width="360" height="540" data-gallery-thumbnail>
-  <span class="gallery-thumbnail-error" hidden>Preview unavailable</span>
-</span>
-{% endmacro %}
+{% from '_gallery_thumbnail.html' import thumbnail %}
 {% block content %}
-<a class="back" href="{{ url_for('new', revise=previous, action=action, per_page=page_size) }}">Choose another category</a>
+<a class="back" href="{{ url_for('new', revise=previous, action=action, category=category if award_family else none, per_page=page_size) }}">{{ 'Choose another award family' if award_family else 'Choose another category' }}</a>
 {% set group = grouped_category(category) %}
-<h1>{{ {'replace': 'Modify a', 'add': ('Add an' if policy.name[0] | lower in 'aeiou' else 'Add a'), 'delete': 'Delete'}[action] }} {{ (group_labels[group] if group == 'language' and action != 'delete' else policy.name) | lower }} {{ 'posters' if action == 'delete' else 'poster' }}</h1>
+{% set name = award_label if award_family else (group_labels[group] if group == 'language' and action != 'delete' else policy.name)|lower %}
+<h1>{{ 'Delete' if action == 'delete' else ('Modify ' if action == 'replace' else 'Add ') ~ ('an' if name[0]|lower in 'aeiou' else 'a') }} {{ name }} {{ 'posters' if action == 'delete' else 'poster' }}</h1>
 {% if group == 'calendar' or (group == 'language' and action == 'delete') %}
 <nav class="actions submission-filters" aria-label="{{ group_labels[group] }}">
   {% for value in category_groups[group] %}
@@ -19,7 +15,7 @@
 </nav>
 {% endif %}
 {% if action == 'add' %}
-<p><a class="button" href="{{ url_for('new', action='add', category=category, propose=1, revise=previous) }}">Start fresh</a></p>
+<p><a class="button" href="{{ url_for('new', action='add', category=category, propose=1, revise=previous, award_family=award_family or none) }}">Start fresh</a></p>
 <h2>Start from an existing poster</h2>
 {% elif action == 'delete' %}
 <p>Select the published posters you want to delete. You can give them a shared reason or write a reason for each. A Studio Maintainer reviews each request before it can be sent to GitHub for approval.</p>
@@ -31,9 +27,10 @@
   {% if previous %}<input type="hidden" name="revise" value="{{ previous }}">{% endif %}
   <input type="hidden" name="action" value="{{ action }}">
   <input type="hidden" name="category" value="{{ category }}">
+  {% if award_family %}<input type="hidden" name="award_family" value="{{ award_family }}">{% endif %}
   <label>Find published artwork<input type="search" name="q" value="{{ query }}" maxlength="120"></label>
   {% if folders | length > 1 %}
-  <label>{{ 'Rating system' if category == 'contentrating' else 'Variant or family' }}<select name="folder">
+  <label>{{ 'Rating system' if category == 'contentrating' else ('Variant' if award_family else 'Variant or family') }}<select name="folder">
     <option value="">All</option>
     {% for value in folders %}<option value="{{ value }}"{% if value == folder %} selected{% endif %}>{{ (rating_system_name(value.rsplit('/', 1)[-1]) if '/' in value else 'Other ratings') if category == 'contentrating' else value }}</option>{% endfor %}
   </select></label>
@@ -44,12 +41,12 @@
     </select>
   </label>
   <button>Search<span class="preview-spinner" aria-hidden="true" hidden></span></button>
-  {% if query %}<a href="{{ url_for('new', revise=previous, action=action, category=category, per_page=page_size) }}">Clear search</a>{% endif %}
+  {% if query %}<a href="{{ url_for('new', revise=previous, action=action, category=category, per_page=page_size, award_family=award_family or none) }}">Clear search</a>{% endif %}
 </form>
 <p class="small muted" role="status" data-gallery-status></p>
 {% if action == 'delete' %}
-<form action="{{ url_for('deletion_selection', category=category, q=query, folder=folder or none, page=page, per_page=page_size) }}" method="post"
-      data-delete-gallery data-form-progress="Opening deletion review…" data-selection-key="studio-delete-{{ g.user.id }}-{{ category }}" data-selection-limit="{{ delete_limit }}">
+<form action="{{ url_for('deletion_selection', category=category, award_family=award_family or none, q=query, folder=folder or none, page=page, per_page=page_size) }}" method="post"
+      data-delete-gallery data-form-progress="Opening deletion review…" data-selection-key="studio-delete-{{ g.user.id }}-{{ category }}{% if award_family %}-{{ award_family }}{% endif %}" data-selection-limit="{{ delete_limit }}">
   <input type="hidden" name="csrf" value="{{ session.csrf }}">
   <input type="hidden" name="step" value="review">
   <div class="actions delete-gallery-actions">
@@ -72,7 +69,7 @@
     </label>
     {% elif action == 'replace' or poster.base %}
     <a href="{{ url_for('new', revise=previous, action=action, category=category, poster=poster.key if action == 'replace' else none,
-                       base=poster.path if action == 'add' else none, q=query, page=page, per_page=page_size) }}">
+                       award_family=award_family or none, base=poster.path if action == 'add' else none, q=query, page=page, per_page=page_size) }}">
       {{ thumbnail(category, poster) }}
       <span>{{ poster.label }}</span>
     </a>
@@ -85,9 +82,9 @@
 </ul>
 {% if pages > 1 %}
 <nav class="actions" aria-label="Poster gallery pages">
-  {% if page > 1 %}<a data-gallery-page href="{{ url_for('new', revise=previous, action=action, category=category, q=query, folder=folder or none, page=page-1, per_page=page_size) }}">Previous<span class="preview-spinner" aria-hidden="true" hidden></span></a>{% endif %}
+  {% if page > 1 %}<a data-gallery-page href="{{ url_for('new', revise=previous, action=action, category=category, award_family=award_family or none, q=query, folder=folder or none, page=page-1, per_page=page_size) }}">Previous<span class="preview-spinner" aria-hidden="true" hidden></span></a>{% endif %}
   <span>Page {{ page }} of {{ pages }}</span>
-  {% if page < pages %}<a data-gallery-page href="{{ url_for('new', revise=previous, action=action, category=category, q=query, folder=folder or none, page=page+1, per_page=page_size) }}">Next<span class="preview-spinner" aria-hidden="true" hidden></span></a>{% endif %}
+  {% if page < pages %}<a data-gallery-page href="{{ url_for('new', revise=previous, action=action, category=category, award_family=award_family or none, q=query, folder=folder or none, page=page+1, per_page=page_size) }}">Next<span class="preview-spinner" aria-hidden="true" hidden></span></a>{% endif %}
 </nav>
 {% endif %}
 {% else %}

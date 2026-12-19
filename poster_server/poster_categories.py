@@ -25,6 +25,34 @@ EXAMPLES = {
     'subtitlelanguage': ('Subtitle Language', 'subtitle_language/other.jpg'),
     'videoformat': ('Video Format', 'video_format/bluray.jpg'), 'year': ('Year', 'year/1880.jpg'),
 }
+AWARD_FAMILY_NAMES = {
+    'bafta': 'BAFTA', 'berlinale': 'Berlinale', 'cannes': 'Cannes', 'cesar': 'César',
+    'choice': 'Critics Choice', 'emmys': 'Emmys', 'golden': 'Golden Globes',
+    'nfr': 'National Film Registry', 'oscars': 'Oscars', 'pca': "People's Choice Awards",
+    'razzie': 'Razzies', 'sag': 'Screen Actors Guild', 'spirit': 'Independent Spirit Awards',
+    'sundance': 'Sundance', 'tiff': 'TIFF', 'venice': 'Venice',
+}
+
+
+def award_family(path):
+    parts = PurePosixPath(path or '').parts
+    if len(parts) >= 3 and parts[0] == 'award':
+        return parts[1]
+    return 'other' if len(parts) == 2 and parts[0] == 'award' else None
+
+
+def award_family_name(family):
+    return AWARD_FAMILY_NAMES.get(family, family.replace('_', ' ').title() if family else '')
+
+
+def award_sample(paths, family):
+    return min(paths, key=lambda path: (
+        PurePosixPath(path).stem.casefold() != family.casefold(),
+        PurePosixPath(path).stem.casefold() not in {'winner', 'all_time'},
+        len(PurePosixPath(path).parts), path.casefold(),
+    ), default=None)
+
+
 CRITERIA = {
     'aspect': (
         'Enter an aspect ratio such as 1.78. Studio creates the correctly proportioned white television, '
@@ -35,8 +63,8 @@ CRITERIA = {
         'Choose an available ISO 639 language. Studio supplies its English name. Studio creates matching Audio Language and Subtitle Language posters with the same background color and their respective text captions.'
     ),
     'awards': (
-        'Choose the award and variant layout, then enter its year or variant code. '
-        'Use the award-specific transparent PNG logo and catalog caption for the chosen layout.'
+        'Choose the award family and variant layout, then enter its year or variant code. '
+        'Use the shared award logo and background color. Captions follow the catalog translations.'
     ),
     'based': (
         'Choose a suggested source type or enter your own, including A or AN where appropriate. '

@@ -1,0 +1,18 @@
+{% extends 'base.html' %}
+{% from '_gallery_thumbnail.html' import thumbnail %}
+{% block content %}
+<a class="back" href="{{ url_for('new', action=action, revise=previous) }}">Choose another category</a>
+<h1>Choose an award family</h1>
+{% if error %}<p class="notice">{{ error }}</p>{% endif %}
+<ul class="poster-gallery">
+  {% for family in families %}
+  <li>
+    <a data-category-loading href="{{ url_for('new', action=action, category='awards', award_family=family.code, revise=previous, propose=1 if proposing else none, catalog=1 if catalog_destinations else none, per_page=request.args.get('per_page')) }}">
+      {% if family.sample %}{{ thumbnail('awards', family.sample) }}{% else %}<span class="muted">Preview unavailable</span>{% endif %}
+      <span><strong>{{ family.label }}</strong><br><span class="muted">{{ family.count }} published {{ 'poster' if family.count == 1 else 'posters' }}</span><span class="preview-spinner" aria-hidden="true" hidden></span></span>
+    </a>
+  </li>
+  {% else %}<li>No award families available.</li>{% endfor %}
+</ul>
+<p class="small muted" role="status" data-category-status></p>
+{% endblock %}

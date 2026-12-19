@@ -40,6 +40,14 @@
     {% set paired = item.metadata.white_variant %}
     {% set labels = pair_labels(intent.category) if paired else none %}
     <div class="publication-preview-images">
+      {% if item.metadata.era_group and item.metadata.era_group.kind == 'award' %}
+      {% set group = item.metadata.era_group %}
+      {% for row in group.targets if row.path in group.preview_paths %}
+        {% set asset = 'era-' ~ group.targets.index(row) %}
+        {% if row.previous %}<figure><img data-review-src="{{ url_for('image', identity=item.id, revision=item.revision, asset=asset ~ '-prior') }}" alt="Current {{ row.path }}"><figcaption>Current {{ row.path }}{{ preview_background(background_details(row.original_color, 'Background color')) }}</figcaption></figure>{% endif %}
+        <figure><img data-review-src="{{ url_for('image', identity=item.id, revision=item.revision, asset=asset) }}" alt="Proposed {{ row.path }}"><figcaption>Proposed {{ row.path }}{{ preview_background(background_details(row.settings.base_color, 'Background color')) }}</figcaption></figure>
+      {% endfor %}
+      {% else %}
       {% if intent.action != 'delete' and (intent.previous or intent.reference) %}
       <figure><img data-review-src="{{ url_for('image', identity=item.id, revision=item.revision, asset='prior') }}" alt="Current artwork"><figcaption>{{ "Current " ~ labels[0] if paired else "Current artwork" }}{{ preview_background(item.original_background) }}</figcaption></figure>
       {% endif %}
@@ -48,6 +56,7 @@
       {% endif %}
       <figure><img data-review-src="{{ url_for('image', identity=item.id, revision=item.revision, asset='poster') }}" alt="{{ 'Artwork selected for deletion' if intent.action == 'delete' else 'Proposed artwork' }}"><figcaption>{{ 'Artwork selected for deletion' if intent.action == 'delete' else ('Proposed ' ~ labels[0] if paired else 'Proposed artwork') }}{{ preview_background(item.settings.background) }}</figcaption></figure>
       {% if item.metadata.white_variant %}<figure><img data-review-src="{{ url_for('image', identity=item.id, revision=item.revision, asset='white-poster') }}" alt="Paired artwork"><figcaption>Proposed {{ labels[1] }}{{ preview_background(item.white_background) }}</figcaption></figure>{% endif %}
+      {% endif %}
     </div>
     <a href="{{ url_for('detail', identity=item.id, revision=item.revision) }}">Full revision details and artwork files</a>
     {% if item.bulk_eligible %}
@@ -78,11 +87,11 @@
   {% for batch in batches %}
   <div class="publication-batch">
     <div class="actions submission-controls">
-      <strong>{{ batch.members|length }} submission{{ 's' if batch.members|length != 1 else '' }}</strong>
+      <strong>{% if batch.award_parts %}Award family · part {{ batch.award_part + 1 }} of {{ batch.award_parts }}{% else %}{{ batch.members|length }} submission{{ 's' if batch.members|length != 1 else '' }}{% endif %}</strong>
       <span class="badge {{ 'failed' if batch.batch_state == 'needs_attention' else 'approved' if batch.batch_state == 'published' else 'ready_for_review' }}">{{ 'Awaiting catalog merge' if batch.batch_state == 'publishing' and batch.catalog_pr and not batch.pr else batch.batch_state|replace('_', ' ') }}</span>
       {% if batch.catalog_pr %}<a href="https://github.com/Kometa-Team/Defaults-Image-Creation/pull/{{ batch.catalog_pr }}">Catalog PR #{{ batch.catalog_pr }}</a>{% endif %}
       {% if batch.pr %}<a href="https://github.com/Kometa-Team/Default-Images/pull/{{ batch.pr }}">Pull request #{{ batch.pr }}</a>{% endif %}
-      {% if publish_enabled and batch.batch_state == 'needs_attention' and batch.error != 'Draft closed without a merge' %}
+      {% if publish_enabled and batch.batch_state == 'needs_attention' and batch.error not in ('Draft closed without a merge', 'Waiting for the first award publication part') %}
       <form method="post">
         <input type="hidden" name="csrf" value="{{ session.csrf }}">
         <button name="retry" value="{{ batch.batch }}">Retry batch</button>
@@ -147,9 +156,11 @@
   <form method="post">
     <input type="hidden" name="csrf" value="{{ session.csrf }}">
     <input type="hidden" name="scope" value="selected">
+    {% set selected = namespace(ids=[]) %}
     {% for batch in result.plan.batches %}
-    {% for member in batch.members %}
+    {% for member in batch.members if member.id not in selected.ids %}
     <input type="hidden" name="poster" value="{{ member.id }}">
+    {% set selected.ids = selected.ids + [member.id] %}
     {% endfor %}
     {% endfor %}
     <button name="confirm" value="{{ result.plan.sha256 }}">Confirm publication</button>
@@ -168,13 +179,18 @@
         {% if member.country_settings %}<p>Update the Country pair’s catalog map and shared background before drafting the artworks.</p>{% endif %}
         {% if member.aspect_color %}<p>Update the catalog background color before drafting the artwork change.</p>{% endif %}
         {% if member.rating_settings %}<p>Update the rating system catalog settings and {{ member.era_artwork|length + 1 }} related posters with applicable shared artwork.</p>{% endif %}
+        {% if member.award_settings %}
+        <p>Award family publication, part {{ member.award_slice.index + 1 }} of {{ member.award_slice.total }}. {{ member.award_slice.paths|length }} related artwork files.</p>
+        {% if member.award_slice.index == 0 %}<p>Update the shared award logo and background in DIC before publishing the family.</p>{% endif %}
+        <details><summary>Artwork files in this part</summary><ul>{% for path in member.award_slice.paths %}<li>{{ path }}</li>{% endfor %}</ul></details>
+        {% endif %}
         {% if member.era_settings %}
         <p>Update the shared calendar catalog settings and {{ member.era_artwork|length + 1 }} related artwork files.</p>
         <details><summary>Related artwork files ({{ member.era_artwork|length }})</summary>
           <ul>{% for row in member.era_artwork %}<li>{{ row.destination }}</li>{% endfor %}</ul>
         </details>
         {% endif %}
-        {% if member.companions or member.white_variant %}
+        {% if (member.companions or member.white_variant) and not member.award_slice %}
         <details><summary>Poster and companion files</summary><ul>
           {% for poster in (member, member.white_variant) if poster %}
           <li>{{ poster.destination }} · {{ (poster.change if poster.change else ('replace' if poster.previous else 'add'))|capitalize }}</li>

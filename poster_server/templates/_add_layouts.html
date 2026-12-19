@@ -3,7 +3,7 @@
   <summary>Change layout</summary>
   <ul>
     {% for label, template in layouts %}
-    <li>{% if template == key %}{{ label }} (current){% else %}<a href="{{ url_for('new', action='add', category=category, poster=template, propose=1) }}">{{ label }}</a>{% endif %}</li>
+    <li>{% if template == key %}{{ label }} (current){% else %}<a href="{{ url_for('new', action='add', category=category, poster=template, propose=1, award_family=award_family|default(none)) }}">{{ label }}</a>{% endif %}</li>
     {% endfor %}
   </ul>
 </details>

@@ -31,7 +31,8 @@ def base_path(path):
 
 def required(intent):
     from .rating_groups import required as rating_required
-    if rating_required(intent):
+    from .award_groups import required as award_required
+    if rating_required(intent) or award_required(intent):
         return True
     return (intent.get('action') == 'replace' and intent.get('category') in CATEGORIES
             and bool(intent.get('destination') and base_path(intent['destination'])))
@@ -287,6 +288,10 @@ def render(request_, source, folder, *, full=False):
     from tempfile import TemporaryDirectory
     import os
 
+    award_templates = {}
+    if group.get('kind') == 'award':
+        from .award_groups import installed, templates
+        award_templates = dict(templates(installed(group['scope']['group'])))
     generated = {}
     evidence = []
     translations = Translations({'en': ROOT/'create_defaults/fixtures/english/en.yml'})
@@ -294,7 +299,7 @@ def render(request_, source, folder, *, full=False):
         working = Path(scratch)
         (working/'era').mkdir()
         for row in preview_rows(group, full=full):
-            selected = template('default', row['key'])
+            selected = award_templates.get(row['path']) or template('default', row['key'])
             if not matches_calendar_template(selected, row):
                 raise ValueError('A calendar template changed')
             definition = selected['definition']
@@ -322,7 +327,7 @@ def render(request_, source, folder, *, full=False):
             os.replace(working / row['artifact'], folder / row['artifact'])
     primary = next(row for row in evidence if row['path'] == group['scope']['path'])
     validation = {ERA: evidence, 'warnings': []}
-    if group.get('kind') == 'rating':
+    if group.get('kind') in {'rating', 'award'}:
         from .artwork import render_companions
         validation['companions'] = render_companions(request_['guided'], source, folder)
     return dict(artifact='poster.jpg', artifact_hash=primary['sha256'], template_hash=request_['template_hash'],
@@ -339,10 +344,16 @@ def verify(request_, report, folder, *, full=False):
     rows = preview_rows(group, full=full)
     if len(evidence) != len(rows):
         raise ValueError('Incomplete calendar preview')
+    award_templates = {}
+    if group.get('kind') == 'award':
+        from .award_groups import installed, templates
+        award_templates = dict(templates(installed(group['scope']['group'])))
     for row in group['targets']:
-        if not matches_calendar_template(template('default', row['key']), row):
+        selected = award_templates.get(row['path']) or template('default', row['key'])
+        if not matches_calendar_template(selected, row):
             raise ValueError('A calendar template changed')
-        if row['parent'] is None and sha256(confined(ROOT/'create_defaults', row['settings']['font'], must_exist=True)) != row['font_sha256']:
+        if row['parent'] is None and (selected['assets'].get(row['settings']['font'])
+                if award_templates else sha256(confined(ROOT/'create_defaults', row['settings']['font'], must_exist=True))) != row['font_sha256']:
             raise ValueError('The selected font changed')
     for row, proof in zip(rows, evidence, strict=True):
         artifact = regular(folder, row['artifact'])
@@ -359,12 +370,12 @@ def review_preimages(request_):
     for row in group['targets']:
         if not matches_destination(dict(destination=row['path'], previous=row['previous']), occupied):
             raise Invalid('A related poster changed. Create a corrected revision.')
-    if group.get('kind') == 'rating':
+    if group.get('kind') in {'rating', 'award'}:
         from .artwork import paths
         from .replacement import companion_blobs
         intent = request_['guided']
         if companion_blobs(paths(intent['destination'], logo_stem=intent['companion_logo_stem'])) != intent['companions']:
-            raise Invalid('The rating logo or overlays changed. Create a corrected revision.')
+            raise Invalid('The shared logo or overlays changed. Create a corrected revision.')
     return request_['guided']['previous']
 
 def member_artwork(item):
@@ -413,7 +424,7 @@ def publication_artifacts(lease, member):
         proofs = {row['path']: row for row in result['validation'][ERA]}
         for sample in item['report'][ERA]:
             if proofs.get(sample['path']) != sample:
-                raise Invalid('A generated calendar poster differs from the approved preview.')
+                raise Invalid('A generated poster differs from the approved group preview.')
         return proofs
 
     if output.is_dir():
@@ -444,12 +455,12 @@ def publication_artifacts(lease, member):
                                   str(working), '--full'], cwd=ROOT, env=env,
                                  timeout=max(90, len(group['targets'])*12))
         except DiagnosticError as error:
-            raise Invalid('The calendar publication renderer did not finish.') from error
+            raise Invalid('The grouped artwork renderer did not finish.') from error
         finally:
             stopped.set()
             thread.join()
         if lost.is_set() or result.returncode != 0:
-            raise Invalid('The calendar publication renderer could not complete the approved group.')
+            raise Invalid('The grouped artwork renderer could not complete the approved group.')
         proofs = verify_result(working)
         lease.guard()
         working.rename(output)
