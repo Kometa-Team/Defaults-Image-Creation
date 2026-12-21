@@ -30,7 +30,8 @@ def matches_identity(recorded, category):
     current = identity()
     previous = dict(current, studio='ba028b799b63a6cc501b5164ebef7cad4a0507b3326ef4cfa2256383c0083544')
     guided_predecessor = dict(current, studio='c9ffe703ae170af193e24f23881044c06a48ebd2fe3a0613054f25579cf1f42b')
-    return (recorded == current or (category in LEGACY and recorded == guided_predecessor)
+    background_predecessor = dict(current, studio='5e421fbe52bdeb6a47b3c631b07eb251d52e2b62f14e4dac52bd3bbc26f84b13')
+    return (recorded in (current, background_predecessor) or (category in LEGACY and recorded == guided_predecessor)
             or (category in {'genre', 'playlist'} and recorded == previous))
 
 
@@ -122,7 +123,8 @@ def companion_rows(item):
     if generated is None:
         return {}
     rows = {}
-    for asset, path in paths(intent['destination'], logo_stem=intent.get('companion_logo_stem')).items():
+    for asset, path in paths(intent['destination'], logo_stem=intent.get('companion_logo_stem'),
+                             logo_kind=intent.get('logo_kind', 'logo')).items():
         previous = intent['companions'][asset]
         proof = generated[asset]
         unchanged = proof is None or proof['blob'] == previous

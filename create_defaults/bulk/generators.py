@@ -91,7 +91,10 @@ def separator_variants(base, parameters):
         value = _child(base, parameters["filename"], "separators/" + item["name"])
         value["composer"]["base_color"] = normalize_hex(item["base_color"])
         value["composer"]["logo"] = "@base/" + item["name"] + ".png"
-        value["layout"]["measurement"]["evidence_sha256"] = item["evidence_sha256"]
+        if value["layout"]["kind"] == "captured_fit":
+            value["layout"]["measurement"]["evidence_sha256"] = item["evidence_sha256"]
+        elif item["evidence_sha256"] is not None:
+            raise BulkError("invalid_generator", "Fixed separator captions do not carry captured fitting evidence")
         yield Definition.create(value)
 
 

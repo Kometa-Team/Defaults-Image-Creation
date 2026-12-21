@@ -160,7 +160,13 @@ def render(request_, source, folder, *, full=False):
                         fingerprint(selected['version']), proposals=False)['state'] == 'geometric_failure':
                 raise ValueError('The family caption does not fit its layout')
             options['font'] = font
-            options['logo'] = sources[branch_for(row['path'])]
+            if group['scope']['category'] == 'separators':
+                background = confined(ROOT/'create_defaults', options['logo'], must_exist=True)
+                if sha256(background) != selected['assets'][options['logo']]:
+                    raise ValueError('A separator background changed')
+                options['logo'] = background
+            else:
+                options['logo'] = sources[branch_for(row['path'])]
             artifact = working / row['artifact']
             artifact.parent.mkdir(parents=True, exist_ok=True)
             create_poster(PosterOptions(**options), output_path=artifact, asset_dir=ROOT/'create_defaults')
@@ -183,8 +189,11 @@ def render(request_, source, folder, *, full=False):
 
 def binding(item):
     group = item['request']['era_group']
-    return dict(scope=group['scope'], records=[row['record'] for row in group['targets']],
-                updates=group['updates'], paths=[row['path'] for row in group['targets']])
+    result = dict(scope=group['scope'], records=[row['record'] for row in group['targets']],
+                  updates=group['updates'], paths=[row['path'] for row in group['targets']])
+    if group['scope']['category'] == 'separators':
+        result.update(definition=group['definition'], basis_id=group['basis_id'], basis_hash=group['basis_hash'])
+    return result
 
 
 def catalog_changes(github, tree, snapshot, members, store):

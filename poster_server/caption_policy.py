@@ -143,7 +143,7 @@ def validate_caption(request, *, translations=None):
     """Require translated rendered text at the publication boundary."""
     if request['kind'] != 'default':
         return
-    if request.get('era_group', {}).get('kind') in {'series_add', 'chart'}:
+    if request.get('era_group', {}).get('kind') in {'series_add', 'chart', 'separator'}:
         from .series_groups import validate_text
         validate_text(request['era_group'])
         return

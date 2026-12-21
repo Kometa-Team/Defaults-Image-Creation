@@ -1,5 +1,6 @@
 """Award range and chart-provider group entry points and publication."""
 import json
+import pytest
 from pathlib import Path
 from urllib.parse import urlencode
 
@@ -91,6 +92,72 @@ def test_chart_family_top_range_and_pair_preview(studio):
     assert dic.pr_writes == 1, receipts(studio.store)
     assert 'create_defaults/logos_chart/testchart.png' in dic.files
     assert 'create_defaults/logos_chart/white/testchart.png' in dic.files
+
+
+def test_chart_family_combines_catalog_captions_and_custom_text(studio, monkeypatch):
+    from poster_server import caption_policy
+    from poster_server.series_editor import chart_caption_options
+
+    names = {}
+    monkeypatch.setattr(caption_policy, 'synced_names', lambda: names)
+    url = '/posters/new?action=add&category=chart&series=1'
+    page = studio.author.get(url, base_url=ORIGIN)
+    options = chart_caption_options()
+    assert {'POPULAR', 'WATCHED', 'TRENDING', 'TOP 250', 'NOW PLAYING'} <= options.keys()
+    assert 'TOP 1' not in options
+    assert b'name="include_top" value="1" data-chart-top checked' in page.data
+    assert b'name="chart_styles" value="POPULAR"' in page.data
+    assert b'name="custom_captions"' in page.data
+    color = guided.nearby_background('#123456', guided.catalog_backgrounds())
+    response = studio.author.post(url, base_url=ORIGIN, headers={'Accept': 'application/json'}, data=dict(
+        csrf=field(page, 'csrf'), family_name='New Charts', family_code='testchart',
+        mode='selection', include_top='1', start='1', end='2', chart_styles=['POPULAR', 'WATCHED', 'TOP 250'],
+        custom_captions='Trending\nCustom Curated Picks\npopular', background=color, source=logo()))
+    assert response.status_code == 201, response.text
+    href = response.json['location']
+    identity = href.rsplit('/', 1)[1]
+    item = studio.store.item(identity)
+    group = item['request']['era_group']
+    filenames = {'testchart_top_1', 'testchart_top_2', 'New Charts Popular', 'New Charts Watched',
+                 'New Charts Top 250', 'New Charts Trending', 'New Charts Custom Curated Picks'}
+    expected = {f'chart/{branch}/{filename}.jpg' for branch in ('color', 'white') for filename in filenames}
+    assert {row['path'] for row in group['targets']} == expected
+    assert len(group['preview_paths']) == 4
+    assert all(row['record']['composer']['base_color'] == color for row in group['targets'])
+    known = [row for row in group['targets'] if row['path'].endswith('New Charts Popular.jpg')]
+    assert all(row['record']['caption']['mode'] == 'translation' for row in known)
+    with pytest.raises(caption_policy.MissingTranslation) as issue:
+        series_groups.validate_text(group)
+    assert issue.value.value == 'Custom Curated Picks'
+    status = studio.author.get(href + '/1/caption-status', base_url=ORIGIN)
+    assert status.json['state'] == 'missing'
+    names['custom_curated_picks'] = 'CUSTOM CURATED PICKS'
+    series_groups.validate_text(group)
+    process(studio.store, identity, expected_revision=1)
+    assert studio.store.inspect(identity)['status'] == 'preview', studio.store.item(identity)['report']
+    corrected = studio.author.get('/posters/new?revise=' + identity, base_url=ORIGIN, follow_redirects=True)
+    assert corrected.status_code == 200
+    assert b'name="chart_styles" value="POPULAR" checked' in corrected.data
+    assert b'Custom Curated Picks' in corrected.data
+
+
+def test_extend_chart_family_with_multiple_captions_and_no_ranks(studio):
+    url = '/posters/new?action=add&category=chart&chart_family=plex&propose=1'
+    page = studio.author.get(url, base_url=ORIGIN)
+    assert page.status_code == 200, page.text
+    assert b'name="chart_styles" value="PLEX PEOPLE WATCHING" disabled' in page.data
+    assert b'name="chart_styles" value="TOP 250"' in page.data
+    response = studio.author.post(url, base_url=ORIGIN, headers={'Accept': 'application/json'}, data=dict(
+        csrf=field(page, 'csrf'), mode='selection',
+        chart_styles=['PLEX PEOPLE WATCHING', 'TOP 250'], custom_captions='Top rated\nTop 250'))
+    assert response.status_code == 201, response.text
+    item = studio.store.item(response.json['location'].rsplit('/', 1)[1])
+    group = item['request']['era_group']
+    assert {row['path'] for row in group['targets']} == {
+        f'chart/{branch}/Plex {name}.jpg' for branch in ('color', 'white') for name in ('Top 250', 'Top Rated')}
+    assert {row['record']['composer']['logo'] for row in group['targets']} == {
+        'logos_chart/Plex.png', 'logos_chart/white/Plex.png'}
+    series_groups.validate_text(group)
 
 
 def test_chart_modify_family_logo_and_color(studio):

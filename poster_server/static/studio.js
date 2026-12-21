@@ -117,19 +117,16 @@ function initializeStudioPage() {
         }, {signal});
     }
 
-    for (const select of document.querySelectorAll('[data-series-mode]')) {
+    for (const checkbox of document.querySelectorAll('[data-chart-top]')) {
+        const range = checkbox.form.querySelector('[data-chart-ranks]');
         const update = () => {
-            const single = select.value === 'single';
-            for (const [selector, hidden] of [['[data-series-single]', !single], ['[data-series-range]', single]]) {
-                const section = select.form.querySelector(selector);
-                section.hidden = hidden;
-                for (const input of section.querySelectorAll('input')) {
-                    input.disabled = hidden;
-                    input.required = !hidden;
-                }
+            range.hidden = !checkbox.checked;
+            for (const input of range.querySelectorAll('input')) {
+                input.disabled = !checkbox.checked;
+                input.required = checkbox.checked;
             }
         };
-        select.addEventListener('change', update, {signal});
+        checkbox.addEventListener('change', update, {signal});
         update();
     }
 

@@ -239,6 +239,6 @@ def receipts(store):
                    json_extract(b.approval,'$.members[0].award_slice.index') AS award_part,
                    json_extract(b.approval,'$.members[0].award_slice.total') AS award_parts,
                    COALESCE(json_extract(b.approval,'$.members[0].series_add.scope.category'),
-                            json_extract(b.approval,'$.members[0].chart_settings.scope.category'),'awards') AS family_category
+                            json_extract(b.approval,'$.members[0].chart_settings.scope.category'), json_extract(b.approval,'$.members[0].separator_settings.scope.category'),'awards') AS family_category
             FROM poster_batch_members m JOIN poster_batches b ON b.id=m.batch
             LEFT JOIN poster_catalog_receipts c ON c.batch=b.id ORDER BY b.created DESC,m.destination""")]

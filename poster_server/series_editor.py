@@ -16,6 +16,7 @@ from . import guided, category_add, poster_categories, series_groups
 from .adapters import ROOT, template
 from .artwork import identity as artwork_identity, paths as companion_paths
 from .award_family_add import family_name, family_code
+from .caption_policy import bundled_translations, normalized_text
 from .era_groups import capture_preimages
 from .replacement import companion_blobs
 from .publication_plan import collision_key
@@ -123,30 +124,99 @@ def award_rows(family, records, styles, years, general=()):
         yield path, key, spec
 
 
-def chart_rows(family, records, mode, start, end, name, caption):
-    if mode == 'top':
-        years = number_range(start, end, minimum=1, maximum=30)
-        existing_prefix = next((match[1] for path in records
-                                if (match := re.fullmatch(r'(.*)_top_[0-9]+\.jpg', PurePosixPath(path).name))), None)
-        prefix = existing_prefix or re.sub(r'[^a-z0-9]+', '_', family).strip('_')
-        for number in years:
-            for branch in ('color', 'white'):
-                key = choose_template('chart', f'chart/{branch}/netflix_top_{number}.jpg')
-                if not key:
-                    raise Invalid('The selected chart rank layout is unavailable.')
-                spec = deepcopy(poster_categories.catalog('chart')[0][key].data['caption'])
-                yield f'chart/{branch}/{prefix}_top_{number}.jpg', key, spec
-    else:
-        if mode != 'single' or not caption.strip():
-            raise Invalid('Choose a Top range or enter a chart name and English caption.')
-        for branch in ('color', 'white'):
-            key = choose_template('chart', f'chart/{branch}/Plex People Watching.jpg')
-            path = guided.named_poster_path('chart', name, None, directory=f'chart/{branch}')
-            rendered, settings = category_add.caption_for('chart', key, caption, name)
-            spec = settings.get('catalog_caption') or dict(mode='shared', text=rendered, key=None,
-                                                          template_key=None, case='upper', direction='auto', fallback=None)
-            yield path, key, spec
+def chart_caption_text(record):
+    return normalized_text(bundled_translations().resolve(record['caption'], 'en').text)
 
+
+def chart_number(text):
+    match = re.fullmatch(r'TOP ([1-9]|[12][0-9]|30)', text)
+    return int(match[1]) if match else None
+
+
+def chart_caption_options():
+    """Offer each distinct English caption with its existing translated artwork pair."""
+    options = {}
+    for records in series_groups.chart_families().values():
+        for path, record in sorted(records.items()):
+            if series_groups.branch_for(path) != 'color':
+                continue
+            text = chart_caption_text(record)
+            white = records.get(source_path(path, 'white'))
+            if not text or chart_number(text) or not white or chart_caption_text(white) != text:
+                continue
+            options.setdefault(text, {'color': record, 'white': white})
+    return dict(sorted(options.items()))
+
+
+def chart_filename(family_label, text, branch):
+    label = normalized_text(family_label)
+    stem = guided.caption_filename_stem(text)
+    if text != label and not text.startswith(label + ' '):
+        stem = f'{family_label} {stem}'
+    stem = ' '.join(re.sub(r'[<>:"/\\|?*]', ' ', stem).split())
+    return guided.named_poster_path('chart', stem, None, directory=f'chart/{branch}')
+
+
+def chart_rows(family, records, mode, start, end, name, caption, *, label, include_top=False,
+               selected=(), custom=''):
+    if mode not in {'top', 'single', 'selection'}:
+        raise Invalid('Choose valid chart captions.')
+    options = chart_caption_options()
+    existing = {chart_caption_text(row) for row in records.values()}
+    seen = set(existing)
+    prefix = next((match[1] for path in records
+                   if (match := re.fullmatch(r'(.*)_top_[0-9]+\.jpg', PurePosixPath(path).name))),
+                  None) or re.sub(r'[^a-z0-9]+', '_', family).strip('_')
+    if set(selected) - options.keys() or len(custom) > 8000:
+        raise Invalid('Choose valid chart captions.')
+
+    ranks = list(number_range(start, end, minimum=1, maximum=30)) if mode == 'top' or include_top else []
+    custom_values = [value.strip() for value in custom.splitlines() if value.strip()]
+    for value in custom_values:
+        if (number := chart_number(normalized_text(value))) and number not in ranks:
+            ranks.append(number)
+    for number in ranks:
+        text = f'TOP {number}'
+        if text in seen:
+            continue
+        seen.add(text)
+        for branch in ('color', 'white'):
+            key = choose_template('chart', f'chart/{branch}/netflix_top_{number}.jpg')
+            if not key:
+                raise Invalid('The selected chart rank layout is unavailable.')
+            spec = deepcopy(poster_categories.catalog('chart')[0][key].data['caption'])
+            yield f'chart/{branch}/{prefix}_top_{number}.jpg', key, spec
+
+    for value in (*selected, *custom_values):
+        text = normalized_text(value)
+        if text in seen:
+            continue
+        seen.add(text)
+        pair = options.get(text)
+        for branch in ('color', 'white'):
+            if pair:
+                key = pair[branch]['id']
+                spec = deepcopy(pair[branch]['caption'])
+            else:
+                key = choose_template('chart', f'chart/{branch}/Plex People Watching.jpg')
+                rendered, settings = category_add.caption_for('chart', key, value)
+                spec = settings.get('catalog_caption') or dict(mode='shared', text=rendered, key=None,
+                                                              template_key=None, case='upper', direction='auto', fallback=None)
+            yield chart_filename(label, text, branch), key, spec
+
+    # Retain the explicit filename for corrected revisions from the former
+    # single-chart form.
+    if mode == 'single' or name.strip() or caption.strip():
+        if not name.strip() or not caption.strip():
+            raise Invalid('Enter a chart name and English caption.')
+        if normalized_text(caption) not in seen:
+            for branch in ('color', 'white'):
+                key = choose_template('chart', f'chart/{branch}/Plex People Watching.jpg')
+                path = guided.named_poster_path('chart', name, None, directory=f'chart/{branch}')
+                rendered, settings = category_add.caption_for('chart', key, caption, name)
+                spec = settings.get('catalog_caption') or dict(mode='shared', text=rendered, key=None,
+                                                              template_key=None, case='upper', direction='auto', fallback=None)
+                yield path, key, spec
 
 def editor(store, category, action, previous, prior_item, *, key=None, base=None):
     saved = prior_item['request'] if prior_item else {}
@@ -177,8 +247,13 @@ def editor(store, category, action, previous, prior_item, *, key=None, base=None
         sample_key = key or (choose_template(category, base) if base else None) or (
             next(iter(records.values()))['id'] if records else
             guided.template_example('chart') if category == 'chart' else choose_template('awards', AWARD_LAYOUTS['year'][1]))
-        if category == 'chart' and not form and existing:
-            form = {'mode': 'single' if any(re.search(r'_top_30\.jpg$', path) for path in records) else 'top'}
+        chart_options, existing_captions = {}, set()
+        if category == 'chart' and not modifying:
+            chart_options = chart_caption_options()
+            existing_captions = {chart_caption_text(row) for row in records.values()}
+            form = dict(form)
+            remaining_ranks = any(f'TOP {number}' not in existing_captions for number in range(1, 31))
+            form.setdefault('include_top', form.get('mode') == 'top' if form else remaining_ranks)
         current_years = [int(PurePosixPath(path).stem[:4]) for path in records
                          if re.fullmatch(r'[0-9]{4}(?:-[0-9]+)?', PurePosixPath(path).stem)] if category == 'awards' else []
         extent = (min(current_years), max(current_years)) if current_years else None
@@ -193,11 +268,12 @@ def editor(store, category, action, previous, prior_item, *, key=None, base=None
         return render_template('series_editor.html', category=category, action=action, family=existing, new=new,
                                name=label, modifying=modifying, color=color, form=form, layouts=AWARD_LAYOUTS, general_layouts=AWARD_GENERAL, extent=extent,
                                sample_key=sample_key, previous=previous, revision=prior_item['revision'] if prior_item else None,
-                               count=len(records), policy=guided.CATEGORIES[category], base=base)
+                               count=len(records), policy=guided.CATEGORIES[category], base=base,
+                               chart_options=chart_options, existing_captions=existing_captions)
     allowed = {'csrf', 'expected_revision', 'family_name', 'family_code', 'start', 'end', 'styles',
-               'background', 'mode', 'poster_name', 'caption', 'general_styles'}
+               'background', 'mode', 'poster_name', 'caption', 'general_styles', 'include_top', 'chart_styles', 'custom_captions'}
     if (set(request.form) - allowed or set(request.files) - {'source', 'white_source'}
-            or any(len(request.form.getlist(field)) != 1 for field in request.form if field not in {'styles', 'general_styles'})):
+            or any(len(request.form.getlist(field)) != 1 for field in request.form if field not in {'styles', 'general_styles', 'chart_styles'})):
         raise Invalid('Choose valid family settings.')
     revision = request.form.get('expected_revision', type=int)
     if prior_item and revision != prior_item['revision']:
@@ -258,6 +334,9 @@ def editor(store, category, action, previous, prior_item, *, key=None, base=None
     styles = request.form.getlist('styles')
     general = request.form.getlist('general_styles')
     mode = request.form.get('mode', 'top')
+    include_top = mode == 'top' or request.form.get('include_top') == '1'
+    chart_styles = request.form.getlist('chart_styles')
+    custom_captions = request.form.get('custom_captions', '')
     chart_title, chart_caption = request.form.get('poster_name', ''), request.form.get('caption', '')
     if modifying:
         selected_rows = [(path, row['id'], row['caption']) for path, row in sorted(records.items())]
@@ -265,11 +344,20 @@ def editor(store, category, action, previous, prior_item, *, key=None, base=None
         selected_rows = list(award_rows(family, records, styles,
                                         number_range(start, end, minimum=1000, maximum=9999) if styles else (), general))
     else:
-        selected_rows = list(chart_rows(family, records, mode, start, end, chart_title, chart_caption))
+        selected_rows = list(chart_rows(family, records, mode, start, end, chart_title, chart_caption,
+                                        label=name, include_top=include_top, selected=chart_styles,
+                                        custom=custom_captions))
+    if category == 'chart' and not modifying and not selected_rows:
+        raise Invalid('Select at least one new chart rank or caption for this family.')
     if not selected_rows or len(selected_rows) > 9999:
         raise Invalid('Choose a smaller family range or at least one artwork layout.')
     if not modifying:
         reserved = {collision_key(path) for _, path in guided.catalog_targets(category).values()}
+        if category == 'chart':
+            destinations = [collision_key(row[0]) for row in selected_rows]
+            own_paths = {collision_key(path) for path in records}
+            if len(destinations) != len(set(destinations)) or set(destinations) & (reserved - own_paths):
+                raise Invalid('Two chart captions would use the same filename, or a filename is already used by another family.')
         selected_rows = [row for row in selected_rows if collision_key(row[0]) not in reserved]
         if category == 'chart':
             # Only create a complete new pair. Existing entries are handled in Modify.
@@ -358,7 +446,8 @@ def editor(store, category, action, previous, prior_item, *, key=None, base=None
                        reuse_companions=logo_proofs[branch]['before'] == logo_proofs[branch]['after'],
                        series_recipe=dict(family=existing, family_name=name, family_code=family, custom_code=bool(request.form.get('family_code', '').strip()),
                                           start=start, end=end, styles=styles, general_styles=general, mode=mode,
-                                          poster_name=chart_title, caption=chart_caption),
+                                          poster_name=chart_title, caption=chart_caption,
+                                          include_top=include_top, chart_styles=chart_styles, custom_captions=custom_captions),
                        series_group=True, shared_family_source=not new and not modifying)
         meta = dict(kind='default', template=row['key'], title=name, caption='')
         prepared[branch] = (meta, FileStorage(BytesIO(sources[branch]), filename='logo.png'), details)
