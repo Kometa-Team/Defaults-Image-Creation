@@ -1,0 +1,13 @@
+{% extends 'base.html' %}
+
+{% block content %}
+<a class="back" href="{{ url_for('new', action='replace') }}">Choose another category</a>
+<h1>Choose a separator</h1>
+<p>Choose the wording to modify across all catalog colors.</p>
+<ul class="poster-gallery">
+{% for family in families %}
+<li><a data-category-loading href="{{ url_for('new', action='replace', category='separators', poster=family.key) }}"><img src="{{ url_for('example', category='separators', layout=family.key) }}" alt="" loading="lazy"><span>{{ family.label }}<span class="preview-spinner" aria-hidden="true" hidden></span></span></a></li>
+{% endfor %}
+</ul>
+<p class="small muted" role="status" data-category-status></p>
+{% endblock %}

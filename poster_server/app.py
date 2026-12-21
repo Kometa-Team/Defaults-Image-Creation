@@ -171,6 +171,10 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
             if (authority and request.endpoint == 'new' and request.args.get('category') in BRANCHED
                     and request.args.get('action') in {'add', 'replace'}):
                 request.max_content_length = 2 * MAX_UPLOAD + 64 * 1024
+            if (authority and request.endpoint == 'new' and request.args.get('action') == 'add'
+                    and request.args.get('category') in {'chart', 'awards'}):
+                # Family forms can submit the full catalog checkbox selection.
+                request.max_form_parts = 128
             if not hmac.compare_digest(request.form.get('csrf','').encode(),session['csrf'].encode()):
                 abort(400,description='The form expired. Reload and try again.')
         if request.endpoint not in {'login','static'} and g.user is None:
@@ -791,6 +795,9 @@ def create_app(storage=None, *, secure_cookie=None, url_prefix=None, logscan_ori
         if base is not None and (action != 'add' or category is None):
             abort(404)
         catalog_destinations = action == 'add' and request.args.get('catalog') == '1'
+        if category == 'separators' and action in {'add', 'replace'}:
+            from .separator_groups import editor as separator_editor
+            return separator_editor(store, action, previous, prior_item)
         if category in {'awards', 'chart'} and action in {'add', 'replace'} and (
                 request.args.get('series') == '1' or prior_intent.get('series_recipe')
                 or (category == 'chart' and (base or (action == 'replace' and request.args.get('poster'))

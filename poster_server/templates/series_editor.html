@@ -31,22 +31,44 @@
       {% if new or modifying %}{% include '_poster_color.html' %}{% else %}{{ preview_background(background_details(color, 'Shared background color')) }}{% endif %}
       {% if not modifying %}
       {% if category == 'chart' %}
-      <label>Chart type<select name="mode" data-series-mode><option value="top"{% if form.mode != 'single' %} selected{% endif %}>Top rank range</option><option value="single"{% if form.mode == 'single' %} selected{% endif %}>Single chart</option></select></label>
-      <div data-series-single><label>Chart filename<input name="poster_name" maxlength="120" value="{{ form.poster_name|default('') }}"></label><label>English caption<input name="caption" maxlength="160" value="{{ form.caption|default('') }}"></label></div>
+      <input type="hidden" name="mode" value="selection">
+      <fieldset>
+        <legend>Top-ranked charts</legend>
+        <label class="submission-check"><input type="checkbox" name="include_top" value="1" data-chart-top{% if form.include_top %} checked{% endif %}> Create Top rank posters</label>
+        <div class="split" data-chart-ranks>
+          <label>First rank<input name="start" inputmode="numeric" value="{{ form.start|default('1', true) }}"></label>
+          <label>Last rank (up to 30)<input name="end" inputmode="numeric" value="{{ form.end|default('30', true) }}"></label>
+        </div>
+      </fieldset>
+      <fieldset>
+        <legend>Catalog captions (optional)</legend>
+        <p class="small muted">Select any captions you want to use in this family.</p>
+        <div class="chart-caption-options">
+          {% for caption in chart_options %}
+          <label class="submission-check{% if caption in existing_captions %} muted{% endif %}"><input type="checkbox" name="chart_styles" value="{{ caption }}"{% if caption in existing_captions %} disabled{% elif caption in form.chart_styles|default([]) %} checked{% endif %}> <span>{{ caption }}{% if caption in existing_captions %} <small>Already in family</small>{% endif %}</span></label>
+          {% endfor %}
+        </div>
+      </fieldset>
+      <label>Custom English captions (optional)<textarea name="custom_captions" rows="4" maxlength="8000" placeholder="Enter one caption per line">{{ form.custom_captions|default('') }}</textarea><small>Studio names each chart using the family and caption. Custom captions are checked against Kometa translations before publication.</small></label>
+      {% if form.poster_name or form.caption %}
+      <fieldset><legend>Previously submitted custom chart</legend>
+        <label>Chart filename<input name="poster_name" maxlength="120" value="{{ form.poster_name|default('') }}"></label>
+        <label>English caption<input name="caption" maxlength="160" value="{{ form.caption|default('') }}"></label>
+      </fieldset>
       {% endif %}
-      <div data-series-range>
+      {% else %}
       <div class="split">
-      <label>{{ 'Start year' if category == 'awards' else 'First rank' }}<input name="start" inputmode="numeric" value="{{ form.start|default('2026' if category == 'awards' else '1') }}"></label>
-      <label>{{ 'End year (inclusive)' if category == 'awards' else 'Last rank' }}<input name="end" inputmode="numeric" value="{{ form.end|default('2030' if category == 'awards' else '30') }}"></label>
+      <label>Start year<input name="start" inputmode="numeric" value="{{ form.start|default('2026') }}"></label>
+      <label>End year (inclusive)<input name="end" inputmode="numeric" value="{{ form.end|default('2030') }}"></label>
       </div>
-      {% if category == 'awards' %}<fieldset><legend>Award layouts</legend>
+      <fieldset><legend>Award layouts</legend>
       {% for code, layout in layouts.items() %}<label class="submission-check"><input type="checkbox" name="styles" value="{{ code }}"{% if code in form.styles|default(['year','winner','nomination','best']) %} checked{% endif %}>{{ layout[0] }}</label>{% endfor %}
       </fieldset>
       <fieldset><legend>General award posters (optional)</legend>
       {% for code, layout in general_layouts.items() %}<label class="submission-check"><input type="checkbox" name="general_styles" value="{{ code }}"{% if code in form.general_styles|default(['winner','nomination','best_picture_winner'] if new else []) %} checked{% endif %}>{{ layout[0] }}</label>{% endfor %}
-      </fieldset>{% endif %}
-      </div>
-      <p class="small muted">Existing catalog destinations in the selected range are kept.</p>
+      </fieldset>
+      {% endif %}
+      <p class="small muted">Existing catalog posters in this family are kept.</p>
       {% endif %}
       <div class="actions"><button>Save and preview family<span class="preview-spinner" aria-hidden="true" hidden></span></button></div>
       <p class="small muted" data-replace-status role="status"></p><p class="notice" data-replace-error role="alert" hidden></p>

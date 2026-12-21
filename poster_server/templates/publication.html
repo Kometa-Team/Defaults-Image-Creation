@@ -87,7 +87,7 @@
   {% for batch in batches %}
   <div class="publication-batch">
     <div class="actions submission-controls">
-      <strong>{% if batch.award_parts %}{{ 'Chart family' if batch.family_category == 'chart' else 'Award family' }} · part {{ batch.award_part + 1 }} of {{ batch.award_parts }}{% else %}{{ batch.members|length }} submission{{ 's' if batch.members|length != 1 else '' }}{% endif %}</strong>
+      <strong>{% if batch.award_parts %}{{ 'Chart family' if batch.family_category == 'chart' else 'Separator family' if batch.family_category == 'separators' else 'Award family' }} · part {{ batch.award_part + 1 }} of {{ batch.award_parts }}{% else %}{{ batch.members|length }} submission{{ 's' if batch.members|length != 1 else '' }}{% endif %}</strong>
       <span class="badge {{ 'failed' if batch.batch_state == 'needs_attention' else 'approved' if batch.batch_state == 'published' else 'ready_for_review' }}">{{ 'Awaiting catalog merge' if batch.batch_state == 'publishing' and batch.catalog_pr and not batch.pr else batch.batch_state|replace('_', ' ') }}</span>
       {% if batch.catalog_pr %}<a href="https://github.com/Kometa-Team/Defaults-Image-Creation/pull/{{ batch.catalog_pr }}">Catalog PR #{{ batch.catalog_pr }}</a>{% endif %}
       {% if batch.pr %}<a href="https://github.com/Kometa-Team/Default-Images/pull/{{ batch.pr }}">Pull request #{{ batch.pr }}</a>{% endif %}

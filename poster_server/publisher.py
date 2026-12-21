@@ -445,6 +445,10 @@ def catalog_edits(github, tree, members, store):
             from .aspect_settings import changes
 
             return changes(github, tree, snapshot, members)
+        if (members[0].get('separator_settings')
+                or members[0].get('series_add', {}).get('scope', {}).get('category') == 'separators'):
+            from .separator_groups import catalog_changes
+            return catalog_changes(github, tree, snapshot, members)
         if members[0].get('series_add') or members[0].get('chart_settings'):
             from .series_groups import catalog_changes
             return catalog_changes(github, tree, snapshot, members, store)
@@ -503,8 +507,9 @@ def stage_catalog(github, lease, branch, head, tree, edits, members):
         'aspect_color': 'Update approved Aspect background colors',
         'rating_settings': 'Update approved content rating artwork settings',
         'award_settings': 'Update approved award family artwork settings',
-        'series_add': 'Add approved award or chart family series',
+        'series_add': 'Add approved family poster series',
         'chart_settings': 'Update approved chart family artwork settings',
+        'separator_settings': 'Update approved separator captions',
         'country_settings': 'Update approved Country poster pairs',
     }[catalog_operation(members[0])]
     try:
@@ -558,7 +563,7 @@ def stage_catalog(github, lease, branch, head, tree, edits, members):
 
 
 def update_catalog(github, lease, members):
-    prefix = {'rename': 'rename', 'retirement': 'retire', 'catalog_add': 'add', 'era_settings': 'era', 'aspect_color': 'aspect', 'rating_settings': 'rating', 'country_settings': 'country', 'award_settings': 'award', 'series_add': 'series', 'chart_settings': 'chart'}[catalog_operation(members[0])]
+    prefix = {'rename': 'rename', 'retirement': 'retire', 'catalog_add': 'add', 'era_settings': 'era', 'aspect_color': 'aspect', 'rating_settings': 'rating', 'country_settings': 'country', 'award_settings': 'award', 'series_add': 'series', 'chart_settings': 'chart', 'separator_settings': 'separator'}[catalog_operation(members[0])]
     branch = f'poster-studio/{prefix}-' + lease.id
     receipt = lease.catalog_receipt()
     pull = github.find_pull(branch, receipt['pr'] if receipt else None)
@@ -639,7 +644,7 @@ def run_once(store, github, catalog_github=None):
                     raise Failure('DIC main advanced before opening the artwork draft', retry=True)
 
         if pr is None and not expected and catalog_members and all(
-                (member.get('era_settings') or member.get('rating_settings') or member.get('award_settings') or member.get('chart_settings') or member.get('series_add')) for member in lease.batch['members']):
+                (member.get('era_settings') or member.get('rating_settings') or member.get('award_settings') or member.get('chart_settings') or member.get('series_add') or member.get('separator_settings')) for member in lease.batch['members']):
             files = [file for member in catalog_members for file in member_files(member)]
             head, occupied = destinations(github, [file['destination'] for file in files])
             if not all(matches_destination(file, occupied) for file in files):

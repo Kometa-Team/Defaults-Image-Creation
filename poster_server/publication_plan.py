@@ -141,9 +141,10 @@ def approved_member(store, item, *, require_pair=True):
 
         group = item['request']['era_group']
         member['era_artwork'] = member_artwork(item)
-        if group.get('kind') in {'series_add', 'chart'}:
+        if group.get('kind') in {'series_add', 'chart', 'separator'}:
             from .series_groups import binding
-            member['series_add' if series_add else 'chart_settings'] = binding(item)
+            operation = 'series_add' if series_add else 'separator_settings' if group.get('kind') == 'separator' else 'chart_settings'
+            member[operation] = binding(item)
         else:
             settings_key = {'rating': 'rating_settings', 'award': 'award_settings'}.get(group.get('kind'), 'era_settings')
             member[settings_key] = dict(scope=group['scope'], updates=group['updates'],
@@ -313,11 +314,11 @@ def matches_destination(member, occupied):
 
 
 def family_batch(member):
-    return any(member.get(key) for key in ('award_settings', 'series_add', 'chart_settings'))
+    return any(member.get(key) for key in ('award_settings', 'series_add', 'chart_settings', 'separator_settings'))
 
 
 def catalog_operation(member):
-    return next((key for key in ('retirement', 'rename', 'catalog_add', 'era_settings', 'aspect_color', 'rating_settings', 'country_settings', 'award_settings', 'series_add', 'chart_settings') if member.get(key)), None)
+    return next((key for key in ('retirement', 'rename', 'catalog_add', 'era_settings', 'aspect_color', 'rating_settings', 'country_settings', 'award_settings', 'series_add', 'chart_settings', 'separator_settings') if member.get(key)), None)
 
 
 def checked_approved_member(store, item):
@@ -412,8 +413,8 @@ def preview(store, actor, selected=None, *, client=None):
     plan = batch_plan(ordinary if awards else manifest, max_files=max_files, max_bytes=max_bytes, member_cost=member_cost)
     if any(catalog_operation(member) for member in eligible):
         batches = []
-        for change in (None, 'retirement', 'rename', 'catalog_add', 'era_settings', 'aspect_color', 'rating_settings', 'country_settings', 'award_settings', 'series_add', 'chart_settings'):
-            if change in {'award_settings', 'series_add', 'chart_settings'}:
+        for change in (None, 'retirement', 'rename', 'catalog_add', 'era_settings', 'aspect_color', 'rating_settings', 'country_settings', 'award_settings', 'series_add', 'chart_settings', 'separator_settings'):
+            if change in {'award_settings', 'series_add', 'chart_settings', 'separator_settings'}:
                 for member in awards:
                     if catalog_operation(member) != change:
                         continue

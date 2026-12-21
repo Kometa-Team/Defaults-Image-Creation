@@ -83,7 +83,7 @@ CRITERIA = {
         'The source type determines the filename.'
     ),
     'chart': (
-        'Choose a chart provider and a rank range or an English caption. All charts in the family share a background and logo pair. '
+        'Choose a chart provider, select a Top rank range and any catalog captions you need, and enter additional English captions. All charts in the family share a background and logo pair. '
         'Studio generates both Color and White posters and their applicable companion overlays.'
     ),
     'contentrating': (
@@ -108,8 +108,7 @@ CRITERIA = {
         'Use a transparent PNG resolution icon. White logos are standard. The Other layout uses a caption.'
     ),
     'separators': (
-        'Choose the named separator color and enter the English caption. '
-        'Studio uses the catalog palette and adds the Collections caption. The entered name determines the filename.'
+        'Enter the English words before Collections. Studio creates the separator in every catalog color, using the existing backgrounds and typography.'
     ),
     'streaming': (
         'Use a transparent PNG streaming provider logo and enter the provider name. '
